@@ -1429,10 +1429,8 @@ pub mod ocr {
     use super::*;
     use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel};
 
-    pub fn read_text(img: &Image) -> Result<Vec<(Rect, String)>> {
+    pub fn read_text(img: &Image, k: i32) -> Result<Vec<(Rect, String)>> {
         let mut out = Vec::new();
-        // Screen text is small: twice the size reads much better.
-        let k = super::super::zoom(img.w, 4000);
         for (top, part) in slices(img, 4000 / k) {
             let png = NSData::with_bytes(&encode_png(&part.resized(part.w * k, part.h * k), Effort::Instant)?);
             unsafe {

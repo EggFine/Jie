@@ -1,4 +1,4 @@
-# Uses Jie on a real Windows the way a person would, and prints the pictures into the log.
+﻿# Uses Jie on a real Windows the way a person would, and prints the pictures into the log.
 $exe = "$PWD\target\release\jie.exe"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @'
@@ -68,9 +68,20 @@ Get-Content err.txt | Select-String 'Key\(' | Select-Object -Last 8
 Tell unpin; Wait-Ms 2500; "one-off gone: $($p.HasExited)"
 
 "== reading text"
-$env:JIE_OCR_TRY = 1; $p = Jie ocr; Wait-Ms 1000; Drag 110 130 600 420; Wait-Ms 9000; Look 'read'; $env:JIE_OCR_TRY = $null; Get-Content err.txt | Select-String '^OCR'
+$env:JIE_OCR_TRY = 1; $p = Jie ocr; Wait-Ms 1000; Drag 92 125 600 420; Wait-Ms 6000; Look 'read'; $env:JIE_OCR_TRY = $null; Get-Content err.txt | Select-String '^OCR'
 Tap 0x11, 0x43; Wait-Ms 500; "read: " + ([Windows.Forms.Clipboard]::GetText() -split "`n" | Select-Object -First 4)
 if (!$p.HasExited) { Stop-Process $p }
+
+"== reading Chinese"
+$job = Start-Job { Add-WindowsCapability -Online -Name 'Language.OCR~~~zh-CN~0.0.1.0' | Out-String }
+if (Wait-Job $job -Timeout 150) { (Receive-Job $job) -replace '\s+', ' ' } else { 'the Chinese reader did not arrive in time' }
+Set-Content zh.txt -Encoding UTF8 '截图软件要小、要快，价格 1299 元起', '第 2 行：设置 → 通用 → 语言与地区', 'Flameshot 12.1 的后台内存是 34 MB，Jie 是 5.7 MB', '会议时间：2027 年 1 月 5 日 14:30，地点 3 楼会议室', 'let width = screen.right() - screen.left();'
+Stop-Process $n; $n = Start-Process notepad "$PWD\zh.txt" -PassThru; Wait-Ms 2500
+$conf = "$env:APPDATA\jie\jie.conf"; New-Item -Force -ItemType Directory (Split-Path $conf) | Out-Null; Set-Content $conf 'language = zh'
+$env:JIE_OCR_TRY = 1; $p = Jie ocr; Wait-Ms 1000; Drag 92 125 700 420; Wait-Ms 6000; Look 'read-zh'; $env:JIE_OCR_TRY = $null; Get-Content err.txt -Encoding UTF8 | Select-String '^OCR'
+if (!$p.HasExited) { Stop-Process $p }
+Remove-Item $conf
+Stop-Process $n; $n = Start-Process notepad "$PWD\note.txt" -PassThru; Wait-Ms 2500
 
 "== staying, shortcut, tray, settings"
 $p = Jie; Wait-Ms 1200; $p.Refresh(); "idle memory $([int]($p.WorkingSet64/1KB)) KB, private $([int]($p.PrivateMemorySize64/1KB)) KB"

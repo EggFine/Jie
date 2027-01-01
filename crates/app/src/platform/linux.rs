@@ -121,9 +121,7 @@ pub fn autostart(on: bool) -> Result<()> {
 }
 
 /// Linux has no recognition of its own: use Tesseract when it is there.
-pub fn read_text(img: &Image) -> Result<Vec<(Rect, String)>> {
-    // Screen text is small for Tesseract; enlarging helps it a lot.
-    let k = if img.h < 1600 { 2 } else { 1 };
+pub fn read_text(img: &Image, k: i32) -> Result<Vec<(Rect, String)>> {
     let png = encode_png(&img.resized(img.w * k, img.h * k), Effort::Instant)?;
     let missing = || -> Box<dyn std::error::Error + Send + Sync> {
         tr("识别文字要先装 tesseract，二维码不用装", "Install tesseract to read text; QR codes work without it").into()
@@ -132,8 +130,9 @@ pub fn read_text(img: &Image) -> Result<Vec<(Rect, String)>> {
     let have = String::from_utf8_lossy(&langs.stdout).into_owned();
     let want: Vec<&str> = ["chi_sim", "eng", "jpn", "chi_tra"].into_iter().filter(|l| have.lines().any(|h| h == *l)).take(2).collect();
     let lang = if want.is_empty() { "eng".into() } else { want.join("+") };
+    // 4: rows over the whole width. Left to itself it takes single letters for dirt.
     let mut p = Command::new("tesseract")
-        .args(["-", "-", "-l", &lang, "--psm", "3", "tsv"])
+        .args(["-", "-", "-l", &lang, "--psm", "4", "tsv"])
         .env("OMP_THREAD_LIMIT", "2")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

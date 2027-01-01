@@ -167,46 +167,36 @@ fn slices(img: &Image, max: i32) -> Vec<(i32, Image)> {
     out
 }
 
-#[cfg(debug_assertions)]
-static ZOOM: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
-
-/// How much to enlarge a picture of this width for a recogniser that takes `max` at most.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
-fn zoom(w: i32, max: i32) -> i32 {
-    #[cfg(debug_assertions)]
-    if let k @ 1.. = ZOOM.load(std::sync::atomic::Ordering::Relaxed) {
-        return k;
-    }
-    if w * 2 <= max { 2 } else { 1 }
-}
-
 /// Recognise text. Runs on a worker thread.
 pub fn read_text(img: &Image) -> Result<Vec<(Rect, String)>> {
-    #[cfg(debug_assertions)]
-    if std::env::var_os("JIE_OCR_TRY").is_some() && ZOOM.load(std::sync::atomic::Ordering::Relaxed) == 0 {
-        for (k, grey) in [(1, false), (2, false), (2, true), (3, false), (3, true), (4, false), (4, true)] {
-            ZOOM.store(k, std::sync::atomic::Ordering::Relaxed);
-            let mut i = img.clone();
-            if grey {
-                for p in &mut i.px {
-                    let [b, g, r, _] = p.to_le_bytes().map(u32::from);
-                    *p = 0xFF00_0000 | (((r * 77 + g * 150 + b * 29) >> 8) * 0x10101);
-                }
-            }
-            let t = std::time::Instant::now();
-            let found = read_text(&i).unwrap_or_default();
-            eprintln!("OCR x{k} grey {grey} {} ms, {} rows", t.elapsed().as_millis(), found.len());
-            found.iter().take(6).for_each(|l| eprintln!("OCR     {}", l.1));
-        }
-        ZOOM.store(0, std::sync::atomic::Ordering::Relaxed);
-    }
     #[cfg(target_os = "linux")]
-    let found = linux::read_text(img);
-    #[cfg(windows)]
-    let found = win::ocr::read_text(img);
+    use linux::read_text as read;
     #[cfg(target_os = "macos")]
-    let found = mac::ocr::read_text(img);
-    found.map(in_rows)
+    use mac::ocr::read_text as read;
+    #[cfg(windows)]
+    use win::ocr::read_text as read;
+
+    #[cfg(debug_assertions)]
+    if std::env::var_os("JIE_OCR_TRY").is_some() {
+        for k in 1..=4 {
+            let t = std::time::Instant::now();
+            let found = read(img, k).map(in_rows).unwrap_or_default();
+            eprintln!("OCR x{k} {} ms, {} rows", t.elapsed().as_millis(), found.len());
+            found.iter().take(9).for_each(|l| eprintln!("OCR     {} {}", l.0.h, l.1));
+        }
+    }
+    // Recognisers are made for scanned paper, and screen text is small: enlarging helps.
+    let fits = |k: &i32| img.w * k <= 8000 && (img.w * k) as i64 * (img.h * k) as i64 <= 24_000_000;
+    let most = |k: i32| (1..=k).rev().find(fits).unwrap_or(1);
+    if cfg!(target_os = "linux") {
+        return read(img, most(2)).map(in_rows);
+    }
+    // These are quick and choosy: a first look tells how small the text is.
+    let first = read(img, 1)?;
+    let mut tall: Vec<i32> = first.iter().map(|l| l.0.h).collect();
+    tall.sort_unstable();
+    let k = most(tall.get(tall.len() / 2).map_or(2, |h| (50 + h / 2) / h.max(&1)).clamp(1, 4));
+    Ok(in_rows(if k == 1 { first } else { read(img, k)? }))
 }
 
 /// Recognisers hand out one visual row in several pieces: put them together again.
