@@ -226,6 +226,7 @@ pub struct X11 {
     typing: bool,
     grab_buf: Option<Pixels>,
     pending: Vec<XEvent>,
+    tray: Option<super::tray::Tray>,
 }
 
 fn connect() -> Result<(Rc<RustConnection>, usize, Atoms)> {
@@ -255,7 +256,12 @@ pub fn run(mut app: App, ask: Ask, resident: bool) -> Result<()> {
         // Waiting for a reply may have pulled in events already: look before sleeping.
         x.read_events()?;
         if x.pending.is_empty() && x.hub.queue.is_empty() {
-            x.hub.wait(&[x.conn.stream().as_raw_fd()]);
+            let fds = [x.conn.stream().as_raw_fd(), x.tray.as_ref().map_or(-1, |t| t.fd())];
+            if x.hub.wait(&fds)[1]
+                && let Some(t) = &mut x.tray
+            {
+                t.read(&mut x.hub.queue);
+            }
         }
     }
     // X11 asks the owner for the contents at every paste, so somebody has to stay.
@@ -335,6 +341,7 @@ impl X11 {
             typing: false,
             grab_buf: None,
             pending: Vec::new(),
+            tray: None,
             conn,
         })
     }
@@ -495,26 +502,7 @@ impl X11 {
         // The Latin letter on the key, also under a Russian or Greek layout.
         let n = self.keys.keysyms_per_keycode as usize;
         let latin = (0..n).map(|c| self.sym(code, c)).find(|s| (0x21..0x7F).contains(s));
-        match self.sym(code, 0) {
-            0xFF1B => Key::Esc,
-            0xFF0D | 0xFF8D => Key::Enter,
-            0xFF09 | 0xFE20 => Key::Tab,
-            0xFF08 => Key::Back,
-            0xFFFF | 0xFF9F => Key::Delete,
-            0xFF51 | 0xFF96 => Key::Left,
-            0xFF52 | 0xFF97 => Key::Up,
-            0xFF53 | 0xFF98 => Key::Right,
-            0xFF54 | 0xFF99 => Key::Down,
-            0xFF50 | 0xFF95 => Key::Home,
-            0xFF57 | 0xFF9C => Key::End,
-            0xFF55 | 0xFF9A => Key::PageUp,
-            0xFF56 | 0xFF9B => Key::PageDown,
-            0xFF61 => Key::Print,
-            0xFFE1 | 0xFFE2 => Key::Shift,
-            0x20 => Key::Space,
-            s @ 0xFFBE..=0xFFD5 => Key::F((s - 0xFFBE + 1) as u8),
-            _ => latin.and_then(char::from_u32).map_or(Key::Other, |c| Key::Char(c.to_ascii_lowercase())),
-        }
+        linux::key_from_syms(self.sym(code, 0), latin)
     }
 
     fn text_of(&self, code: u8, state: u16) -> Option<char> {
@@ -1112,7 +1100,9 @@ impl Backend for X11 {
         failed
     }
 
-    fn tray(&mut self, _on: bool) {}
+    fn tray(&mut self, on: bool) {
+        self.tray = on.then(super::tray::Tray::new).flatten();
+    }
 
     fn autostart(&mut self, on: bool) -> Result<()> {
         linux::autostart(on)

@@ -5,6 +5,7 @@ use crate::store::home;
 use jie_core::codec::{Effort, encode_png};
 use jie_core::geom::{Rect, rect};
 use jie_core::image::Image;
+use jie_core::input::Key;
 use jie_core::text::Fonts;
 use jie_core::ui::tr;
 use std::io::Write;
@@ -202,6 +203,30 @@ pub fn socket_path() -> PathBuf {
     dir.unwrap_or_else(std::env::temp_dir).join(format!("jie-{who}{seat}.sock"))
 }
 
+/// A key from the symbol on it, and the Latin letter it has on some layout.
+pub fn key_from_syms(now: u32, latin: Option<u32>) -> Key {
+    match now {
+        0xFF1B => Key::Esc,
+        0xFF0D | 0xFF8D => Key::Enter,
+        0xFF09 | 0xFE20 => Key::Tab,
+        0xFF08 => Key::Back,
+        0xFFFF | 0xFF9F => Key::Delete,
+        0xFF51 | 0xFF96 => Key::Left,
+        0xFF52 | 0xFF97 => Key::Up,
+        0xFF53 | 0xFF98 => Key::Right,
+        0xFF54 | 0xFF99 => Key::Down,
+        0xFF50 | 0xFF95 => Key::Home,
+        0xFF57 | 0xFF9C => Key::End,
+        0xFF55 | 0xFF9A => Key::PageUp,
+        0xFF56 | 0xFF9B => Key::PageDown,
+        0xFF61 => Key::Print,
+        0xFFE1 | 0xFFE2 => Key::Shift,
+        0x20 => Key::Space,
+        0xFFBE..=0xFFD5 => Key::F((now - 0xFFBE + 1) as u8),
+        _ => latin.and_then(char::from_u32).map_or(Key::Other, |c| Key::Char(c.to_ascii_lowercase())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,7 +358,12 @@ pub fn send_to_running(args: &[String]) -> bool {
 pub fn run(ask: Ask, resident: bool) -> Result<()> {
     let config = crate::store::load();
     let app = App::new(config, fonts(), resident);
-    super::x11::run(app, ask, resident)
+    if on_wayland() { super::wayland::run(app, ask, resident) } else { super::x11::run(app, ask, resident) }
+}
+
+fn on_wayland() -> bool {
+    let set = |v: &str| std::env::var_os(v).is_some_and(|v| !v.is_empty());
+    set("WAYLAND_DISPLAY") && !set("JIE_X11")
 }
 
 // ---- clipboard after exit ----------------------------------------------------------
@@ -380,9 +410,14 @@ pub fn serve_clipboard() {
     }
     let body = d.split_off(1);
     let clip = if d[0] == b'p' { Clip::Png(body) } else { Clip::Text(String::from_utf8_lossy(&body).into_owned()) };
-    super::x11::serve(clip, || {
+    let ready = || {
         let _ = std::io::stdout().write_all(b"!");
         let _ = std::io::stdout().flush();
         unsafe { libc::close(1) };
-    });
+    };
+    if on_wayland() {
+        let _ = super::wayland::serve(clip, ready);
+    } else {
+        super::x11::serve(clip, ready);
+    }
 }

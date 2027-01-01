@@ -9,13 +9,23 @@ use jie_core::input::{Cursor, Input, WinInfo};
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
+mod dbus;
+#[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod mac;
+#[cfg(target_os = "linux")]
+mod tray;
+#[cfg(target_os = "linux")]
+mod wayland;
 #[cfg(windows)]
 pub mod win;
 #[cfg(target_os = "linux")]
-pub mod x11;
+mod wire;
+#[cfg(target_os = "linux")]
+mod x11;
+#[cfg(target_os = "linux")]
+mod xkb;
 
 pub type Result<T> = jie_core::codec::Result<T>;
 pub type WinId = u32;

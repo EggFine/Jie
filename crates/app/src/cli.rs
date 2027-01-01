@@ -16,6 +16,7 @@ pub const HELP: &str = "\
   jie edit FILE       draw on a PNG file
   jie settings        open the settings
   jie solid           make click-through pins clickable again
+  jie unpin           close all pins
   jie quit            stop the running Jie
 
   -o, --out FILE      write the picture to FILE (.png or .jpg, - for stdout)
@@ -41,6 +42,7 @@ pub fn parse(args: &[String]) -> Result<Ask, String> {
             "edit" => a.edit = true,
             "settings" => a.settings = true,
             "solid" => a.solid = true,
+            "unpin" => a.unpin = true,
             "quit" => a.quit = true,
             "-o" | "--out" => a.out = Some(it.next().ok_or("--out needs a file name")?.into()),
             "-d" | "--delay" => {
@@ -59,7 +61,7 @@ pub fn parse(args: &[String]) -> Result<Ask, String> {
 
 /// Relative paths mean something only to the program they were given to.
 pub fn absolute(mut args: Vec<String>) -> Vec<String> {
-    let known = ["shot", "screen", "scroll", "ocr", "pin", "edit", "settings", "solid", "quit"];
+    let known = ["shot", "screen", "scroll", "ocr", "pin", "edit", "settings", "solid", "unpin", "quit"];
     let mut after_out = false;
     for a in &mut args {
         let is_file = after_out || !(a.starts_with('-') || known.contains(&a.as_str()) || a.parse::<u32>().is_ok());

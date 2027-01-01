@@ -28,7 +28,7 @@ fn main() {
     if platform::send_to_running(&forward) {
         return;
     }
-    if ask.quit || ask.solid {
+    if ask.quit || ask.solid || ask.unpin {
         return;
     }
     let resident = args.is_empty();

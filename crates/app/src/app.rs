@@ -113,6 +113,7 @@ pub struct Ask {
     pub out: Option<PathBuf>,
     pub delay: u32,
     pub solid: bool,
+    pub unpin: bool,
 }
 
 pub struct App {
@@ -203,6 +204,10 @@ impl App {
     // ---- events ------------------------------------------------------------------------
 
     pub fn on(&mut self, b: &mut dyn Backend, e: Event) {
+        #[cfg(debug_assertions)]
+        if std::env::var_os("JIE_EVENTS").is_some() {
+            eprintln!("{e:?}");
+        }
         match e {
             Event::Input(w, i) => self.on_input(b, w, i),
             Event::MetaKey(w, k, m) => {
@@ -268,6 +273,9 @@ impl App {
         }
         if a.solid {
             return self.solid_pins(b);
+        }
+        if a.unpin {
+            return self.close_pins(b);
         }
         self.out = a.out.clone();
         if !a.files.is_empty() {
@@ -953,6 +961,12 @@ impl App {
         }
     }
 
+    fn close_pins(&mut self, b: &mut dyn Backend) {
+        for p in std::mem::take(&mut self.pins) {
+            b.close(p.win);
+        }
+    }
+
     fn solid_pins(&mut self, b: &mut dyn Backend) {
         for p in self.pins.iter_mut().filter(|p| p.through) {
             p.through = false;
@@ -1066,11 +1080,7 @@ impl App {
                 b.quit();
             }
             Do::SolidPins => self.solid_pins(b),
-            Do::ClosePins => {
-                for p in std::mem::take(&mut self.pins) {
-                    b.close(p.win);
-                }
-            }
+            Do::ClosePins => self.close_pins(b),
             _ => {
                 if let Some(n) = self.pins.iter().position(|p| Some(p.win) == pin) {
                     self.pin_do(b, n, what);
