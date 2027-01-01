@@ -863,6 +863,14 @@ impl Mac {
             until = NSDate::distantPast();
         }
         self.app.updateWindows();
+        #[cfg(debug_assertions)]
+        if std::env::var_os("JIE_EVENTS").is_some() {
+            thread_local!(static LAST: Cell<(bool, isize)> = const { Cell::new((false, 0)) });
+            let now = (self.app.isActive(), self.app.keyWindow().map_or(0, |w| w.windowNumber()));
+            if LAST.replace(now) != now {
+                eprintln!("focus: front program {}, keyboard window {}", now.0, now.1);
+            }
+        }
         for c in std::mem::take(&mut *self.commands.lock().unwrap()) {
             push(Event::Command(c));
         }

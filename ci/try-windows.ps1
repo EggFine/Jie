@@ -20,13 +20,14 @@ function Click($x, $y, [switch]$right) { Move-To $x $y; if ($right) { [U]::mouse
 function Drag($a, $b, $c, $d) { Move-To $a $b; [U]::mouse_event(2,0,0,0,0); Wait-Ms 40; foreach ($i in 1..8) { Move-To ($a + ($c-$a)*$i/8) ($b + ($d-$b)*$i/8) }; [U]::mouse_event(4,0,0,0,0); Wait-Ms 200 }
 function Tap($keys) { foreach ($k in $keys) { [U]::keybd_event($k,0,0,0) }; Wait-Ms 30; foreach ($k in $keys[($keys.Count-1)..0]) { [U]::keybd_event($k,0,2,0) }; Wait-Ms 200 }
 function Front { $s = New-Object Text.StringBuilder 200; [U]::GetClassName([U]::GetForegroundWindow(), $s, 200) | Out-Null; "$s" }
+$quality = 70; $widest = 1280
 function Show-Picture($img, $name) {
-  $w = [Math]::Min(1280, $img.Width); $h = [int]($img.Height * $w / $img.Width)
+  $w = [Math]::Min($widest, $img.Width); $h = [int]($img.Height * $w / $img.Width)
   $small = New-Object Drawing.Bitmap $img, $w, $h
   $m = New-Object IO.MemoryStream
   $c = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
   $p = New-Object Drawing.Imaging.EncoderParameters 1
-  $p.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality, [long]70)
+  $p.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality, [long]$quality)
   $small.Save($m, $c, $p)
   $t = [Convert]::ToBase64String($m.ToArray())
   for ($i = 0; $i -lt $t.Length; $i += 4000) { "PIC $name " + $t.Substring($i, [Math]::Min(4000, $t.Length - $i)) }
@@ -72,14 +73,11 @@ $env:JIE_OCR_TRY = 1; $p = Jie ocr; Wait-Ms 1000; Drag 92 125 600 420; Wait-Ms 6
 Tap 0x11, 0x43; Wait-Ms 500; "read: " + ([Windows.Forms.Clipboard]::GetText() -split "`n" | Select-Object -First 4)
 if (!$p.HasExited) { Stop-Process $p }
 
-"== reading Chinese"
-Set-Service wuauserv -StartupType Manual; Start-Service wuauserv
-$job = Start-Job { Add-WindowsCapability -Online -Name 'Language.OCR~~~zh-CN~0.0.1.0' | Out-String }
-if (Wait-Job $job -Timeout 420) { (Receive-Job $job) -replace '\s+', ' ' } else { 'the Chinese reader did not arrive in time' }
+"== reading Chinese, which this machine has no reader for"
 Set-Content zh.txt -Encoding UTF8 '截图软件要小、要快，价格 1299 元起', '第 2 行：设置 → 通用 → 语言与地区', 'Flameshot 12.1 的后台内存是 34 MB，Jie 是 5.7 MB', '会议时间：2027 年 1 月 5 日 14:30，地点 3 楼会议室', 'let width = screen.right() - screen.left();'
 Stop-Process $n; $n = Start-Process notepad "$PWD\zh.txt" -PassThru; Wait-Ms 2500
 $conf = "$env:APPDATA\jie\jie.conf"; New-Item -Force -ItemType Directory (Split-Path $conf) | Out-Null; Set-Content $conf 'language = zh'
-$env:JIE_OCR_TRY = 1; $p = Jie ocr; Wait-Ms 1000; Drag 92 125 700 420; Wait-Ms 6000; Look 'read-zh'; $env:JIE_OCR_TRY = $null; Get-Content err.txt -Encoding UTF8 | Select-String '^OCR'
+$p = Jie ocr; Wait-Ms 1000; Drag 92 125 700 420; Wait-Ms 3000; Look 'read-zh'
 if (!$p.HasExited) { Stop-Process $p }
 Remove-Item $conf
 Stop-Process $n; $n = Start-Process notepad "$PWD\note.txt" -PassThru; Wait-Ms 2500
@@ -99,5 +97,19 @@ if ([Windows.Forms.Clipboard]::ContainsImage()) { $c = [Windows.Forms.Clipboard]
 $p.Refresh(); "memory after use $([int]($p.WorkingSet64/1KB)) KB, private $([int]($p.PrivateMemorySize64/1KB)) KB"
 Get-Content err.txt | Select-String 'overlay|capture' | Select-Object -First 8
 Tell quit; Wait-Ms 500; "quit: $($p.HasExited)"
+"== a picture for the page"
+Set-DisplayResolution -Width 1600 -Height 900 -Force; Wait-Ms 2500
+(New-Object -ComObject Shell.Application).MinimizeAll(); Wait-Ms 1200
+Set-Content $conf 'language = zh'
+Set-Content trip.txt -Encoding UTF8 '', '  周六去爬山', '', '  集合：早上 7:30，地铁 2 号线北门', '  带上：水、帽子、充电宝', '  午饭：山顶的面馆，人均 38 元', '', '  联系人：小林  138-0000-0000', '', '  下雨就改到周日，周五晚上 8 点前在群里说一声。'
+$n = Start-Process notepad "$PWD\trip.txt" -PassThru; Wait-Ms 2500; $n.Refresh(); [U]::MoveWindow($n.MainWindowHandle, 360, 130, 820, 520, $true) | Out-Null; Wait-Ms 500
+$p = Jie shot; Wait-Ms 1200; Drag 340 110 1200 670
+Tap 0x31; Drag 378 268 700 300; Tap 0x33; Drag 860 400 715 292; Tap 0x36; Click 870 390
+[Windows.Forms.Clipboard]::SetText('别迟到'); Tap 0x11, 0x56; Wait-Ms 300; Tap 0x11, 0x0D
+Tap 0x38; Drag 455 345 640 368; Move-To 1400 760; Wait-Ms 600
+$b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object Drawing.Bitmap $b.Width, $b.Height
+([Drawing.Graphics]::FromImage($i)).CopyFromScreen(0, 0, 0, 0, $i.Size); $quality = 93; $widest = 1600; Show-Picture $i 'page'
+Remove-Item $conf
+
 # Whatever is left holds on to the log and keeps the job from ending.
 Get-Process jie, notepad -ErrorAction SilentlyContinue | Stop-Process -Force

@@ -12,9 +12,9 @@ A small, fast screenshot tool for Windows, macOS and Linux
 
 </div>
 
-One file under 2 MB. Nothing to install, no interface framework, never goes online. Pure Rust, and every pixel of the interface is its own.
+One file: 1.3 MB on Windows, 2 MB on Linux, 2.5 MB on a Mac with both chips inside. Nothing to install, no interface framework, never goes online. Pure Rust, and every pixel of the interface is its own.
 
-> This is the first version. Everything was tried on Linux; the Windows version was tried under Wine only, and the Mac version has not been used on a Mac yet.
+> This is the first version and few people have used it. It has run for real on all three systems; [what was tried where](#systems) is listed below.
 
 ## What it does
 
@@ -48,8 +48,8 @@ Run `jie` and it waits in the tray. Ctrl+Shift+1 takes a screenshot, Ctrl+Shift+
 
 ## Systems
 
-- **Windows 10 and 11**: reads text with the system's own recogniser. Tried under Wine only, not yet on real Windows.
-- **macOS 12 and later**: asks for the Screen Recording permission once. Passes the compiler's checks, not yet run on a Mac.
+- **Windows 10 and 11**: reads text with the system's own recogniser, in the languages installed there. Run for real on Windows Server 2025, the same generation as Windows 11. Not tried: reading Chinese (that machine had no Chinese), scaled high-resolution screens, several screens, input methods.
+- **macOS 12 and later**: asks for the Screen Recording permission once. Run for real on macOS 26. Not tried: older systems, Intel chips, Retina screens, several screens.
 - **Linux, X11**: install tesseract to read text.
 - **Linux, Wayland**: everything works on desktops such as Sway and Hyprland. GNOME and KDE hand out one picture at a time and do not let programs watch the screen, so there are no long screenshots there, and the desktop manages the shortcuts. Run for real on Sway only; the stricter desktops were tried with a stand-in service.
 
