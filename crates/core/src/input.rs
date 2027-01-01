@@ -31,11 +31,14 @@ pub enum Key {
     Down,
     Home,
     End,
+    PageUp,
+    PageDown,
     Space,
     F(u8),
     /// The key's own character, lower case, whatever modifiers are held.
     Char(char),
     Shift,
+    Print,
     Other,
 }
 
@@ -70,7 +73,7 @@ pub enum Action {
     Warp(Point),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Cursor {
     Arrow,
     Cross,

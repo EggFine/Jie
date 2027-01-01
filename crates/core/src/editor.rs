@@ -206,12 +206,15 @@ const K_TOAST: u32 = 10;
 const K_BRUSH: u32 = 11;
 const K_HELP: u32 = 12;
 const K_BACK: u32 = 13;
+const K_BOARD: u32 = 14;
 const K_ANNOT: u32 = 1000;
 
 pub struct Editor {
     shots: Vec<Shot>,
     wins: Vec<WinInfo>,
     desk: Rect,
+    /// Set when editing a picture instead of the screen: the part now visible.
+    view: Option<Rect>,
     /// Monitors line up pixel for pixel, so an area may span several.
     seamless: bool,
     pub fonts: Rc<Fonts>,
@@ -248,6 +251,7 @@ impl Editor {
             shots,
             wins,
             desk,
+            view: None,
             seamless,
             fonts,
             prefs,
@@ -278,12 +282,41 @@ impl Editor {
         e
     }
 
-    /// Skip choosing: open the tools on a given area (used for long screenshots
-    /// and pictures opened for editing).
-    pub fn edit_area(&mut self, r: Rect) {
-        self.choosing = false;
-        self.sel = r.intersect(&self.desk);
-        self.refresh();
+    /// Edit a picture (a long screenshot, a file) on a board that scrolls when
+    /// the picture is larger than the window.
+    pub fn board(img: Image, window: Rect, scale: f32, fonts: Rc<Fonts>, prefs: Prefs) -> Editor {
+        let all = img.rect();
+        let m = (64.0 * scale) as i32;
+        let (w, h) = ((img.w + 2 * m).max(window.w), (img.h + 3 * m).max(window.h));
+        let mut e = Editor::new(vec![Shot::new(img, pt(0, 0), scale)], Vec::new(), pt(0, 0), fonts, prefs);
+        e.desk = rect((all.w - w) / 2, if h > window.h { -m } else { (all.h - h) / 2 }, w, h);
+        e.view = Some(rect(e.desk.x + (w - window.w) / 2, e.desk.y, window.w, window.h));
+        e.seamless = false;
+        e.choosing = false;
+        e.sel = all;
+        e.damage = Damage(vec![e.desk]);
+        e.zones = e.zones_now();
+        e
+    }
+
+    /// Desktop position shown at the window's top-left corner, for boards.
+    pub fn origin(&self) -> Option<Point> {
+        self.view.map(|v| pt(v.x, v.y))
+    }
+
+    fn pan(&mut self, dx: i32, dy: i32) {
+        let Some(v) = self.view else { return };
+        let n = v.offset(dx, dy).clamp_into(&self.desk);
+        if n != v {
+            self.view = Some(n);
+            self.pointer = self.pointer + pt(n.x - v.x, n.y - v.y);
+            self.damage.add(n);
+        }
+    }
+
+    /// Visible part of the desktop around `p`, where floating panels must stay.
+    fn screen_at(&self, p: Point) -> Rect {
+        self.view.unwrap_or_else(|| self.shot_at(p).rect)
     }
 
     pub fn selection(&self) -> Rect {
@@ -296,6 +329,10 @@ impl Editor {
 
     pub fn shots(&self) -> &[Shot] {
         &self.shots
+    }
+
+    pub fn is_drawing(&self) -> bool {
+        matches!(self.drag, Drag::Draw { .. })
     }
 
     pub fn has_drawings(&self) -> bool {
@@ -449,7 +486,7 @@ impl Editor {
             self.active = None;
         } else if self.tool.is_some() {
             self.tool = None;
-        } else if self.choosing || self.quick.is_some() {
+        } else if self.choosing || self.quick.is_some() || self.view.is_some() {
             return Some(Action::Close);
         } else if self.annots.is_empty() {
             self.choosing = true;
@@ -645,13 +682,17 @@ impl Editor {
         None
     }
 
-    fn on_wheel(&mut self, p: Point, steps: f32, _: Mods) {
+    fn on_wheel(&mut self, p: Point, steps: f32, m: Mods) {
         if self.choosing {
             let n = self.offers(p).len();
             let l = self.level.min(n - 1) as i32 + if steps > 0.0 { 1 } else { -1 };
             self.level = l.clamp(0, n as i32 - 1) as usize;
             self.sel = self.target(p);
             return;
+        }
+        if self.view.is_some() && !m.ctrl {
+            let d = (-steps * 110.0 * self.scale()) as i32;
+            return if m.shift { self.pan(d, 0) } else { self.pan(0, d) };
         }
         let tool = self.active.map(|i| tool_of(&self.annots[i].kind)).or(self.tool);
         if let Some(t) = tool
@@ -676,7 +717,7 @@ impl Editor {
                 Key::Char('z') => self.exec(if m.shift { Cmd::Redo } else { Cmd::Undo }),
                 Key::Char('y') => self.exec(Cmd::Redo),
                 Key::Char('t') if !self.choosing => Some(Action::Pin),
-                Key::Char('l') if !self.choosing => Some(Action::Scroll),
+                Key::Char('l') if !self.choosing && self.view.is_none() => Some(Action::Scroll),
                 Key::Char('e') if !self.choosing => Some(Action::Ocr),
                 Key::Char('a') => {
                     let r = self.shot_at(self.pointer).rect;
@@ -734,6 +775,16 @@ impl Editor {
                 self.choose(r)
             }
             Key::Delete | Key::Back => self.exec(Cmd::Delete),
+            Key::Home | Key::End | Key::PageUp | Key::PageDown if self.view.is_some() => {
+                let h = self.view.map_or(0, |v| v.h) * 9 / 10;
+                self.pan(0, match k {
+                    Key::Home => -1_000_000,
+                    Key::End => 1_000_000,
+                    Key::PageUp => -h,
+                    _ => h,
+                });
+                None
+            }
             Key::Char(d @ '1'..='9') if !self.choosing => self.exec(Cmd::Tool(TOOLS[d as usize - '1' as usize])),
             Key::Left | Key::Right | Key::Up | Key::Down => {
                 let (dx, dy) = match k {
@@ -1217,7 +1268,7 @@ impl Editor {
         let s = self.scale();
         let u = |v: f32| (v * s).round() as i32;
         let (cell, pad, gap, sep) = (u(34.0), u(5.0), u(2.0), u(11.0));
-        let mon = self.shot_at(pt(self.sel.right() - 1, self.sel.bottom() - 1)).rect;
+        let mon = self.screen_at(pt(self.sel.right() - 1, self.sel.bottom() - 1));
 
         let mut main: Vec<Vec<(Cmd, Icon, bool, bool, String)>> = vec![Vec::new(); 4];
         for (i, t) in TOOLS.iter().enumerate() {
@@ -1225,7 +1276,9 @@ impl Editor {
         }
         main[1].push((Cmd::Undo, Icon::Undo, false, self.undo.is_empty(), format!("{}  {CTRL}Z", tr("撤销", "Undo"))));
         main[1].push((Cmd::Redo, Icon::Redo, false, self.redo.is_empty(), format!("{}  {CTRL}Y", tr("重做", "Redo"))));
-        main[2].push((Cmd::Scroll, Icon::Scroll, false, false, format!("{}  {CTRL}L", tr("长截图", "Scrolling capture"))));
+        if self.view.is_none() {
+            main[2].push((Cmd::Scroll, Icon::Scroll, false, false, format!("{}  {CTRL}L", tr("长截图", "Scrolling capture"))));
+        }
         main[2].push((Cmd::Ocr, Icon::Ocr, self.reading.is_some(), false, format!("{}  {CTRL}E", tr("识别文字和二维码", "Read text and QR codes"))));
         main[2].push((Cmd::Pin, Icon::Pin, false, false, format!("{}  F3", tr("贴在屏幕上", "Pin to screen"))));
         main[2].push((Cmd::Backdrop, Icon::Backdrop, self.prefs.backdrop, false, tr("加背景和圆角", "Backdrop and round corners").into()));
@@ -1374,8 +1427,9 @@ impl Editor {
         let (w, h) = (self.lens_cell(shot.scale) * 17, self.lens_cell(shot.scale) * 11 + u(50.0));
         let (dx, dy) = (u(18.0), u(22.0));
         let p = self.pointer;
-        let x = if p.x + dx + w < shot.rect.right() { p.x + dx } else { p.x - dx - w };
-        let y = if p.y + dy + h < shot.rect.bottom() { p.y + dy } else { p.y - dy - h };
+        let screen = self.screen_at(p);
+        let x = if p.x + dx + w < screen.right() { p.x + dx } else { p.x - dx - w };
+        let y = if p.y + dy + h < screen.bottom() { p.y + dy } else { p.y - dy - h };
         Some(rect(x, y, w, h))
     }
 
@@ -1388,7 +1442,7 @@ impl Editor {
         let text = format!("{} × {}", self.sel.w, self.sel.h);
         let w = self.fonts.width(&text, 12.5 * s) as i32 + (16.0 * s) as i32;
         let h = (24.0 * s) as i32;
-        let mon = self.shot_at(pt(self.sel.x, self.sel.y)).rect;
+        let mon = self.screen_at(pt(self.sel.x, self.sel.y));
         let gap = (6.0 * s) as i32;
         let above = self.sel.y - gap - h;
         let y = if above >= mon.y { above } else { self.sel.y + gap };
@@ -1405,7 +1459,7 @@ impl Editor {
         let s = self.scale();
         let w = self.fonts.width(&b.tip, 12.5 * s) as i32 + (18.0 * s) as i32;
         let h = (27.0 * s) as i32;
-        let mon = self.shot_at(b.r.center()).rect;
+        let mon = self.screen_at(b.r.center());
         // Beside the pair of bars, never over them.
         let all = rects.iter().fold(Rect::EMPTY, |a, r| a.union(r));
         let gap = (7.0 * s) as i32;
@@ -1417,7 +1471,7 @@ impl Editor {
         let s = self.scale();
         let w = self.fonts.width(text, 15.0 * s) as i32 + (36.0 * s) as i32;
         let h = (44.0 * s) as i32;
-        let mon = self.shot_at(if self.choosing { self.pointer } else { self.sel.center() }).rect;
+        let mon = self.screen_at(if self.choosing { self.pointer } else { self.sel.center() });
         rect(mon.center().x - w / 2, mon.y + mon.h / 6, w, h)
     }
 
@@ -1427,7 +1481,7 @@ impl Editor {
         let r = self.reading.as_ref()?;
         let s = self.scale();
         let u = |v: f32| (v * s).round() as i32;
-        let mon = self.shot_at(self.sel.center()).rect;
+        let mon = self.screen_at(self.sel.center());
         let px = 14.0 * s;
         let widest = r.lines.iter().map(|l| self.fonts.width(&l.1, px) as i32).max().unwrap_or(0);
         let w = (widest + u(36.0)).clamp(u(260.0), u(460.0)).min(mon.w - u(16.0));
@@ -1475,6 +1529,9 @@ impl Editor {
         let mut z = |key: u32, r: Rect, sig: u64| v.push(Zone { key, r, sig });
         let s = self.scale();
         z(K_SEL, self.sel, self.choosing as u64);
+        if let Some(v) = self.view {
+            z(K_BOARD, v, 0);
+        }
         if !self.choosing || matches!(self.drag, Drag::Region { .. }) {
             let l = self.label();
             z(K_LABEL, l.1, sig(&l.0));
@@ -1614,6 +1671,9 @@ impl Editor {
     /// Repaint whatever lies inside the canvas' clip.
     pub fn paint(&self, c: &mut Canvas) {
         let clip = c.clip;
+        if self.view.is_some() {
+            c.clear(clip, 0xFF565B61);
+        }
         for s in &self.shots {
             if c.sees(s.rect) {
                 c.blit(&s.img, pt(s.rect.x, s.rect.y));
@@ -1934,8 +1994,8 @@ impl Editor {
     }
 
     fn paint_help(&self, c: &mut Canvas) {
-        let mon = self.shot_at(self.pointer).rect;
-        let s = self.shot_at(self.pointer).scale;
+        let mon = self.screen_at(self.pointer);
+        let s = self.scale();
         let t = theme();
         let u = |v: f32| (v * s).round() as i32;
         let left: [(&str, &str); 9] = [

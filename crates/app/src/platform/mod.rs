@@ -1,0 +1,141 @@
+//! What Jie needs from a desktop, and the desktops that provide it.
+
+use jie_core::canvas::Canvas;
+use jie_core::config::Hotkey;
+use jie_core::editor::Shot;
+use jie_core::geom::{Point, Rect};
+use jie_core::image::Image;
+use jie_core::input::{Cursor, Input, WinInfo};
+use std::path::{Path, PathBuf};
+
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod mac;
+#[cfg(target_os = "linux")]
+pub mod x11;
+#[cfg(windows)]
+pub mod win;
+
+pub type Result<T> = jie_core::codec::Result<T>;
+pub type WinId = u32;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Role {
+    /// Covers one whole monitor, above everything, takes the keyboard.
+    Overlay,
+    /// Floats above other windows; never takes the keyboard by itself.
+    Pin,
+    /// Small tool window above others that must not take focus.
+    Panel,
+    /// Popup that closes when something else is clicked; takes the keyboard.
+    Menu,
+    /// Ordinary window (settings); takes the keyboard.
+    Window,
+    /// Coloured strip that lets clicks through.
+    Mark,
+}
+
+/// The screen at one moment.
+pub struct Capture {
+    pub shots: Vec<Shot>,
+    pub wins: Vec<WinInfo>,
+    pub pointer: Point,
+}
+
+#[derive(Debug)]
+pub enum Event {
+    Input(WinId, Input),
+    /// A key with the Super/Windows/Control key held, for recording shortcuts.
+    MetaKey(WinId, jie_core::input::Key, jie_core::input::Mods),
+    /// The window lost the keyboard or was asked to close.
+    Leave(WinId),
+    Timer(u32),
+    Hotkey(u32),
+    /// Tray icon clicked: main button, or the menu one, at a position.
+    Tray(bool, Point),
+    /// A command line handed over by a second copy of the program.
+    Command(Vec<String>),
+    /// Something worth a look later (worker thread finished).
+    Wake,
+}
+
+pub type Paint<'a> = &'a mut dyn FnMut(&mut Canvas);
+
+pub trait Backend {
+    fn capture(&mut self) -> Result<Capture>;
+    /// Current pixels of an area, for long screenshots.
+    fn grab(&mut self, r: Rect) -> Result<Image>;
+    /// Monitor under `p`: its area without panels, and the interface scale.
+    fn screen_at(&mut self, p: Point) -> (Rect, f32);
+    fn pointer(&mut self) -> Point;
+
+    fn open(&mut self, role: Role, r: Rect) -> Result<WinId>;
+    fn close(&mut self, id: WinId);
+    fn place(&mut self, id: WinId, r: Rect);
+    /// Repaint areas of a window. The canvas is in desktop coordinates.
+    fn paint(&mut self, id: WinId, areas: &[Rect], f: Paint);
+    fn cursor(&mut self, id: WinId, c: Cursor);
+    /// Turn text input on at this caret position, or off.
+    fn text_input(&mut self, id: WinId, caret: Option<Rect>);
+    fn opacity(&mut self, id: WinId, a: f32);
+    fn click_through(&mut self, id: WinId, on: bool);
+    /// Start moving the window with the pointer, if the system does that itself.
+    fn drag(&mut self, _id: WinId) -> bool {
+        false
+    }
+    fn warp(&mut self, p: Point);
+
+    fn copy_image(&mut self, img: &Image) -> Result<()>;
+    fn copy_text(&mut self, s: &str) -> Result<()>;
+    fn paste_text(&mut self) -> Option<String>;
+    fn paste_image(&mut self) -> Option<Image>;
+
+    /// Turn the wheel over `at`; positive scrolls down. False if not allowed.
+    fn scroll(&mut self, at: Point, steps: i32) -> bool;
+    fn can_scroll(&mut self) -> bool;
+
+    fn ask_path(&mut self, suggested: &Path) -> Option<PathBuf>;
+    fn ask_folder(&mut self, now: &Path) -> Option<PathBuf>;
+    fn open_link(&mut self, url: &str);
+
+    /// Replace all global shortcuts; tells which could not be had.
+    fn hotkeys(&mut self, keys: &[(u32, Hotkey)]) -> Vec<u32>;
+    fn tray(&mut self, on: bool);
+    fn autostart(&mut self, on: bool) -> Result<()>;
+    fn after(&mut self, ms: u32, token: u32);
+    /// Lets another thread wake the event loop.
+    fn waker(&self) -> Box<dyn Fn() + Send>;
+    /// Keep the clipboard served after this program ends, if that needs help.
+    fn hand_off_clipboard(&mut self) {}
+    fn quit(&mut self);
+}
+
+/// Recognise text. Runs on a worker thread.
+pub fn read_text(img: &Image) -> Result<Vec<(Rect, String)>> {
+    #[cfg(target_os = "linux")]
+    return linux::read_text(img);
+    #[cfg(windows)]
+    return win::ocr::read_text(img);
+    #[cfg(target_os = "macos")]
+    return mac::ocr::read_text(img);
+}
+
+/// Hand a command to a Jie that is already running.
+pub fn send_to_running(args: &[String]) -> bool {
+    #[cfg(target_os = "linux")]
+    return linux::send_to_running(args);
+    #[cfg(windows)]
+    return win::send_to_running(args);
+    #[cfg(target_os = "macos")]
+    return mac::send_to_running(args);
+}
+
+pub fn run(ask: crate::app::Ask, resident: bool) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    return linux::run(ask, resident);
+    #[cfg(windows)]
+    return win::run(ask, resident);
+    #[cfg(target_os = "macos")]
+    return mac::run(ask, resident);
+}

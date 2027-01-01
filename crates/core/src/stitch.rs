@@ -35,14 +35,41 @@ impl Sketch {
             }
             v.push(r);
         }
-        Sketch { h: img.h as usize, v }
+        // Blend each row with its neighbours: while a page glides, text is drawn
+        // between pixels and every frame has slightly different greys.
+        let h = v.len();
+        let soft = (0..h)
+            .map(|y| {
+                let (a, b, c) = (&v[y.saturating_sub(1)], &v[y], &v[(y + 1).min(h - 1)]);
+                std::array::from_fn(|i| ((a[i] as u16 + 2 * b[i] as u16 + c[i] as u16) / 4) as u8)
+            })
+            .collect();
+        Sketch { h, v: soft }
     }
+
+    /// Cells of row `y` with something in them; blank paper fits anywhere.
+    fn busy(&self, y: usize) -> u32 {
+        (0..TILES).fold(0, |m, k| {
+            let step = y > 0 && self.v[y][k].abs_diff(self.v[y - 1][k]) > 3;
+            m | ((self.v[y][TILES + k] > 2 || step) as u32) << k
+        })
+    }
+}
+
+/// Which cells of two rows look alike.
+fn alike(a: &[u8; TILES * 2], b: &[u8; TILES * 2]) -> u32 {
+    (0..TILES).fold(0, |m, k| {
+        let ok = a[k].abs_diff(b[k]) <= 6 && a[TILES + k].abs_diff(b[TILES + k]) <= 14;
+        m | (ok as u32) << k
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     /// Nothing moved.
     Still,
+    /// The page is still gliding; waiting for it to settle.
+    Gliding,
     /// Moved by this many pixels (positive: further down the page).
     Moved(i32),
     /// No overlap with the last good frame: scrolled too far in one go.
@@ -54,12 +81,15 @@ pub struct Stitcher {
     w: i32,
     h: i32,
     last: Sketch,
+    last_frame: Image,
     /// Page position of the last frame and the range already covered.
     pos: i32,
     top: i32,
     bottom: i32,
     /// Typical shift, to settle ties on pages made of identical rows.
     usual: i32,
+    /// Newest frame of a gliding page and its shift, not joined yet.
+    held: Option<(Image, i32)>,
 }
 
 impl Stitcher {
@@ -69,10 +99,12 @@ impl Stitcher {
             w: first.w,
             h: first.h,
             last: Sketch::of(first),
+            last_frame: first.clone(),
             pos: 0,
             top: 0,
             bottom: 0,
             usual: 0,
+            held: None,
         }
     }
 
@@ -84,7 +116,14 @@ impl Stitcher {
         Image { w: self.w, h: self.height(), px: self.out.clone() }
     }
 
-    pub fn finish(self) -> Image {
+    pub fn finish(mut self) -> Image {
+        // Stopped in mid-glide: the last frame still counts.
+        if let Some((f, _)) = self.held.take() {
+            let now = Sketch::of(&f);
+            if let Some((d, head, foot)) = self.compare(&now) {
+                self.join(&f, now, d, head as i32, foot as i32);
+            }
+        }
         Image { w: self.w, h: (self.out.len() / self.w.max(1) as usize) as i32, px: self.out }
     }
 
@@ -103,34 +142,84 @@ impl Stitcher {
         part.resized(w, max_h)
     }
 
+    /// Look at the next frame. Frames are only joined once the page rests, or
+    /// when waiting any longer would lose the overlap.
     pub fn push(&mut self, frame: &Image) -> Step {
         if (frame.w, frame.h) != (self.w, self.h) {
             return Step::Lost;
         }
         let now = Sketch::of(frame);
-        let h = now.h;
-        // Rows that did not change at all, from the top and from the bottom.
-        let same = |y: usize| now.v[y] == self.last.v[y];
-        let head = (0..h).take_while(|&y| same(y)).count();
-        if head == h {
-            return Step::Still;
-        }
-        let foot = (0..h).rev().take_while(|&y| same(y)).count();
-        // Columns that stand still beside the moving ones (side bars).
-        let mut live = [true; TILES];
-        for (k, l) in live.iter_mut().enumerate() {
-            *l = (head..h - foot).any(|y| now.v[y][k] != self.last.v[y][k] || now.v[y][TILES + k] != self.last.v[y][TILES + k]);
-        }
-        let Some(d) = self.shift(&now, head, h - foot, &live) else {
+        let Some((d, head, foot)) = self.compare(&now) else {
+            self.held = None;
             return Step::Lost;
         };
-        self.last = now;
         if d == 0 {
+            self.held = None;
             return Step::Still;
         }
+        let rests = self.held.as_ref().is_some_and(|h| h.1 == d);
+        let far = d.unsigned_abs() as usize * 100 > (now.h - head - foot) * 40;
+        if !rests && !far {
+            self.held = Some((frame.clone(), d));
+            return Step::Gliding;
+        }
+        self.held = None;
+        self.join(frame, now, d, head as i32, foot as i32);
+        Step::Moved(d)
+    }
+
+    /// Shift against the last joined frame, and how many rows at the top and at
+    /// the bottom stay put while the rest moves.
+    fn compare(&self, now: &Sketch) -> Option<(i32, usize, usize)> {
+        let h = now.h;
+        let (mut differ, mut busy) = ([0u32; TILES], 0u32);
+        let mut moved = vec![false; h];
+        for (y, m) in moved.iter_mut().enumerate() {
+            let b = now.busy(y) | self.last.busy(y);
+            let bad = b & !alike(&now.v[y], &self.last.v[y]);
+            busy += b.count_ones();
+            for (k, d) in differ.iter_mut().enumerate() {
+                *d += bad >> k & 1;
+            }
+            // A single odd cell (a clock, a caret) doesn't make a bar move.
+            *m = bad.count_ones() * 8 > b.count_ones() || bad.count_ones() > 2;
+        }
+        let bad: u32 = differ.iter().sum();
+        if bad * 50 <= busy || !moved.contains(&true) {
+            return Some((0, 0, 0));
+        }
+        let head = moved.iter().take_while(|m| !**m).count();
+        let foot = moved.iter().rev().take_while(|m| !**m).count();
+        // Columns that stand still beside the moving ones are side bars.
+        let live = (0..TILES).fold(0u32, |m, k| m | ((differ[k] as usize * 50 > h) as u32) << k);
+        let d = self.shift(now, head, h - foot, if live.count_ones() >= 3 { live } else { !0 })?;
+        Some((d, head, foot))
+    }
+
+    fn join(&mut self, frame: &Image, now: Sketch, d: i32, head: i32, foot: i32) {
+        // The sketch is blurred: find the bars' true edges on the pixels.
+        let fixed = |y: i32| {
+            let differ = frame.row(y).iter().zip(self.last_frame.row(y)).filter(|(a, b)| luma(**a).abs_diff(luma(**b)) > 12);
+            differ.count() <= frame.w as usize / 200
+        };
+        let (mut head, mut foot) = (head, foot);
+        while foot > 0 && !fixed(self.h - foot) {
+            foot -= 1;
+        }
+        while foot + head < self.h && foot > 0 && fixed(self.h - foot - 1) {
+            foot += 1;
+        }
+        while head > 0 && !fixed(head - 1) {
+            head -= 1;
+        }
+        while foot + head < self.h && head > 0 && fixed(head) {
+            head += 1;
+        }
+        self.last = now;
+        self.last_frame = frame.clone();
         self.pos += d;
         self.usual = d;
-        let (w, foot, head) = (self.w as usize, foot as i32, head as i32);
+        let w = self.w as usize;
         if self.pos > self.bottom {
             let n = self.pos - self.bottom;
             self.bottom = self.pos;
@@ -144,25 +233,13 @@ impl Stitcher {
             let upto = (head + n).min(self.h) as usize;
             self.out.splice(..head as usize * w, frame.px[..upto * w].iter().copied());
         }
-        Step::Moved(d)
     }
 
     /// Best vertical shift between the last frame and `now`, if any convinces.
-    fn shift(&self, now: &Sketch, from: usize, to: usize, live: &[bool; TILES]) -> Option<i32> {
+    fn shift(&self, now: &Sketch, from: usize, to: usize, live: u32) -> Option<i32> {
         let body = to - from;
-        let cols: Vec<usize> = (0..TILES).filter(|&k| live[k]).collect();
-        // Cells with something in them; blank paper fits anywhere.
-        let busy = |s: &Sketch| -> Vec<u32> {
-            (0..s.h)
-                .map(|y| {
-                    cols.iter().fold(0, |m, &k| {
-                        let step = y > 0 && s.v[y][k].abs_diff(s.v[y - 1][k]) > 3;
-                        m | ((s.v[y][TILES + k] > 2 || step) as u32) << k
-                    })
-                })
-                .collect()
-        };
-        let (ba, bb) = (busy(&self.last), busy(now));
+        let ba: Vec<u32> = (0..now.h).map(|y| self.last.busy(y) & live).collect();
+        let bb: Vec<u32> = (0..now.h).map(|y| now.busy(y) & live).collect();
         let min_overlap = (body / 8).max(8);
         let score = |d: i32, stride: usize| -> (u32, u32) {
             // Row y of the new frame shows what row y + d of the old one did.
@@ -172,16 +249,10 @@ impl Stitcher {
             let mut y = a as usize;
             while y < b.max(a) as usize {
                 let o = (y as i32 + d) as usize;
-                let (n, l) = (&now.v[y], &self.last.v[o]);
                 let m = ba[o] | bb[y];
                 if m != 0 {
-                    let mut fits = 0u32;
-                    for k in 0..TILES {
-                        let ok = n[k].abs_diff(l[k]) <= 4 && n[TILES + k].abs_diff(l[TILES + k]) <= 10;
-                        fits |= (ok as u32) << k;
-                    }
                     all += m.count_ones();
-                    good += (m & fits).count_ones();
+                    good += (m & alike(&now.v[y], &self.last.v[o])).count_ones();
                 }
                 y += stride;
             }
@@ -216,6 +287,14 @@ mod tests {
     use super::*;
     use crate::canvas::Canvas;
     use crate::geom::{pt, rect};
+
+    /// A page that comes to rest: the same view twice.
+    fn rest(s: &mut Stitcher, f: &Image) -> Step {
+        match s.push(f) {
+            Step::Gliding => s.push(f),
+            step => step,
+        }
+    }
 
     /// A tall page with text-like noise; `seed` varies it.
     fn page(w: i32, h: i32, seed: u32) -> Image {
@@ -259,7 +338,7 @@ mod tests {
         let mut y = 0;
         for d in [120, 37, 1, 300, 0, 400, 250, 90, 333, 410, 219, 340] {
             y += d;
-            let step = s.push(&p.crop(rect(0, y, 640, 500)));
+            let step = rest(&mut s, &p.crop(rect(0, y, 640, 500)));
             assert_eq!(step, if d == 0 { Step::Still } else { Step::Moved(d) });
         }
         let out = s.finish();
@@ -275,7 +354,7 @@ mod tests {
         let mut y = 0;
         while y < 2600 - h {
             y = (y + 210).min(2600 - h);
-            assert!(matches!(s.push(&view(&p, y, h, head, foot)), Step::Moved(_)));
+            assert!(matches!(rest(&mut s, &view(&p, y, h, head, foot)), Step::Moved(_)));
         }
         let out = s.finish();
         let want = view(&p, 0, 2600, head, foot);
@@ -289,7 +368,7 @@ mod tests {
         let at = |y| p.crop(rect(0, y, 500, 400));
         let mut s = Stitcher::new(&at(600));
         for y in [700, 850, 700, 500, 300, 100, 0, 200, 450, 700, 950, 1100] {
-            assert!(matches!(s.push(&at(y)), Step::Moved(_)), "at {y}");
+            assert!(matches!(rest(&mut s, &at(y)), Step::Moved(_)), "at {y}");
         }
         let out = s.finish();
         assert!(out.px == p.crop(rect(0, 0, 500, 1500)).px);
@@ -299,10 +378,10 @@ mod tests {
     fn jump_too_far_is_reported_not_glued() {
         let p = page(500, 4000, 5);
         let mut s = Stitcher::new(&p.crop(rect(0, 0, 500, 400)));
-        assert_eq!(s.push(&p.crop(rect(0, 2000, 500, 400))), Step::Lost);
+        assert_eq!(rest(&mut s, &p.crop(rect(0, 2000, 500, 400))), Step::Lost);
         assert_eq!(s.height(), 400);
         // Scrolling back to known ground recovers.
-        assert_eq!(s.push(&p.crop(rect(0, 200, 500, 400))), Step::Moved(200));
+        assert_eq!(rest(&mut s, &p.crop(rect(0, 200, 500, 400))), Step::Moved(200));
     }
 
     #[test]
@@ -317,7 +396,7 @@ mod tests {
         };
         let mut s = Stitcher::new(&frame(0, 0));
         for i in 1..=10 {
-            assert_eq!(s.push(&frame(i * 190, i)), Step::Moved(190), "step {i}");
+            assert_eq!(rest(&mut s, &frame(i * 190, i)), Step::Moved(190), "step {i}");
         }
         assert_eq!(s.height(), 2400);
     }
@@ -333,8 +412,27 @@ mod tests {
         };
         let mut s = Stitcher::new(&frame(0));
         for i in 1..=8 {
-            assert_eq!(s.push(&frame(i * 230)), Step::Moved(230), "step {i}");
+            assert_eq!(rest(&mut s, &frame(i * 230)), Step::Moved(230), "step {i}");
         }
+    }
+
+    #[test]
+    fn gliding_frames_are_waited_out() {
+        let p = page(640, 2400, 53);
+        let at = |y: i32| p.crop(rect(0, y, 640, 500));
+        let mut s = Stitcher::new(&at(0));
+        for y in [9, 31, 70, 110, 128] {
+            assert_eq!(s.push(&at(y)), Step::Gliding);
+            assert_eq!(s.height(), 500);
+        }
+        assert_eq!(s.push(&at(128)), Step::Moved(128));
+        // A long fast scroll without any rest is joined on the way.
+        let mut joined = 0;
+        for y in (160..1800).step_by(60) {
+            joined += matches!(s.push(&at(y)), Step::Moved(_)) as u32;
+        }
+        assert!(joined > 5, "{joined}");
+        assert!(s.finish().px == p.crop(rect(0, 0, 640, 1780 + 500)).px);
     }
 
     #[test]
@@ -351,7 +449,7 @@ mod tests {
         };
         let mut s = Stitcher::new(&frame(0, 3));
         for i in 1..=8 {
-            assert_eq!(s.push(&frame(i * 170, i as u32 & 3)), Step::Moved(170), "step {i}");
+            assert_eq!(rest(&mut s, &frame(i * 170, i as u32 & 3)), Step::Moved(170), "step {i}");
         }
     }
 }

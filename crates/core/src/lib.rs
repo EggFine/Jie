@@ -1,11 +1,13 @@
 pub mod annot;
 pub mod canvas;
 pub mod codec;
+pub mod config;
 pub mod detect;
 pub mod editor;
 pub mod geom;
 pub mod image;
 pub mod input;
+pub mod panels;
 pub mod stitch;
 pub mod text;
 pub mod ui;
