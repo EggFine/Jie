@@ -227,22 +227,6 @@ pub fn key_from_syms(now: u32, latin: Option<u32>) -> Key {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tesseract_rows_become_lines() {
-        let head = "level\tpage\tblock\tpar\tline\tword\tleft\ttop\twidth\theight\tconf\ttext\n";
-        let row = |b: i32, w: i32, x: i32, y: i32, t: &str| format!("5\t1\t{b}\t1\t1\t{w}\t{x}\t{y}\t40\t20\t90\t{t}\n");
-        let tsv = [head.to_string(), row(1, 1, 0, 0, "你"), row(1, 2, 44, 0, "好"), row(1, 3, 88, 0, "ok"), row(2, 1, 0, 50, "next")].concat();
-        let l = parse_tsv(&tsv, 2);
-        assert_eq!(l.len(), 2);
-        assert_eq!(l[0].1, "你好 ok");
-        assert_eq!(l[0].0, rect(0, 0, 64, 10));
-    }
-}
-
 // ---- event loop parts both backends use ------------------------------------------
 
 use super::Event;
@@ -469,5 +453,21 @@ pub fn serve_clipboard() {
         let _ = super::wayland::serve(clip, ready);
     } else {
         super::x11::serve(clip, ready);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tesseract_rows_become_lines() {
+        let head = "level\tpage\tblock\tpar\tline\tword\tleft\ttop\twidth\theight\tconf\ttext\n";
+        let row = |b: i32, w: i32, x: i32, y: i32, t: &str| format!("5\t1\t{b}\t1\t1\t{w}\t{x}\t{y}\t40\t20\t90\t{t}\n");
+        let tsv = [head.to_string(), row(1, 1, 0, 0, "你"), row(1, 2, 44, 0, "好"), row(1, 3, 88, 0, "ok"), row(2, 1, 0, 50, "next")].concat();
+        let l = parse_tsv(&tsv, 2);
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0].1, "你好 ok");
+        assert_eq!(l[0].0, rect(0, 0, 64, 10));
     }
 }

@@ -1,0 +1,87 @@
+# Uses Jie on a real Windows the way a person would, and prints the pictures into the log.
+$exe = "$PWD\target\release\jie.exe"
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type @'
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class U {
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, int d, IntPtr e);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, IntPtr e);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int t, bool r);
+}
+'@
+[U]::SetProcessDPIAware() | Out-Null
+function Wait-Ms($n) { Start-Sleep -Milliseconds $n }
+function Move-To($x, $y) { [U]::SetCursorPos($x, $y) | Out-Null; [U]::mouse_event(1, 1, 0, 0, 0); [U]::mouse_event(1, -1, 0, 0, 0); Wait-Ms 40 }
+function Click($x, $y, [switch]$right) { Move-To $x $y; if ($right) { [U]::mouse_event(8,0,0,0,0); [U]::mouse_event(16,0,0,0,0) } else { [U]::mouse_event(2,0,0,0,0); Wait-Ms 30; [U]::mouse_event(4,0,0,0,0) }; Wait-Ms 150 }
+function Drag($a, $b, $c, $d) { Move-To $a $b; [U]::mouse_event(2,0,0,0,0); Wait-Ms 40; foreach ($i in 1..8) { Move-To ($a + ($c-$a)*$i/8) ($b + ($d-$b)*$i/8) }; [U]::mouse_event(4,0,0,0,0); Wait-Ms 200 }
+function Tap($keys) { foreach ($k in $keys) { [U]::keybd_event($k,0,0,0) }; Wait-Ms 30; foreach ($k in $keys[($keys.Count-1)..0]) { [U]::keybd_event($k,0,2,0) }; Wait-Ms 200 }
+function Front { $s = New-Object Text.StringBuilder 200; [U]::GetClassName([U]::GetForegroundWindow(), $s, 200) | Out-Null; "$s" }
+function Show-Picture($img, $name) {
+  $w = [Math]::Min(1280, $img.Width); $h = [int]($img.Height * $w / $img.Width)
+  $small = New-Object Drawing.Bitmap $img, $w, $h
+  $m = New-Object IO.MemoryStream
+  $c = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
+  $p = New-Object Drawing.Imaging.EncoderParameters 1
+  $p.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality, [long]70)
+  $small.Save($m, $c, $p)
+  $t = [Convert]::ToBase64String($m.ToArray())
+  for ($i = 0; $i -lt $t.Length; $i += 4000) { "PIC $name " + $t.Substring($i, [Math]::Min(4000, $t.Length - $i)) }
+}
+function Look($name) {
+  $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $i = New-Object Drawing.Bitmap $b.Width, $b.Height
+  $g = [Drawing.Graphics]::FromImage($i); $g.CopyFromScreen(0, 0, 0, 0, $i.Size)
+  Show-Picture $i $name
+}
+function Jie { Start-Process $exe $args -PassThru -RedirectStandardError "$PWD\err.txt" }
+$env:JIE_TRACE = 1
+"screen $([Windows.Forms.Screen]::PrimaryScreen.Bounds)  system $([Environment]::OSVersion.Version)"
+"languages for reading: " + (([Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]::AvailableRecognizerLanguages | ForEach-Object LanguageTag) -join ', ')
+
+$text = 1..120 | ForEach-Object { "Line $_ of a long note, value $(($_ * 7919) % 9973)" }
+Set-Content note.txt $text
+$n = Start-Process notepad "$PWD\note.txt" -PassThru; Wait-Ms 2500
+Look 'desk'
+
+"== choosing, drawing, pinning"
+$p = Jie shot; Wait-Ms 1200; "front: $(Front)"
+Move-To 400 300; Wait-Ms 300; Look 'choose'
+Drag 120 130 760 560; Look 'chosen'
+Tap 0x31; Drag 150 180 420 240
+Tap 0x33; Drag 600 400 430 250
+Tap 0x36; Click 610 410; Tap 0x48; Tap 0x49; Wait-Ms 200
+Tap 0x38; Drag 150 300 400 340
+Look 'drawn'
+Tap 0x72; Wait-Ms 600; Look 'pinned'
+Drag 400 300 560 200
+Click 560 220 -right; Wait-Ms 400; Look 'pin-menu'
+Tap 0x1B; Tap 0x43; Wait-Ms 500
+"clipboard: " + ([Windows.Forms.Clipboard]::GetDataObject().GetFormats() -join ', ')
+if ([Windows.Forms.Clipboard]::ContainsImage()) { $c = [Windows.Forms.Clipboard]::GetImage(); "copied $($c.Width) x $($c.Height)" }
+Get-Content err.txt | Select-Object -First 12
+Start-Process $exe unpin -Wait; Wait-Ms 600; "one-off gone: $($p.HasExited)"
+
+"== reading text"
+$p = Jie ocr; Wait-Ms 1000; Drag 110 130 600 420; Wait-Ms 3000; Look 'read'
+Tap 0x11, 0x43; Wait-Ms 500; "read: " + ([Windows.Forms.Clipboard]::GetText() -split "`n" | Select-Object -First 4)
+if (!$p.HasExited) { Stop-Process $p }
+
+"== staying, shortcut, tray, settings"
+$p = Jie; Wait-Ms 1200; $p.Refresh(); "idle memory $([int]($p.WorkingSet64/1KB)) KB, private $([int]($p.PrivateMemorySize64/1KB)) KB"
+Tap 0x11, 0x10, 0x31; Wait-Ms 900; "front after shortcut: $(Front)"; Look 'shortcut'
+Tap 0x1B; Wait-Ms 400
+Start-Process $exe settings -Wait; Wait-Ms 900; Look 'settings'; Tap 0x1B
+Start-Process $exe settings -Wait; Wait-Ms 300; Tap 0x1B; Wait-Ms 300
+
+"== long screenshot by itself"
+Start-Process $exe shot -Wait; Wait-Ms 900; Drag 110 130 700 560; Start-Process $exe scroll -Wait; Wait-Ms 900; Look 'long-start'
+Tap 0x20; Wait-Ms 14000; Look 'long-end'
+Tap 0x0D; Wait-Ms 1500; Look 'long-board'; Tap 0x11, 0x43; Wait-Ms 1200
+if ([Windows.Forms.Clipboard]::ContainsImage()) { $c = [Windows.Forms.Clipboard]::GetImage(); "long $($c.Width) x $($c.Height)" }
+$p.Refresh(); "memory after use $([int]($p.WorkingSet64/1KB)) KB, private $([int]($p.PrivateMemorySize64/1KB)) KB"
+Get-Content err.txt | Select-String 'overlay|capture' | Select-Object -First 8
+Start-Process $exe quit -Wait; Wait-Ms 500; "quit: $($p.HasExited)"
