@@ -23,9 +23,10 @@ fn main() {
             std::process::exit(2);
         }
     };
-    // A running Jie is faster than a new one: everything is loaded already.
-    let forward = if args.is_empty() { vec!["shot".into()] } else { cli::absolute(args.clone()) };
-    if platform::send_to_running(&forward) {
+    // A running Jie is faster than a new one: everything is loaded already. But whoever
+    // names a file waits for it, so that is done here.
+    let forward = if args.is_empty() { vec!["open".into()] } else { cli::absolute(args.clone()) };
+    if ask.out.is_none() && platform::send_to_running(&forward) {
         return;
     }
     if ask.quit || ask.solid || ask.unpin {

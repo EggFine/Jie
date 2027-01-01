@@ -778,7 +778,8 @@ pub fn run(ask: Ask, resident: bool) -> Result<()> {
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     app.finishLaunching();
     let commands: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
-    if resident {
+    let listen = ask.out.is_none();
+    if listen {
         let _ = std::fs::remove_file(socket_path());
         if let Ok(l) = UnixListener::bind(socket_path()) {
             let to = commands.clone();
@@ -792,9 +793,9 @@ pub fn run(ask: Ask, resident: bool) -> Result<()> {
                 }
             });
         }
-        let spec = EventTypeSpec { class: u32::from_be_bytes(*b"keyb"), kind: 5 };
-        unsafe { InstallEventHandler(GetApplicationEventTarget(), hot_key, 1, &spec, std::ptr::null_mut(), std::ptr::null_mut()) };
     }
+    let spec = EventTypeSpec { class: u32::from_be_bytes(*b"keyb"), kind: 5 };
+    unsafe { InstallEventHandler(GetApplicationEventTarget(), hot_key, 1, &spec, std::ptr::null_mut(), std::ptr::null_mut()) };
     let mut m = Mac { mtm, app, timers: Vec::new(), bound: Vec::new(), tray: None, known: Vec::new(), commands, quit: false };
     with(|s| s.displays = displays());
     let mut app = App::new(crate::store::load(), fonts(), resident);
@@ -814,7 +815,7 @@ pub fn run(ask: Ask, resident: bool) -> Result<()> {
             app.flush(&mut m);
         });
     }
-    if resident {
+    if listen {
         let _ = std::fs::remove_file(socket_path());
     }
     Ok(())

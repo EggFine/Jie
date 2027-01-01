@@ -110,6 +110,8 @@ enum Found {
 /// What a command line asks for.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Ask {
+    /// Started without a command while another Jie runs.
+    pub open: bool,
     pub job: Option<Job>,
     pub color: bool,
     pub settings: bool,
@@ -171,9 +173,14 @@ impl App {
     pub fn start(&mut self, b: &mut dyn Backend) {
         self.apply_look();
         if self.resident {
-            b.tray(true);
-            self.bind_keys(b);
+            self.stay(b);
         }
+    }
+
+    fn stay(&mut self, b: &mut dyn Backend) {
+        self.resident = true;
+        b.tray(true);
+        self.bind_keys(b);
     }
 
     fn apply_look(&self) {
@@ -288,6 +295,11 @@ impl App {
         if a.quit {
             self.quitting = true;
             return b.quit();
+        }
+        if a.open {
+            // Someone who starts a program that is there already wants to use it.
+            let job = Some(Job::Shot);
+            return if self.resident { self.ask(b, Ask { job, ..Ask::default() }) } else { self.stay(b) };
         }
         if a.settings {
             return self.open_settings(b);

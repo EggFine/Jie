@@ -38,7 +38,7 @@ use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
 const CLASS: PCWSTR = w!("JieWindow");
 const HELPER: PCWSTR = w!("JieHelper");
-const RESIDENT: PCWSTR = w!("Jie is running");
+const RUNNING: PCWSTR = w!("Jie is running");
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_WAKE: u32 = WM_APP + 2;
 /// Timer that watches for clicks beside an open menu; other timers are tokens plus one.
@@ -599,7 +599,7 @@ fn show_tray(h: HWND, on: bool) {
 
 pub fn send_to_running(args: &[String]) -> bool {
     unsafe {
-        let Ok(h) = FindWindowW(HELPER, RESIDENT) else { return false };
+        let Ok(h) = FindWindowW(HELPER, RUNNING) else { return false };
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
         // So that it may take the keyboard.
@@ -623,7 +623,7 @@ pub fn run(ask: Ask, resident: bool) -> Result<()> {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
-    let mut w = Win::new(resident)?;
+    let mut w = Win::new(ask.out.is_none())?;
     let mut app = App::new(crate::store::load(), fonts(), resident);
     app.start(&mut w);
     if ask != Ask::default() {
@@ -748,7 +748,7 @@ fn windows() -> Vec<WinInfo> {
 }
 
 impl Win {
-    fn new(resident: bool) -> Result<Win> {
+    fn new(listen: bool) -> Result<Win> {
         unsafe {
             let inst: HINSTANCE = GetModuleHandleW(None)?.into();
             let big = icon(GetSystemMetrics(SM_CXICON).max(32)).unwrap_or_default();
@@ -763,7 +763,7 @@ impl Win {
                 };
                 RegisterClassExW(&c);
             }
-            let title = if resident { RESIDENT } else { PCWSTR::null() };
+            let title = if listen { RUNNING } else { PCWSTR::null() };
             let helper = CreateWindowExW(WS_EX_TOOLWINDOW, HELPER, title, WS_POPUP, 0, 0, 0, 0, None, None, Some(inst), None)?;
             with(|s| s.taskbar = RegisterWindowMessageW(w!("TaskbarCreated")));
             Ok(Win { helper, bound: Vec::new(), quit: false })

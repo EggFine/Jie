@@ -148,8 +148,8 @@ struct Wl {
     shortcuts: Option<Shortcuts>,
 }
 
-pub fn run(mut app: App, ask: Ask, resident: bool) -> Result<()> {
-    let mut x = Wl::new(Hub::new(resident))?;
+pub fn run(mut app: App, ask: Ask, listen: bool) -> Result<()> {
+    let mut x = Wl::new(Hub::new(listen))?;
     app.start(&mut x);
     if ask != Ask::default() {
         app.ask(&mut x, ask);

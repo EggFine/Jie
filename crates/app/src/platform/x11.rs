@@ -239,8 +239,8 @@ fn connect() -> Result<(Rc<RustConnection>, usize, Atoms)> {
     Ok((Rc::new(conn), screen, a))
 }
 
-pub fn run(mut app: App, ask: Ask, resident: bool) -> Result<()> {
-    let mut x = X11::new(resident)?;
+pub fn run(mut app: App, ask: Ask, listen: bool) -> Result<()> {
+    let mut x = X11::new(listen)?;
     app.start(&mut x);
     if ask != Ask::default() {
         app.ask(&mut x, ask);
@@ -307,7 +307,7 @@ fn helper_window(conn: &RustConnection, root: Window) -> Result<Window> {
 }
 
 impl X11 {
-    fn new(resident: bool) -> Result<X11> {
+    fn new(listen: bool) -> Result<X11> {
         let (conn, screen, a) = connect()?;
         let s = &conn.setup().roots[screen];
         let (root, depth, visual) = (s.root, s.root_depth, s.root_visual);
@@ -332,7 +332,7 @@ impl X11 {
             soft_gc: 0,
             gc,
             scale,
-            hub: Hub::new(resident),
+            hub: Hub::new(listen),
             wins: HashMap::new(),
             focus: Vec::new(),
             grabbed: false,

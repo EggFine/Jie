@@ -272,7 +272,7 @@ extern "C" fn bye(_: libc::c_int) {
 }
 
 impl Hub {
-    pub fn new(resident: bool) -> Hub {
+    pub fn new(listen: bool) -> Hub {
         let mut p = [0; 2];
         unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) };
         BYE.store(p[1], std::sync::atomic::Ordering::Relaxed);
@@ -280,7 +280,7 @@ impl Hub {
             unsafe { libc::signal(s, bye as *const () as libc::sighandler_t) };
         }
         let wake = unsafe { (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1])) };
-        let listener = resident.then(|| {
+        let listener = listen.then(|| {
             let path = socket_path();
             // Nobody answered on it, or we would not be here.
             let _ = std::fs::remove_file(&path);
@@ -400,6 +400,7 @@ pub fn rest() {
 }
 
 pub fn run(ask: Ask, resident: bool) -> Result<()> {
+    let listen = ask.out.is_none();
     // Pictures go straight back to the system when freed.
     #[cfg(target_env = "gnu")]
     unsafe {
@@ -407,7 +408,7 @@ pub fn run(ask: Ask, resident: bool) -> Result<()> {
     }
     let config = crate::store::load();
     let app = App::new(config, fonts(), resident);
-    if on_wayland() { super::wayland::run(app, ask, resident) } else { super::x11::run(app, ask, resident) }
+    if on_wayland() { super::wayland::run(app, ask, listen) } else { super::x11::run(app, ask, listen) }
 }
 
 fn on_wayland() -> bool {

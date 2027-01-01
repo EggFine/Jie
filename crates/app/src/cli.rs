@@ -31,6 +31,7 @@ pub fn parse(args: &[String]) -> Result<Ask, String> {
     let mut pinning = false;
     while let Some(s) = it.next() {
         match s.as_str() {
+            "open" => a.open = true,
             "shot" => a.job = Some(Job::Shot),
             "screen" => a.job = Some(Job::Screen),
             "scroll" => a.job = Some(Job::Scroll),
