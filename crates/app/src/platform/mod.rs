@@ -188,10 +188,10 @@ pub fn read_text(img: &Image) -> Result<Vec<(Rect, String)>> {
     // Recognisers are made for scanned paper, and screen text is small: enlarging helps.
     let fits = |k: &i32| img.w * k <= 8000 && (img.w * k) as i64 * (img.h * k) as i64 <= 24_000_000;
     let most = |k: i32| (1..=k).rev().find(fits).unwrap_or(1);
-    if cfg!(target_os = "linux") {
+    if !cfg!(windows) {
         return read(img, most(2)).map(in_rows);
     }
-    // These are quick and choosy: a first look tells how small the text is.
+    // This one is quick and choosy: a first look tells how small the text is.
     let first = read(img, 1)?;
     let mut tall: Vec<i32> = first.iter().map(|l| l.0.h).collect();
     tall.sort_unstable();

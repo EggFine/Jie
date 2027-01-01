@@ -853,6 +853,11 @@ impl Mac {
             if e.r#type() == NSEventType::ApplicationDefined {
                 push(Event::Wake);
             } else {
+                #[cfg(debug_assertions)]
+                if std::env::var_os("JIE_EVENTS").is_some() && matches!(e.r#type(), NSEventType::KeyDown | NSEventType::LeftMouseDown) {
+                    let key = self.app.keyWindow().map(|w| w.windowNumber());
+                    eprintln!("system: {:?} for window {}, keyboard {key:?}", e.r#type(), e.windowNumber());
+                }
                 self.app.sendEvent(&e);
             }
             until = NSDate::distantPast();

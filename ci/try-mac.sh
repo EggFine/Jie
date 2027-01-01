@@ -3,7 +3,7 @@
 J="$PWD/Jie.app/Contents/MacOS/jie"
 pic() { sips -s format jpeg -s formatOptions 70 -Z 1280 "$1" --out /tmp/p.jpg >/dev/null && base64 -i /tmp/p.jpg | tr -d '\n' | fold -w 4000 | sed "s/^/PIC $2 /"; echo; }
 look() { screencapture -x /tmp/l.png && pic /tmp/l.png "$1"; }
-drag() { cliclick -w 30 dd:$1 dm:$2 dm:$3 du:$3; sleep 0.3; }
+drag() { cliclick -w 60 dd:$1 dm:$2 dm:$3 du:$3; sleep 1; }
 export JIE_TRACE=1 JIE_EVENTS=1
 sw_vers; system_profiler SPDisplaysDataType | grep -i resolution
 { printf '\xef\xbb\xbf'; for i in $(seq 120); do
@@ -23,12 +23,12 @@ drag 400,300 450,280 560,200; cliclick rc:560,220; sleep 0.5; look pin-menu
 cliclick kp:esc t:c; sleep 0.8; osascript -e 'clipboard info'
 grep -aE 'ms$' err.txt | head -6; grep -a '^window' err.txt; "$J" unpin; sleep 2.5; kill -0 $P 2>/dev/null && echo "one-off still there"
 echo "== reading text"
-JIE_OCR_TRY=1 "$J" ocr 2>err.txt & P=$!; sleep 1; drag 95,125 300,300 600,420; sleep 9; look read; grep -a '^OCR' err.txt; cliclick kd:cmd t:c ku:cmd; sleep 0.5; pbpaste | head -4; kill $P
+"$J" ocr 2>err.txt & P=$!; sleep 1; drag 95,125 300,300 600,420; sleep 5; look read; cliclick kd:cmd t:c ku:cmd; sleep 0.5; pbpaste | head -4; kill $P
 echo "== staying, shortcut, settings"
 "$J" 2> err.txt & P=$!; sleep 1.5; ps -o rss= -p $P
 "$J" shot; sleep 1; look second; cliclick kp:esc; sleep 0.4
 cliclick kd:cmd,shift t:1 ku:cmd,shift; sleep 0.8; look shortcut; cliclick kp:esc
-"$J" settings; sleep 1; look settings; cliclick kp:esc; sleep 0.5; look settings-closed; grep -aE 'Command|Esc|Leave|Hotkey|^window' err.txt | tail -16
+"$J" settings; sleep 1; look settings; cliclick kp:esc; sleep 0.5; look settings-closed; cliclick c:800,140; sleep 0.3; cliclick kp:esc; sleep 0.5; look settings-clicked; grep -aE 'Command|Esc|Down|Leave|Hotkey|^window|^system' err.txt | tail -24; cliclick c:940,119; sleep 0.5
 echo "== long screenshot by itself"
 "$J" shot; sleep 1; drag 110,130 300,300 700,560; "$J" scroll; sleep 1; look long-start
 cliclick c:1002,660; sleep 2.5; look long-half; sleep 14; look long-board; cliclick kd:cmd t:c ku:cmd; sleep 1; osascript -e 'clipboard info'
