@@ -109,7 +109,8 @@ pub struct WinInfo {
 /// Tool settings that carry over from one screenshot to the next.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Prefs {
-    pub color: u32,
+    /// For lines and letters, for the marker, and for covering something up.
+    pub colors: [u32; 3],
     pub sizes: [f32; 9],
     pub filled: bool,
     pub head: bool,
@@ -125,7 +126,7 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Prefs {
         Prefs {
-            color: crate::ui::SWATCHES[0],
+            colors: [crate::ui::SWATCHES[0], crate::ui::SWATCHES[2], 0xFF1F2328],
             sizes: [4.0, 4.0, 4.0, 4.0, 22.0, 22.0, 15.0, 13.0, 0.0],
             filled: false,
             head: true,
@@ -143,8 +144,8 @@ impl Prefs {
     pub fn to_line(&self) -> String {
         let sizes: Vec<String> = self.sizes.iter().map(|s| format!("{s:.1}")).collect();
         format!(
-            "{:06x} {} {} {} {} {} {} {} {} {}",
-            self.color & 0xFFFFFF,
+            "{} {} {} {} {} {} {} {} {} {}",
+            self.colors.map(|c| format!("{:06x}", c & 0xFFFFFF)).join(","),
             sizes.join(","),
             self.filled as u8,
             self.head as u8,
@@ -164,8 +165,10 @@ impl Prefs {
             return p;
         }
         let on = |i: usize| v[i] == "1";
-        if let Ok(c) = u32::from_str_radix(v[0], 16) {
-            p.color = c | 0xFF000000;
+        for (d, s) in p.colors.iter_mut().zip(v[0].split(',')) {
+            if let Ok(c) = u32::from_str_radix(s, 16) {
+                *d = c | 0xFF000000;
+            }
         }
         for (d, s) in p.sizes.iter_mut().zip(v[1].split(',')) {
             if let Ok(x) = s.parse::<f32>()
@@ -189,7 +192,7 @@ mod tests {
 
     #[test]
     fn prefs_survive_the_config_file() {
-        let mut p = Prefs { color: 0xFF123456, filled: true, how: Hide::Blur, format: 2, ..Prefs::default() };
+        let mut p = Prefs { colors: [0xFF123456, 0xFF654321, 0xFF000001], filled: true, how: Hide::Blur, format: 2, ..Prefs::default() };
         p.sizes[3] = 7.5;
         assert_eq!(Prefs::from_line(&p.to_line()), p);
         assert_eq!(Prefs::from_line("garbage"), Prefs::default());

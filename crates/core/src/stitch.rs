@@ -223,15 +223,18 @@ impl Stitcher {
         if self.pos > self.bottom {
             let n = self.pos - self.bottom;
             self.bottom = self.pos;
-            // Lift the unchanged bottom bar, lay down the new rows, put it back.
-            self.out.truncate(self.out.len() - foot as usize * w);
-            let from = (self.h - foot - n).max(0) as usize;
-            self.out.extend_from_slice(&frame.px[from * w..]);
+            // Join in the middle of what both show, as far as can be from bars and floating
+            // buttons at either end, even ones not recognised.
+            let low = (self.h - foot - n).max(0);
+            let from = (low + head.min(low)) / 2;
+            self.out.truncate(self.out.len() - (self.h - n - from) as usize * w);
+            self.out.extend_from_slice(&frame.px[from as usize * w..]);
         } else if self.pos < self.top {
             let n = self.top - self.pos;
             self.top = self.pos;
-            let upto = (head + n).min(self.h) as usize;
-            self.out.splice(..head as usize * w, frame.px[..upto * w].iter().copied());
+            let high = (head + n).min(self.h);
+            let upto = (high + (self.h - foot).max(high)) / 2;
+            self.out.splice(..(upto - n) as usize * w, frame.px[..upto as usize * w].iter().copied());
         }
     }
 
@@ -360,6 +363,29 @@ mod tests {
         let want = view(&p, 0, 2600, head, foot);
         assert_eq!(out.h, want.h);
         assert!(out.px == want.px);
+    }
+
+    #[test]
+    fn floating_button_and_wide_scroll_bar_do_not_repeat() {
+        let p = page(600, 2400, 11);
+        let (blue, pink) = (0xFF0044FF, 0xFFFF00AA);
+        let shot = |y: i32| {
+            let mut f = view(&p, y, 400, 30, 24);
+            let mut c = Canvas::on(&mut f, pt(0, 0));
+            c.fill_rect(rect(540, 330, 36, 36), blue);
+            // A bar whose look changes over its whole height as it is used.
+            c.fill_rect(rect(588, 0, 12, 400), if y == 0 { 0xFFFFFFFF } else { 0xFFD0D0D0 - (y as u32 / 90 % 2) * 0x303030 });
+            c.fill_rect(rect(0, 399, 2, 1), pink);
+            f
+        };
+        let mut s = Stitcher::new(&shot(0));
+        for y in (90..=2000).step_by(90) {
+            assert_eq!(rest(&mut s, &shot(y)), Step::Moved(90));
+        }
+        let all = s.finish();
+        assert_eq!(all.h, 400 + 1980);
+        assert_eq!(all.px.iter().filter(|p| **p == blue).count(), 36 * 36);
+        assert_eq!(all.px.iter().filter(|p| **p == pink).count(), 2);
     }
 
     #[test]

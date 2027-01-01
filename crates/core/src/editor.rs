@@ -59,6 +59,15 @@ pub enum Tool {
 const TOOLS: [Tool; 9] = [Tool::Rect, Tool::Ellipse, Tool::Arrow, Tool::Pen, Tool::Marker, Tool::Text, Tool::Number, Tool::Hide, Tool::Spotlight];
 
 impl Tool {
+    /// Which of the remembered colours it draws with.
+    fn palette(self) -> usize {
+        match self {
+            Tool::Marker => 1,
+            Tool::Hide => 2,
+            _ => 0,
+        }
+    }
+
     fn icon(self) -> Icon {
         match self {
             Tool::Rect => Icon::Rect,
@@ -904,7 +913,9 @@ impl Editor {
                 }
             }
             Cmd::Color(c) => {
-                self.prefs.color = c | 0xFF000000;
+                if let Some(t) = self.current_tool() {
+                    self.prefs.colors[t.palette()] = c | 0xFF000000;
+                }
                 self.restyle(|a| a.color = c | 0xFF000000);
             }
             Cmd::Fill(v) => {
@@ -994,7 +1005,7 @@ impl Editor {
         let s = self.scale();
         let a = &self.annots[i];
         let t = tool_of(&a.kind);
-        self.prefs.color = a.color;
+        self.prefs.colors[t.palette()] = a.color;
         if t.sizes().is_some() {
             self.prefs.sizes[t as usize] = (a.size / s).round();
         }
@@ -1051,14 +1062,14 @@ impl Editor {
                 let lh = self.fonts.metrics(size).1;
                 let at = (q.0, (q.1 - lh / 2.0).round());
                 self.remember();
-                self.annots.push(Rc::new(Annot::new(Kind::Text { at, text: String::new(), look: self.prefs.look }, self.prefs.color, size)));
+                self.annots.push(Rc::new(Annot::new(Kind::Text { at, text: String::new(), look: self.prefs.look }, self.prefs.colors[0], size)));
                 self.start_typing(self.annots.len() - 1, true);
                 return;
             }
         };
         let _ = m;
         self.remember();
-        self.annots.push(Rc::new(Annot::new(kind, self.prefs.color, size)));
+        self.annots.push(Rc::new(Annot::new(kind, self.prefs.colors[t.palette()], size)));
         self.drag = Drag::Draw { from: q };
     }
 
@@ -1455,9 +1466,10 @@ impl Editor {
             _ => {}
         }
         if !matches!(t, Tool::Spotlight) && (t != Tool::Hide || p.how == Hide::Solid) {
-            let mut c: Vec<_> = SWATCHES.iter().map(|&c| (Cmd::Color(c), Face::Swatch(c), p.color == c, String::new())).collect();
-            if !SWATCHES.contains(&p.color) {
-                c.push((Cmd::Color(p.color), Face::Swatch(p.color), true, hex(p.color)));
+            let now = p.colors[t.palette()];
+            let mut c: Vec<_> = SWATCHES.iter().map(|&c| (Cmd::Color(c), Face::Swatch(c), now == c, String::new())).collect();
+            if !SWATCHES.contains(&now) {
+                c.push((Cmd::Color(now), Face::Swatch(now), true, hex(now)));
             }
             c.push((Cmd::Pick, Face::Icon(Icon::Dropper), self.picking, tr("从屏幕上取色", "Pick from screen").into()));
             v.push(c);

@@ -68,6 +68,11 @@ struct Scrolling {
     still: u32,
     idle_steps: u32,
     step: i32,
+    /// Quiet frames to see before turning the wheel again: many while the page has yet to
+    /// answer the last turn, few once it has moved and come to rest.
+    patience: u32,
+    /// Frames in a row that fit nowhere.
+    misses: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -674,7 +679,8 @@ impl App {
         for p in self.pins.iter().filter(|p| p.r.intersects(&area)) {
             b.place(p.win, p.r.offset(0, ASIDE));
         }
-        self.scrolling = Some(Scrolling { area, marks, panel, panel_at, view, stitch: None, still: 0, idle_steps: 0, step: 0 });
+        self.scrolling =
+            Some(Scrolling { area, marks, panel, panel_at, view, stitch: None, still: 0, idle_steps: 0, step: 0, patience: 2, misses: 0 });
         self.paint_scroll(b);
         self.bind_keys(b);
         // Give the overlay a moment to disappear from the screen.
@@ -708,14 +714,19 @@ impl App {
                 changed = true;
             }
             Some(st) => match st.push(&frame) {
-                Step::Still => s.still += 1,
+                Step::Still => {
+                    s.still += 1;
+                    s.misses = 0;
+                    changed = std::mem::take(&mut s.view.lost);
+                }
                 Step::Gliding => s.still = 0,
                 Step::Moved(_) => {
-                    (s.still, s.idle_steps, s.view.lost) = (0, 0, false);
+                    (s.still, s.idle_steps, s.misses, s.patience, s.view.lost) = (0, 0, 0, 2, false);
                     changed = true;
                 }
                 Step::Lost => {
                     s.still = 0;
+                    s.misses += 1;
                     changed |= !s.view.lost;
                     s.view.lost = true;
                 }
@@ -728,8 +739,17 @@ impl App {
             s.view.height = st.height();
         }
         // Turn the wheel once the page has settled; stop when it won't move.
-        if s.view.auto && s.still >= 2 {
-            s.still = 0;
+        if s.view.auto && s.misses > 0 && s.misses.is_multiple_of(15) {
+            // Went too far: back until the page is known again, then on in smaller steps.
+            if s.misses > 600 {
+                return self.end_scroll(b, true);
+            }
+            s.step = (s.step - 1).max(1);
+            let c = s.area.center();
+            b.scroll(c, -1);
+        }
+        if s.view.auto && s.still >= s.patience {
+            (s.still, s.patience) = (0, 20);
             if s.idle_steps >= 3 {
                 return self.end_scroll(b, true);
             }
@@ -766,7 +786,7 @@ impl App {
                 Some(ScrollCmd::Cancel) => self.end_scroll(b, false),
                 Some(ScrollCmd::Auto) => {
                     s.view.auto ^= true;
-                    (s.still, s.idle_steps) = (2, 0);
+                    (s.still, s.idle_steps, s.patience) = (2, 0, 2);
                     self.paint_scroll(b);
                 }
                 None => {}
