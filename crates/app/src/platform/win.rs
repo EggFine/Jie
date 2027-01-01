@@ -1221,6 +1221,19 @@ pub mod ocr {
     use windows::Media::Ocr::OcrEngine;
     use windows::Storage::Streams::DataWriter;
 
+    fn chinese() -> Option<OcrEngine> {
+        let all = OcrEngine::AvailableRecognizerLanguages().ok()?;
+        let zh = all.into_iter().find(|l| l.LanguageTag().is_ok_and(|t| t.to_string_lossy().starts_with("zh")))?;
+        OcrEngine::TryCreateFromLanguage(&zh).ok()
+    }
+
+    pub fn reads_chinese() -> bool {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        chinese().is_some()
+    }
+
     pub fn read_text(img: &Image, k: i32) -> Result<Vec<(Rect, String)>> {
         let none = || {
             tr(
@@ -1232,11 +1245,6 @@ pub mod ocr {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
         // The Chinese one reads Latin letters too, the English one reads no Chinese.
-        let chinese = || {
-            let all = OcrEngine::AvailableRecognizerLanguages().ok()?;
-            let zh = all.into_iter().find(|l| l.LanguageTag().is_ok_and(|t| t.to_string_lossy().starts_with("zh")))?;
-            OcrEngine::TryCreateFromLanguage(&zh).ok()
-        };
         let own = || OcrEngine::TryCreateFromUserProfileLanguages().ok();
         let engine = if tr("zh", "") == "zh" { chinese().or_else(own) } else { own() }.ok_or_else(none)?;
         let max = OcrEngine::MaxImageDimension().unwrap_or(2600) as i32;

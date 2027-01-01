@@ -28,7 +28,7 @@ echo "== staying, shortcut, settings"
 "$J" 2> err.txt & P=$!; sleep 1.5; ps -o rss= -p $P
 "$J" shot; sleep 1; look second; cliclick kp:esc; sleep 0.4
 cliclick kd:cmd,shift t:1 ku:cmd,shift; sleep 0.8; look shortcut; cliclick kp:esc
-"$J" settings; sleep 1; look settings; cliclick kp:esc; sleep 0.5; look settings-closed; cliclick c:800,140; sleep 0.3; cliclick kp:esc; sleep 0.5; look settings-clicked; grep -aE 'Command|Esc|Down|Leave|Hotkey|^window|^system' err.txt | tail -24; cliclick c:940,119; sleep 0.5
+"$J" settings; sleep 1; look settings; cliclick kp:esc; sleep 0.5; look settings-closed; grep -aE 'Command|Esc|Down|Leave|Hotkey|^window|^system' err.txt | tail -12
 echo "== long screenshot by itself"
 "$J" shot; sleep 1; drag 110,130 300,300 700,560; "$J" scroll; sleep 1; look long-start
 cliclick c:1002,660; sleep 2.5; look long-half; sleep 14; look long-board; cliclick kd:cmd t:c ku:cmd; sleep 1; osascript -e 'clipboard info'

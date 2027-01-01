@@ -120,6 +120,12 @@ pub fn autostart(on: bool) -> Result<()> {
     Ok(())
 }
 
+pub fn reads_chinese() -> bool {
+    let langs = Command::new("tesseract").arg("--list-langs").stderr(Stdio::null()).output();
+    // Without tesseract there is a message of its own.
+    langs.map_or(true, |l| String::from_utf8_lossy(&l.stdout).contains("chi_"))
+}
+
 /// Linux has no recognition of its own: use Tesseract when it is there.
 pub fn read_text(img: &Image, k: i32) -> Result<Vec<(Rect, String)>> {
     let png = encode_png(&img.resized(img.w * k, img.h * k), Effort::Instant)?;

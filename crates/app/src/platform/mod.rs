@@ -6,6 +6,7 @@ use jie_core::editor::Shot;
 use jie_core::geom::{Point, Rect};
 use jie_core::image::Image;
 use jie_core::input::{Cursor, Input, WinInfo};
+use jie_core::ui::tr;
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
@@ -199,6 +200,19 @@ pub fn read_text(img: &Image) -> Result<Vec<(Rect, String)>> {
     Ok(in_rows(if k == 1 { first } else { read(img, k)? }))
 }
 
+/// What to do about it when someone who reads Chinese has a recogniser that does not.
+pub fn lacks_chinese() -> Option<&'static str> {
+    if tr("zh", "") != "zh" {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    return (!linux::reads_chinese()).then_some("要认中文，还得装 tesseract 的中文包（chi_sim）");
+    #[cfg(windows)]
+    return (!win::ocr::reads_chinese()).then_some("系统里没有中文识别，可在 Windows 设置的“语言”里添加");
+    #[cfg(target_os = "macos")]
+    None
+}
+
 /// Recognisers hand out one visual row in several pieces: put them together again.
 fn in_rows(mut pieces: Vec<(Rect, String)>) -> Vec<(Rect, String)> {
     pieces.sort_by_key(|l| l.0.center().y);
@@ -215,6 +229,13 @@ fn in_rows(mut pieces: Vec<(Rect, String)>) -> Vec<(Rect, String)> {
         let first = out.len();
         for (r, t) in row {
             match out.get_mut(first..).and_then(|o| o.last_mut()) {
+                // The same words twice, once cut short.
+                Some((b, s)) if b.right() - r.x > b.w.min(r.w) / 2 => {
+                    *b = b.union(&r);
+                    if t.len() > s.len() {
+                        *s = t;
+                    }
+                }
                 Some((b, s)) if r.x - b.right() < r.h.max(b.h) * 3 => {
                     *b = b.union(&r);
                     glue(s, &t);
@@ -245,4 +266,27 @@ pub fn run(ask: crate::app::Ask, resident: bool) -> Result<()> {
     return win::run(ask, resident);
     #[cfg(target_os = "macos")]
     return mac::run(ask, resident);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jie_core::geom::rect;
+
+    #[test]
+    fn pieces_of_a_row_come_together() {
+        let p = |x, y, w, t: &str| (rect(x, y, w, 12), t.to_string());
+        let all = vec![
+            p(60, 11, 150, "a long note"),
+            p(0, 10, 44, "Line 1"),
+            p(0, 31, 60, "ine 14 of"),
+            p(0, 30, 200, "ine 14 of a long note"),
+            p(0, 50, 30, "截图"),
+            p(32, 50, 30, "软件"),
+            p(400, 50, 30, "far"),
+            p(0, 70, 9, "-"),
+        ];
+        let rows: Vec<String> = in_rows(all).into_iter().map(|l| l.1).collect();
+        assert_eq!(rows, ["Line 1 a long note", "ine 14 of a long note", "截图软件", "far"]);
+    }
 }

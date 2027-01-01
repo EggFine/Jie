@@ -1,7 +1,7 @@
 //! The program itself: turns shortcuts, clicks and commands into screenshots,
 //! pins and files. Knows nothing about any particular desktop.
 
-use crate::platform::{Backend, Event, Result, Role, WinId, read_text};
+use crate::platform::{Backend, Event, Result, Role, WinId, lacks_chinese, read_text};
 use crate::store;
 use jie_core::canvas::Canvas;
 use jie_core::codec::{Effort, encode_jpeg, encode_png, read_qr};
@@ -617,7 +617,7 @@ impl App {
         std::thread::spawn(move || {
             let mut lines = read_qr(&img);
             let n = lines.len();
-            let mut err = None;
+            let mut err = lacks_chinese().map(String::from);
             match read_text(&img) {
                 // The squares of a code also read as letters.
                 Ok(t) => t
@@ -642,9 +642,11 @@ impl App {
                 continue;
             }
             if let Some(s) = &mut self.session {
-                match err {
-                    Some(e) if lines.is_empty() => s.editor.say(e),
-                    _ => s.editor.show_reading(Reading { lines, codes }),
+                if err.is_none() || !lines.is_empty() {
+                    s.editor.show_reading(Reading { lines, codes });
+                }
+                if let Some(e) = err {
+                    s.editor.say(e);
                 }
                 self.repaint(b);
             }
