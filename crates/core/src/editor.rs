@@ -1333,6 +1333,7 @@ impl Editor {
         let (cell, pad, gap, sep) = (u(34.0), u(5.0), u(2.0), u(11.0));
         let mon = self.screen_at(pt(self.sel.right() - 1, self.sel.bottom() - 1));
 
+        #[allow(clippy::type_complexity)]
         let mut main: Vec<Vec<(Cmd, Icon, bool, bool, String)>> = vec![Vec::new(); 4];
         for (i, t) in TOOLS.iter().enumerate() {
             main[0].push((Cmd::Tool(*t), t.icon(), self.tool == Some(*t), false, format!("{}  {}", t.name(), i + 1)));

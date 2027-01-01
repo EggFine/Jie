@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Name=Jie
+Name[zh_CN]=截
+Comment=Take a screenshot, draw on it, pin it
+Comment[zh_CN]=截图、标注、贴在屏幕上
+Exec=jie
+Icon=jie
+Terminal=false
+Categories=Utility;Graphics;
+Actions=shot;settings;
+
+[Desktop Action shot]
+Name=Take a screenshot
+Name[zh_CN]=截图
+Exec=jie shot
+
+[Desktop Action settings]
+Name=Settings
+Name[zh_CN]=设置
+Exec=jie settings

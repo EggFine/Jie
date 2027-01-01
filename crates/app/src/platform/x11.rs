@@ -1127,8 +1127,7 @@ impl Backend for X11 {
             let m = (h.mods.shift as u16) | (h.mods.ctrl as u16) << 2 | (h.mods.alt as u16) << 3 | (h.meta as u16) << 6;
             let cookies: Vec<_> =
                 LOCKS.iter().map(|l| self.conn.grab_key(true, self.root, ModMask::from(m | l), code, GrabMode::ASYNC, GrabMode::ASYNC)).collect();
-            let ok = cookies.into_iter().fold(true, |ok, c| c.ok().and_then(|c| c.check().ok()).is_some() && ok);
-            if !ok {
+            if cookies.into_iter().filter_map(|c| c.ok()?.check().ok()).count() < LOCKS.len() {
                 failed.push(*id);
             }
             self.bound.push((*id, code, m));

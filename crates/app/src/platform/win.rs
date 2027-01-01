@@ -567,7 +567,7 @@ fn load_cursor(c: Cursor) -> Option<HCURSOR> {
 fn icon(size: i32) -> Option<HICON> {
     let img = jie_core::panels::logo_image(size);
     // Icons want straight colour, not premultiplied.
-    let px: Vec<u32> = jie_core::codec::rgba(&img).chunks_exact(4).map(|c| u32::from_le_bytes([c[2], c[1], c[0], c[3]])).collect();
+    let px: Vec<u32> = jie_core::codec::rgba(&img).as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes([c[2], c[1], c[0], c[3]])).collect();
     unsafe {
         let color = CreateBitmap(size, size, 1, 32, Some(px.as_ptr().cast()));
         let mask = CreateBitmap(size, size, 1, 1, Some(vec![0u8; (size * size) as usize].as_ptr().cast()));
@@ -1071,7 +1071,7 @@ impl Backend for Win {
 
     fn paste_text(&mut self) -> Option<String> {
         let d = self.with_clipboard(|| unsafe { Ok(from_global(GetClipboardData(CF_UNICODETEXT.0 as u32)?)) }).ok()?;
-        let u: Vec<u16> = d.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).take_while(|c| *c != 0).collect();
+        let u: Vec<u16> = d.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes([b[0], b[1]])).take_while(|c| *c != 0).collect();
         Some(String::from_utf16_lossy(&u).replace("\r\n", "\n"))
     }
 

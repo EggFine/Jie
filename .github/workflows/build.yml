@@ -1,0 +1,78 @@
+name: build
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup component add clippy
+      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo build --release
+      - name: Look at the screen once
+        run: |
+          sudo apt-get update && sudo apt-get install -y xvfb
+          xvfb-run -s "-screen 0 1280x800x24" sh -c 'target/release/jie shot & sleep 2; target/release/jie screen -o overlay.png'
+          ls -l target/release/jie overlay.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64
+          path: |
+            target/release/jie
+            overlay.png
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update
+      - run: cargo test --workspace
+      - run: cargo build --release
+      - name: Look at the screen once
+        shell: pwsh
+        run: |
+          foreach ($what in 'shot', 'settings') {
+            $p = Start-Process target\release\jie.exe $what -PassThru
+            Start-Sleep 3
+            Start-Process target\release\jie.exe 'screen', '-o', "$what.png" -Wait
+            $p | Select-Object WorkingSet64, CPU
+            Stop-Process $p
+          }
+          Get-Item target\release\jie.exe, *.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: |
+            target/release/jie.exe
+            *.png
+  mac:
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: cargo test --workspace
+      - run: cargo build --release --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - run: packaging/mac-app.sh . target/aarch64-apple-darwin/release/jie target/x86_64-apple-darwin/release/jie
+      - name: Look at the screen once
+        run: |
+          for what in shot settings; do
+            Jie.app/Contents/MacOS/jie $what & p=$!
+            sleep 3
+            Jie.app/Contents/MacOS/jie screen -o $what.png || true
+            screencapture -x system-$what.png || true
+            kill $p || true
+          done
+          ls -l Jie.app/Contents/MacOS/jie *.png
+          ditto -c -k --keepParent Jie.app Jie.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: |
+            Jie.zip
+            *.png
