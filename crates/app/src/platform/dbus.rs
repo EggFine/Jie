@@ -2,7 +2,10 @@
 
 use super::Result;
 use jie_core::codec::decode_png;
+use jie_core::config::Hotkey;
 use jie_core::image::Image;
+use jie_core::input::Key;
+use jie_core::ui::tr;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
@@ -503,6 +506,105 @@ pub fn screenshot() -> Result<Image> {
         // Made for this one request; some desktops leave it in the pictures folder.
         let _ = std::fs::remove_file(&path);
         return img;
+    }
+}
+
+/// A short message from the desktop itself, where Jie cannot place a window of its own.
+pub fn notify(words: &str) -> Result<()> {
+    let mut b = Bus::connect()?;
+    let name = "org.freedesktop.Notifications";
+    let none = || Array("s".into(), vec![]);
+    let body = vec![text("Jie"), Uint(0), text(""), text(words), text(""), none(), table([("transient", Bool(true))]), Int(2500)];
+    b.call(name, "/org/freedesktop/Notifications", name, "Notify", body, 2).map(|_| ())
+}
+
+/// Shortcuts that work everywhere, where only the desktop may listen to the keyboard.
+pub struct Shortcuts {
+    bus: Bus,
+    session: String,
+    keys: Vec<(u32, Hotkey)>,
+}
+
+const KEYS: &str = "org.freedesktop.portal.GlobalShortcuts";
+
+impl Shortcuts {
+    pub fn bind(keys: &[(u32, Hotkey)]) -> Result<Shortcuts> {
+        let mut b = Bus::connect()?;
+        for rule in [
+            "type='signal',interface='org.freedesktop.portal.Request',member='Response'",
+            "type='signal',interface='org.freedesktop.portal.GlobalShortcuts',member='Activated'",
+        ] {
+            b.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", vec![text(rule)], 5)?;
+        }
+        // Newer desktops like to know who is asking; older ones have no such service.
+        let who = vec![text("io.github.eggfine.jie"), table([])];
+        let _ = b.call(PORTAL, DESK, "org.freedesktop.host.portal.Registry", "Register", who, 2);
+        let how = table([("handle_token", text("jie_s")), ("session_handle_token", text("jie"))]);
+        let request = b.call(PORTAL, DESK, KEYS, "CreateSession", vec![how], 5)?;
+        let request = request.first().and_then(|v| v.str()).unwrap_or_default().to_string();
+        let end = Instant::now() + Duration::from_secs(5);
+        let session = loop {
+            let m = match b.waiting.pop_front() {
+                Some(m) => m,
+                None => b.receive(end)?,
+            };
+            if m.member == "Response" && m.path == request {
+                let s = m.body.get(1).and_then(|t| t.field("session_handle")).and_then(|s| s.str());
+                break s.ok_or("the desktop offers no shortcuts")?.to_string();
+            }
+        };
+        let rows = keys.iter().map(|(id, h)| {
+            let what = table([("description", text(describe(*id))), ("preferred_trigger", text(trigger(h)))]);
+            Struct(vec![text(id.to_string()), what])
+        });
+        let rows = Array("(sa{sv})".into(), rows.collect());
+        // The desktop may show a question first, so the answer is not waited for.
+        let body = vec![Path(session.clone()), rows, text(""), table([("handle_token", text("jie_b"))])];
+        b.call(PORTAL, DESK, KEYS, "BindShortcuts", body, 5)?;
+        Ok(Shortcuts { bus: b, session, keys: keys.to_vec() })
+    }
+
+    pub fn same(&self, keys: &[(u32, Hotkey)]) -> bool {
+        self.keys == keys
+    }
+
+    pub fn fd(&self) -> RawFd {
+        self.bus.fd()
+    }
+
+    /// Shortcuts pressed since the last look. None when the bus is gone.
+    pub fn read(&mut self) -> Option<Vec<u32>> {
+        let all = self.bus.arrived()?;
+        let hit = |m: &Message| m.member == "Activated" && m.body.first().and_then(|v| v.str()) == Some(&self.session);
+        Some(all.iter().filter(|m| hit(m)).filter_map(|m| m.body.get(1)?.str()?.parse().ok()).collect())
+    }
+}
+
+fn describe(id: u32) -> &'static str {
+    use jie_core::config::{JOBS, Job};
+    match JOBS.get(id as usize) {
+        Some(Job::PinClipboard) => tr("贴剪贴板", "Pin the clipboard"),
+        Some(Job::Scroll) => tr("长截图", "Scrolling capture"),
+        Some(Job::Ocr) => tr("识别文字", "Read text"),
+        Some(Job::Screen) => tr("截整个屏幕", "Whole screen"),
+        _ => tr("截图", "Screenshot"),
+    }
+}
+
+/// `CTRL+SHIFT+1`, the way the desktops' common specification writes shortcuts.
+fn trigger(h: &Hotkey) -> String {
+    let mut s = String::new();
+    for (on, name) in [(h.mods.ctrl, "CTRL+"), (h.mods.shift, "SHIFT+"), (h.mods.alt, "ALT+"), (h.meta, "LOGO+")] {
+        if on {
+            s.push_str(name);
+        }
+    }
+    s + &match h.key {
+        Key::Char(c) => c.to_string(),
+        Key::F(n) => format!("F{n}"),
+        Key::Print => "Print".into(),
+        Key::Space => "space".into(),
+        k => format!("{k:?}"),
     }
 }
 

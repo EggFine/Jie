@@ -225,6 +225,8 @@ pub struct Settings {
     pub hover: Option<Set>,
     /// Shortcuts another program already holds.
     pub taken: [bool; 5],
+    /// Only the desktop may listen to keys here.
+    pub by_desktop: bool,
     pub note: String,
 }
 
@@ -362,7 +364,12 @@ impl Settings {
                 Job::Ocr => tr("识别文字", "Read text"),
                 Job::Screen => tr("直接截整个屏幕", "Whole screen at once"),
             };
-            label(c, i, text, if self.taken[i] { tr("这个快捷键被别的软件占了，换一个", "Taken by another program, choose another") } else { "" });
+            let sub = match (self.taken[i], self.by_desktop) {
+                (false, _) => String::new(),
+                (true, false) => tr("这个快捷键被别的软件占了，换一个", "Taken by another program, choose another").into(),
+                (true, true) => format!("{} jie {}", tr("要在桌面的快捷键设置里绑定命令", "Bind this command in your desktop's settings:"), j.word()),
+            };
+            label(c, i, text, &sub);
         }
         label(c, 5, tr("保存到", "Save to"), &self.folder);
         label(

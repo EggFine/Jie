@@ -105,12 +105,26 @@ pub trait Backend {
     fn scroll(&mut self, at: Point, steps: i32) -> bool;
     fn can_scroll(&mut self) -> bool;
 
+    /// Whether the screen can be watched and small windows put beside it, which a long
+    /// screenshot needs.
+    fn can_watch(&mut self) -> bool {
+        true
+    }
+    /// Say something through the desktop, where Jie cannot place a small window itself.
+    fn notify(&mut self, _words: &str) -> bool {
+        false
+    }
+
     fn ask_path(&mut self, suggested: &Path) -> Option<PathBuf>;
     fn ask_folder(&mut self, now: &Path) -> Option<PathBuf>;
     fn open_link(&mut self, url: &str);
 
     /// Replace all global shortcuts; tells which could not be had.
     fn hotkeys(&mut self, keys: &[(u32, Hotkey)]) -> Vec<u32>;
+    /// The desktop keeps the keyboard to itself: shortcuts are set up in its own settings.
+    fn desktop_has_keys(&self) -> bool {
+        false
+    }
     fn tray(&mut self, on: bool);
     fn autostart(&mut self, on: bool) -> Result<()>;
     fn after(&mut self, ms: u32, token: u32);

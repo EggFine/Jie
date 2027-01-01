@@ -33,6 +33,7 @@ fn main() {
         listening: Some(2),
         hover: None,
         taken: [false, true, false, false, false],
+        by_desktop: false,
         note: String::new(),
     };
     save("settings", st.size(), &|c| st.paint(c, &f));

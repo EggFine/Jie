@@ -620,6 +620,9 @@ impl App {
         if area.w < 40 || area.h < 60 {
             return self.tell(b, Icon::Close, tr("选大一点的区域再长截图", "Choose a larger area first"));
         }
+        if !b.can_watch() {
+            return self.tell(b, Icon::Close, tr("这个桌面不让软件盯着屏幕，没法长截图", "This desktop does not let programs watch the screen"));
+        }
         let (screen, scale) = b.screen_at(area.center());
         let w = (3.0 * scale) as i32;
         let o = area.grow(w);
@@ -1106,6 +1109,7 @@ impl App {
             listening: None,
             hover: None,
             taken: [false; 5],
+            by_desktop: b.desktop_has_keys(),
             note: String::new(),
         };
         for f in failed {
@@ -1227,6 +1231,9 @@ impl App {
         self.close_toast(b);
         if std::env::var_os("JIE_QUIET").is_some() {
             return eprintln!("{text}");
+        }
+        if b.notify(text) {
+            return;
         }
         let p = b.pointer();
         let (screen, scale) = b.screen_at(p);

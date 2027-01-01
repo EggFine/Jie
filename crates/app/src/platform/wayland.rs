@@ -1,6 +1,7 @@
 //! Wayland. Windows are layer surfaces where the desktop has them (Sway, Hyprland, KDE and
 //! most others) and ordinary full-screen windows where it does not (GNOME).
 
+use super::dbus::Shortcuts;
 use super::linux::{self, Clip, Hub};
 use super::wire::{Arg, Ev, Kind, Shared, Wire};
 use super::xkb::Keyboard;
@@ -9,7 +10,7 @@ use crate::app::{App, Ask};
 use Arg::{F, Fd, I, S, U};
 use jie_core::canvas::Canvas;
 use jie_core::codec::{Effort, decode_png, encode_png};
-use jie_core::config::Hotkey;
+use jie_core::config::{Hotkey, JOBS};
 use jie_core::editor::Shot;
 use jie_core::geom::{Point, Rect, pt, rect};
 use jie_core::image::Image;
@@ -144,6 +145,7 @@ struct Wl {
     dying: Vec<WinId>,
     synced: Option<u32>,
     tray: Option<super::tray::Tray>,
+    shortcuts: Option<Shortcuts>,
 }
 
 pub fn run(mut app: App, ask: Ask, resident: bool) -> Result<()> {
@@ -160,7 +162,7 @@ pub fn run(mut app: App, ask: Ask, resident: bool) -> Result<()> {
         }
         x.pump(false)?;
         if x.hub.queue.is_empty() {
-            let fds = [x.w.fd(), x.tray.as_ref().map_or(-1, |t| t.fd())];
+            let fds = [x.w.fd(), x.tray.as_ref().map_or(-1, |t| t.fd()), x.shortcuts.as_ref().map_or(-1, |s| s.fd())];
             x.w.flush()?;
             let ready = x.hub.wait(&fds);
             if ready[0] {
@@ -170,6 +172,14 @@ pub fn run(mut app: App, ask: Ask, resident: bool) -> Result<()> {
                 && let Some(t) = &mut x.tray
             {
                 t.read(&mut x.hub.queue);
+            }
+            if ready[2]
+                && let Some(s) = &mut x.shortcuts
+            {
+                match s.read() {
+                    Some(hits) => x.hub.queue.extend(hits.into_iter().map(Event::Hotkey)),
+                    None => x.shortcuts = None,
+                }
             }
         }
         while let Some(e) = x.next(&app) {
@@ -240,6 +250,7 @@ impl Wl {
             dying: Vec::new(),
             synced: None,
             tray: None,
+            shortcuts: None,
         };
         let registry = x.w.object(Kind::Registry);
         x.w.send(1, 1, [U(registry)]);
@@ -1457,8 +1468,25 @@ impl Backend for Wl {
     }
 
     fn hotkeys(&mut self, keys: &[(u32, Hotkey)]) -> Vec<u32> {
-        // Only the desktop may listen to keys here: bind `jie shot` in its settings.
-        keys.iter().map(|k| k.0).collect()
+        // The keys that end a long screenshot come and go; those need no desktop.
+        let keys: Vec<(u32, Hotkey)> = keys.iter().filter(|k| k.0 < JOBS.len() as u32).copied().collect();
+        if self.shortcuts.as_ref().is_some_and(|s| s.same(&keys)) {
+            return Vec::new();
+        }
+        self.shortcuts = if keys.is_empty() { None } else { Shortcuts::bind(&keys).ok() };
+        if self.shortcuts.is_some() { Vec::new() } else { keys.iter().map(|k| k.0).collect() }
+    }
+
+    fn desktop_has_keys(&self) -> bool {
+        self.shortcuts.is_none()
+    }
+
+    fn can_watch(&mut self) -> bool {
+        self.g.layers.0 != 0 && (self.g.screencopy != 0 || self.g.copier != 0)
+    }
+
+    fn notify(&mut self, words: &str) -> bool {
+        self.g.layers.0 == 0 && super::dbus::notify(words).is_ok()
     }
 
     fn tray(&mut self, on: bool) {
