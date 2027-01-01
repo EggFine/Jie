@@ -30,7 +30,7 @@
 <img src="docs/pins.png" width="410" alt="贴图和右键菜单">
 <img src="docs/scroll.png" width="410" alt="自动长截图">
 <img src="docs/ocr.png" width="410" alt="识别文字">
-<img src="docs/windows.png" width="410" alt="Windows 版">
+<img src="docs/windows.jpg" width="410" alt="Windows 版">
 </p>
 
 ## 有多小，有多快

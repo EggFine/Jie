@@ -177,15 +177,6 @@ pub fn read_text(img: &Image) -> Result<Vec<(Rect, String)>> {
     #[cfg(windows)]
     use win::ocr::read_text as read;
 
-    #[cfg(debug_assertions)]
-    if std::env::var_os("JIE_OCR_TRY").is_some() {
-        for k in 1..=4 {
-            let t = std::time::Instant::now();
-            let found = read(img, k).map(in_rows).unwrap_or_default();
-            eprintln!("OCR x{k} {} ms, {} rows", t.elapsed().as_millis(), found.len());
-            found.iter().take(9).for_each(|l| eprintln!("OCR     {} {}", l.0.h, l.1));
-        }
-    }
     // Recognisers are made for scanned paper, and screen text is small: enlarging helps.
     let fits = |k: &i32| img.w * k <= 8000 && (img.w * k) as i64 * (img.h * k) as i64 <= 24_000_000;
     let most = |k: i32| (1..=k).rev().find(fits).unwrap_or(1);

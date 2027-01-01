@@ -853,24 +853,11 @@ impl Mac {
             if e.r#type() == NSEventType::ApplicationDefined {
                 push(Event::Wake);
             } else {
-                #[cfg(debug_assertions)]
-                if std::env::var_os("JIE_EVENTS").is_some() && matches!(e.r#type(), NSEventType::KeyDown | NSEventType::LeftMouseDown) {
-                    let key = self.app.keyWindow().map(|w| w.windowNumber());
-                    eprintln!("system: {:?} for window {}, keyboard {key:?}", e.r#type(), e.windowNumber());
-                }
                 self.app.sendEvent(&e);
             }
             until = NSDate::distantPast();
         }
         self.app.updateWindows();
-        #[cfg(debug_assertions)]
-        if std::env::var_os("JIE_EVENTS").is_some() {
-            thread_local!(static LAST: Cell<(bool, isize)> = const { Cell::new((false, 0)) });
-            let now = (self.app.isActive(), self.app.keyWindow().map_or(0, |w| w.windowNumber()));
-            if LAST.replace(now) != now {
-                eprintln!("focus: front program {}, keyboard window {}", now.0, now.1);
-            }
-        }
         for c in std::mem::take(&mut *self.commands.lock().unwrap()) {
             push(Event::Command(c));
         }
@@ -1205,41 +1192,10 @@ impl Backend for Mac {
             Some(Role::Overlay | Role::Menu | Role::Window) => {
                 let before = with(|s| s.wins.iter().find(|w| *w.0 != id && w.1.win.isKeyWindow()).map(|w| *w.0));
                 with(|s| s.wins.get_mut(&id).map(|w| w.before = before));
-                let way = std::env::var("JIE_KEYS").unwrap_or_default();
-                let was = (self.app.isActive(), self.app.keyWindow().map(|w| w.windowNumber()));
-                match way.as_str() {
-                    "b" => {
-                        self.come_forward();
-                        win.orderFrontRegardless();
-                        win.makeKeyWindow();
-                    }
-                    "c" => win.makeKeyAndOrderFront(None),
-                    "d" => {
-                        win.orderFrontRegardless();
-                        self.app.updateWindows();
-                        unsafe { msg_send![&win, performSelector: sel!(makeKeyWindow), withObject: None::<&AnyObject>, afterDelay: 0.05f64] }
-                    }
-                    "e" => {
-                        win.orderFrontRegardless();
-                        win.makeKeyWindow();
-                        self.come_forward();
-                    }
-                    "f" => {
-                        self.app.deactivate();
-                        win.orderFrontRegardless();
-                        win.makeKeyWindow();
-                    }
-                    _ => {
-                        win.orderFrontRegardless();
-                        win.makeKeyWindow();
-                    }
-                }
-                eprintln!("before: front program {}, keyboard {:?}", was.0, was.1);
+                // Jie is never the front program, so the window asks for the keyboard itself.
+                win.orderFrontRegardless();
+                win.makeKeyWindow();
                 win.makeFirstResponder(Some(&view));
-                #[cfg(debug_assertions)]
-                if std::env::var_os("JIE_EVENTS").is_some() {
-                    eprintln!("window {id}: has the keyboard {}, front program {}", win.isKeyWindow(), self.app.isActive());
-                }
             }
             Some(_) => win.orderFrontRegardless(),
             None => {}

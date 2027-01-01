@@ -69,7 +69,7 @@ Get-Content err.txt | Select-String 'Key\(' | Select-Object -Last 8
 Tell unpin; Wait-Ms 2500; "one-off gone: $($p.HasExited)"
 
 "== reading text"
-$env:JIE_OCR_TRY = 1; $p = Jie ocr; Wait-Ms 1000; Drag 92 125 600 420; Wait-Ms 6000; Look 'read'; $env:JIE_OCR_TRY = $null; Get-Content err.txt | Select-String '^OCR'
+$p = Jie ocr; Wait-Ms 1000; Drag 92 125 600 420; Wait-Ms 3000; Look 'read'
 Tap 0x11, 0x43; Wait-Ms 500; "read: " + ([Windows.Forms.Clipboard]::GetText() -split "`n" | Select-Object -First 4)
 if (!$p.HasExited) { Stop-Process $p }
 
@@ -100,15 +100,20 @@ Tell quit; Wait-Ms 500; "quit: $($p.HasExited)"
 "== a picture for the page"
 Set-DisplayResolution -Width 1600 -Height 900 -Force; Wait-Ms 2500
 (New-Object -ComObject Shell.Application).MinimizeAll(); Wait-Ms 1200
-Set-Content $conf 'language = zh'
-Set-Content trip.txt -Encoding UTF8 '', '  周六去爬山', '', '  集合：早上 7:30，地铁 2 号线北门', '  带上：水、帽子、充电宝', '  午饭：山顶的面馆，人均 38 元', '', '  联系人：小林  138-0000-0000', '', '  下雨就改到周日，周五晚上 8 点前在群里说一声。'
-$n = Start-Process notepad "$PWD\trip.txt" -PassThru; Wait-Ms 2500; $n.Refresh(); [U]::MoveWindow($n.MainWindowHandle, 360, 130, 680, 420, $true) | Out-Null; Wait-Ms 500
-$p = Jie shot; Wait-Ms 1200; Drag 340 110 1060 570
-Tap 0x31; Drag 380 231 634 258; Tap 0x33; Drag 790 330 648 250; Tap 0x36; Click 800 322
-[Windows.Forms.Clipboard]::SetText('别迟到'); Tap 0x11, 0x56; Wait-Ms 300; Tap 0x11, 0x0D
-Tap 0x38; Drag 484 304 602 328; Move-To 1400 760; Wait-Ms 600
-$i = New-Object Drawing.Bitmap 1600, 900
-([Drawing.Graphics]::FromImage($i)).CopyFromScreen(0, 0, 0, 0, $i.Size); $quality = 93; $widest = 1600; Show-Picture $i 'page'
+function Page($name, $lang, $lines, $word) {
+  Set-Content $conf "language = $lang"; Set-Content "$name.txt" -Encoding UTF8 $lines
+  $n = Start-Process notepad "$PWD\$name.txt" -PassThru; Wait-Ms 2500; $n.Refresh(); [U]::MoveWindow($n.MainWindowHandle, 360, 130, 680, 420, $true) | Out-Null; Wait-Ms 500
+  $p = Jie shot; Wait-Ms 1200; Drag 340 110 1060 570
+  Tap 0x31; Drag 380 231 634 258; Tap 0x33; Drag 790 330 648 250; Tap 0x36; Click 800 322
+  [Windows.Forms.Clipboard]::SetText($word); Tap 0x11, 0x56; Wait-Ms 300; Tap 0x11, 0x0D
+  Tap 0x38; Drag 484 304 602 328; Move-To 1400 760; Wait-Ms 600
+  $i = New-Object Drawing.Bitmap 1600, 900
+  ([Drawing.Graphics]::FromImage($i)).CopyFromScreen(0, 0, 0, 0, $i.Size); $quality = 93; $widest = 1600; Show-Picture $i $name
+  if (!$p.HasExited) { Stop-Process $p }; Stop-Process $n
+}
+Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process
+Page 'hike' 'zh' ('', '  周六去爬山', '', '  集合：早上 7:30，地铁 2 号线北门', '  带上：水、帽子、充电宝', '  午饭：山顶的面馆，人均 38 元', '', '  联系人：小林  138-0000-0000', '', '  下雨就改到周日，周五晚上 8 点前在群里说一声。') '别迟到'
+Page 'hike-en' 'en' ('', '  Hike on Saturday', '', '  Meet: 7:30 at the north gate', '  Bring: water, a hat, a power bank', '  Lunch: noodles at the top', '', '  Call Sam:   (212) 555-0142', '', '  If it rains we go on Sunday. Word comes by 8 on Friday.') 'be on time'
 Remove-Item $conf
 
 # Whatever is left holds on to the log and keeps the job from ending.

@@ -8,7 +8,7 @@ A small, fast screenshot tool for Windows, macOS and Linux
 
 [中文](README.md)
 
-<img src="docs/windows.png" width="820" alt="Drawing on a screenshot right where it was taken">
+<img src="docs/windows.jpg" width="820" alt="Drawing on a screenshot right where it was taken">
 
 </div>
 
