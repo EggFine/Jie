@@ -65,7 +65,7 @@ Tap 0x1B; Tap 0x43; Wait-Ms 500
 if ([Windows.Forms.Clipboard]::ContainsImage()) { $c = [Windows.Forms.Clipboard]::GetImage(); "copied $($c.Width) x $($c.Height)" }
 Get-Content err.txt | Select-String 'ms$' | Select-Object -First 12
 Get-Content err.txt | Select-String 'Key\(' | Select-Object -Last 8
-Tell unpin; Wait-Ms 600; "one-off gone: $($p.HasExited)"
+Tell unpin; Wait-Ms 2500; "one-off gone: $($p.HasExited)"
 
 "== reading text"
 $p = Jie ocr; Wait-Ms 1000; Drag 110 130 600 420; Wait-Ms 3000; Look 'read'
@@ -87,3 +87,5 @@ if ([Windows.Forms.Clipboard]::ContainsImage()) { $c = [Windows.Forms.Clipboard]
 $p.Refresh(); "memory after use $([int]($p.WorkingSet64/1KB)) KB, private $([int]($p.PrivateMemorySize64/1KB)) KB"
 Get-Content err.txt | Select-String 'overlay|capture' | Select-Object -First 8
 Tell quit; Wait-Ms 500; "quit: $($p.HasExited)"
+# Whatever is left holds on to the log and keeps the job from ending.
+Get-Process jie, notepad -ErrorAction SilentlyContinue | Stop-Process -Force

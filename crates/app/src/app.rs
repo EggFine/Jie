@@ -1149,9 +1149,8 @@ impl App {
     // ---- settings ----------------------------------------------------------------------------------------
 
     pub fn open_settings(&mut self, b: &mut dyn Backend) {
-        if self.settings.is_some() {
-            return;
-        }
+        // Asked for again: it may be buried under other windows, so it comes up afresh.
+        self.close_settings(b);
         self.apply_look();
         let p = b.pointer();
         let (screen, scale) = b.screen_at(p);

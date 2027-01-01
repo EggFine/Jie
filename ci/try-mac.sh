@@ -19,7 +19,7 @@ cliclick t:8; drag 150,300 300,320 400,340; look drawn
 cliclick kd:cmd t:t ku:cmd; sleep 0.8; look pinned; grep -a 'Key(' err.txt | tail -5
 drag 400,300 450,280 560,200; cliclick rc:560,220; sleep 0.5; look pin-menu
 cliclick kp:esc t:c; sleep 0.8; osascript -e 'clipboard info'
-grep -aE 'ms$' err.txt | head -12; "$J" unpin; sleep 0.6; kill -0 $P 2>/dev/null && echo "one-off still there"
+grep -aE 'ms$' err.txt | head -12; "$J" unpin; sleep 2.5; kill -0 $P 2>/dev/null && echo "one-off still there"
 echo "== reading text"
 "$J" ocr 2>/dev/null & P=$!; sleep 1; drag 110,130 300,300 600,420; sleep 3; look read; cliclick kd:cmd t:c ku:cmd; sleep 0.5; pbpaste | head -4; kill $P
 echo "== staying, shortcut, settings"
