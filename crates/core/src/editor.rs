@@ -1560,14 +1560,13 @@ impl Editor {
         let h = (u(52.0) + rows * u(28.0) + u(10.0)).min(mon.h - u(90.0));
         let gap = u(10.0);
         let y = self.sel.y.clamp(mon.y + u(8.0), (mon.bottom() - h - u(70.0)).max(mon.y + u(8.0)));
-        let x = if self.sel.right() + gap + w <= mon.right() {
-            self.sel.right() + gap
-        } else if self.sel.x - gap - w >= mon.x {
-            self.sel.x - gap - w
-        } else {
-            mon.right() - w - gap
-        };
-        Some(rect(x, y, w, h))
+        // Beside the area, and not over the tools, which reach further than a narrow area.
+        let bars = self.layout().0.iter().fold(Rect::EMPTY, |a, b| a.union(b));
+        let (left, right) = (self.sel.x - gap - w, self.sel.right() + gap);
+        let over = bars.y - gap - h;
+        let spots = [(right, y), (left, y), (right, over), (left, over), (bars.right() + gap, y), (bars.x - gap - w, y)];
+        let free = spots.iter().map(|p| rect(p.0, p.1, w, h)).find(|r| mon.contains_rect(r) && !r.intersects(&bars));
+        Some(free.unwrap_or(rect(mon.right() - w - gap, y, w, h)))
     }
 
     fn reading_buttons(&self) -> Vec<Btn> {
