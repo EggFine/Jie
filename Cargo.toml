@@ -6,6 +6,9 @@ members = ["crates/core", "crates/app"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
+# Jie is dual-licensed: GPL-3.0-only, or a commercial license from
+# EggFine; see LICENSE and COMMERCIAL.md.
+license = "GPL-3.0-only"
 
 [profile.release]
 opt-level = "z"

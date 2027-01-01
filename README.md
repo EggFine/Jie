@@ -97,4 +97,4 @@ cargo build --release
 
 ## 许可
 
-许可证还没定。
+Jie 提供 [GPL-3.0-only](LICENSE) 和[商业授权](COMMERCIAL.md)。你截的图归你所有。第三方组件按各自的许可证授权，详见 [NOTICE](NOTICE) 和 [THIRD-PARTY.txt](THIRD-PARTY.txt)。

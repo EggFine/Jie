@@ -7,7 +7,7 @@ shift
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$here/Cargo.toml" | head -1)
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 lipo -create "$@" -output "$app/Contents/MacOS/jie"
-cp "$here/assets/jie.icns" "$app/Contents/Resources/"
+cp "$here/assets/jie.icns" "$here/LICENSE" "$here/NOTICE" "$here/THIRD-PARTY.txt" "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<X
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

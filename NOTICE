@@ -1,0 +1,20 @@
+Jie
+Copyright (C) 2027 EggFine
+https://github.com/EggFine/Jie
+
+Jie is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License, version 3 only, as published
+by the Free Software Foundation (see LICENSE). It is distributed in the
+hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+Jie is also offered under a commercial license from EggFine, for
+software that is not released under the GPL; see COMMERCIAL.md.
+
+Jie uses third-party crates, each under its own license. Their names and
+license texts are in THIRD-PARTY.txt.
+
+This software is based in part on the work of the Independent JPEG Group.
+
+Jie 以 GNU 通用公共许可证第 3 版（仅此版本）发布，见 LICENSE；不按
+GPL 开源时可以向 EggFine 购买商业授权，见 COMMERCIAL.md。

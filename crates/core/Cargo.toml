@@ -4,6 +4,7 @@ description = "Platform-independent heart of Jie: renderer, editor, edge snappin
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout", "glyph-names"] }

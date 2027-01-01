@@ -24,6 +24,9 @@ jobs:
           name: linux-x64
           path: |
             target/release/jie
+            LICENSE
+            NOTICE
+            THIRD-PARTY.txt
             overlay.png
   windows:
     runs-on: windows-latest
@@ -48,6 +51,9 @@ jobs:
           name: windows-x64
           path: |
             target/release/jie.exe
+            LICENSE
+            NOTICE
+            THIRD-PARTY.txt
             *.png
   mac:
     runs-on: macos-latest

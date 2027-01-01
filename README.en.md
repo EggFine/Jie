@@ -63,4 +63,4 @@ cargo build --release
 
 ## Licence
 
-Not decided yet.
+Jie is offered under [GPL-3.0-only](LICENSE) or a [commercial license](COMMERCIAL.md). The pictures you take are yours. Third-party parts stay under their own licenses; see [NOTICE](NOTICE) and [THIRD-PARTY.txt](THIRD-PARTY.txt).
