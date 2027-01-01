@@ -167,8 +167,39 @@ fn slices(img: &Image, max: i32) -> Vec<(i32, Image)> {
     out
 }
 
+#[cfg(debug_assertions)]
+static ZOOM: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// How much to enlarge a picture of this width for a recogniser that takes `max` at most.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn zoom(w: i32, max: i32) -> i32 {
+    #[cfg(debug_assertions)]
+    if let k @ 1.. = ZOOM.load(std::sync::atomic::Ordering::Relaxed) {
+        return k;
+    }
+    if w * 2 <= max { 2 } else { 1 }
+}
+
 /// Recognise text. Runs on a worker thread.
 pub fn read_text(img: &Image) -> Result<Vec<(Rect, String)>> {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("JIE_OCR_TRY").is_some() && ZOOM.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        for (k, grey) in [(1, false), (2, false), (2, true), (3, false), (3, true), (4, false), (4, true)] {
+            ZOOM.store(k, std::sync::atomic::Ordering::Relaxed);
+            let mut i = img.clone();
+            if grey {
+                for p in &mut i.px {
+                    let [b, g, r, _] = p.to_le_bytes().map(u32::from);
+                    *p = 0xFF00_0000 | (((r * 77 + g * 150 + b * 29) >> 8) * 0x10101);
+                }
+            }
+            let t = std::time::Instant::now();
+            let found = read_text(&i).unwrap_or_default();
+            eprintln!("OCR x{k} grey {grey} {} ms, {} rows", t.elapsed().as_millis(), found.len());
+            found.iter().take(6).for_each(|l| eprintln!("OCR     {}", l.1));
+        }
+        ZOOM.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
     #[cfg(target_os = "linux")]
     let found = linux::read_text(img);
     #[cfg(windows)]
@@ -194,7 +225,7 @@ fn in_rows(mut pieces: Vec<(Rect, String)>) -> Vec<(Rect, String)> {
         let first = out.len();
         for (r, t) in row {
             match out.get_mut(first..).and_then(|o| o.last_mut()) {
-                Some((b, s)) if r.x - b.right() < r.h * 2 => {
+                Some((b, s)) if r.x - b.right() < r.h.max(b.h) * 3 => {
                     *b = b.union(&r);
                     glue(s, &t);
                 }

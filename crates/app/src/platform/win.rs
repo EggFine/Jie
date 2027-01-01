@@ -1234,7 +1234,7 @@ pub mod ocr {
         let engine = OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_| none())?;
         let max = OcrEngine::MaxImageDimension().unwrap_or(2600) as i32;
         // Screen text is small: twice the size reads much better.
-        let k = if img.w * 2 <= max { 2 } else { 1 };
+        let k = super::super::zoom(img.w, max);
         let mut out = Vec::new();
         for (top, part) in slices(img, max / k) {
             let big = part.resized(part.w * k, part.h * k);

@@ -150,6 +150,8 @@ struct Window {
     view: Retained<View>,
     px: Vec<u32>,
     shown: bool,
+    /// The window that had the keyboard when this one took it.
+    before: Option<WinId>,
 }
 
 #[derive(Default)]
@@ -1126,7 +1128,7 @@ impl Backend for Mac {
         let id = win.windowNumber() as WinId;
         view.ivars().id.set(id);
         win.setContentView(Some(&view));
-        with(|s| s.wins.insert(id, Window { role, r, win, view, px: Vec::new(), shown: false }));
+        with(|s| s.wins.insert(id, Window { role, r, win, view, px: Vec::new(), shown: false, before: None }));
         Ok(id)
     }
 
@@ -1138,8 +1140,13 @@ impl Backend for Mac {
             s.wins.remove(&id)
         });
         if let Some(w) = gone {
+            let had_keys = w.win.isKeyWindow();
             w.win.orderOut(None);
             w.win.close();
+            // After its menu a pin has the keyboard again.
+            if had_keys && let Some((win, _)) = w.before.and_then(|b| self.view(b)) {
+                win.makeKeyWindow();
+            }
         }
     }
 
@@ -1183,8 +1190,17 @@ impl Backend for Mac {
         view.displayIfNeeded();
         match first {
             Some(Role::Overlay | Role::Menu | Role::Window) => {
-                win.makeKeyAndOrderFront(None);
+                let before = with(|s| s.wins.iter().find(|w| *w.0 != id && w.1.win.isKeyWindow()).map(|w| *w.0));
+                with(|s| s.wins.get_mut(&id).map(|w| w.before = before));
+                // The plain "make key and order front" does nothing for a program that is not
+                // the front one.
+                win.orderFrontRegardless();
+                win.makeKeyWindow();
                 win.makeFirstResponder(Some(&view));
+                #[cfg(debug_assertions)]
+                if std::env::var_os("JIE_EVENTS").is_some() {
+                    eprintln!("window {id}: has the keyboard {}, front program {}", win.isKeyWindow(), self.app.isActive());
+                }
             }
             Some(_) => win.orderFrontRegardless(),
             None => {}
@@ -1416,7 +1432,7 @@ pub mod ocr {
     pub fn read_text(img: &Image) -> Result<Vec<(Rect, String)>> {
         let mut out = Vec::new();
         // Screen text is small: twice the size reads much better.
-        let k = if img.w <= 2000 { 2 } else { 1 };
+        let k = super::super::zoom(img.w, 4000);
         for (top, part) in slices(img, 4000 / k) {
             let png = NSData::with_bytes(&encode_png(&part.resized(part.w * k, part.h * k), Effort::Instant)?);
             unsafe {

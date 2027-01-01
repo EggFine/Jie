@@ -6,7 +6,9 @@ look() { screencapture -x /tmp/l.png && pic /tmp/l.png "$1"; }
 drag() { cliclick -w 30 dd:$1 dm:$2 dm:$3 du:$3; sleep 0.3; }
 export JIE_TRACE=1 JIE_EVENTS=1
 sw_vers; system_profiler SPDisplaysDataType | grep -i resolution
-for i in $(seq 120); do echo "Line $i of a long note, value $(( i * 7919 % 9973 ))"; done > note.txt
+{ printf '\xef\xbb\xbf'; for i in $(seq 120); do
+  if (( i % 10 == 5 )); then echo "第 $i 行，截图软件要小、要快，价格 $(( i * 7919 % 9973 )) 元"; else echo "Line $i of a long note, value $(( i * 7919 % 9973 ))"; fi
+done; } > note.txt
 open -a TextEdit note.txt; sleep 4; look desk
 "$J" screen -o direct.png; pic direct.png direct
 echo "== choosing, drawing, pinning"
@@ -19,14 +21,14 @@ cliclick t:8; drag 150,300 300,320 400,340; look drawn
 cliclick kd:cmd t:t ku:cmd; sleep 0.8; look pinned; grep -a 'Key(' err.txt | tail -5
 drag 400,300 450,280 560,200; cliclick rc:560,220; sleep 0.5; look pin-menu
 cliclick kp:esc t:c; sleep 0.8; osascript -e 'clipboard info'
-grep -aE 'ms$' err.txt | head -12; "$J" unpin; sleep 2.5; kill -0 $P 2>/dev/null && echo "one-off still there"
+grep -aE 'ms$' err.txt | head -6; grep -a '^window' err.txt; "$J" unpin; sleep 2.5; kill -0 $P 2>/dev/null && echo "one-off still there"
 echo "== reading text"
-"$J" ocr 2>/dev/null & P=$!; sleep 1; drag 110,130 300,300 600,420; sleep 3; look read; cliclick kd:cmd t:c ku:cmd; sleep 0.5; pbpaste | head -4; kill $P
+JIE_OCR_TRY=1 "$J" ocr 2>err.txt & P=$!; sleep 1; drag 95,125 300,300 600,420; sleep 9; look read; grep -a '^OCR' err.txt; cliclick kd:cmd t:c ku:cmd; sleep 0.5; pbpaste | head -4; kill $P
 echo "== staying, shortcut, settings"
 "$J" 2> err.txt & P=$!; sleep 1.5; ps -o rss= -p $P
 "$J" shot; sleep 1; look second; cliclick kp:esc; sleep 0.4
 cliclick kd:cmd,shift t:1 ku:cmd,shift; sleep 0.8; look shortcut; cliclick kp:esc
-"$J" settings; sleep 1; look settings; cliclick kp:esc; sleep 0.5; look settings-closed; grep -aE 'Command|Esc|Leave|Hotkey' err.txt | tail -12
+"$J" settings; sleep 1; look settings; cliclick kp:esc; sleep 0.5; look settings-closed; grep -aE 'Command|Esc|Leave|Hotkey|^window' err.txt | tail -16
 echo "== long screenshot by itself"
 "$J" shot; sleep 1; drag 110,130 300,300 700,560; "$J" scroll; sleep 1; look long-start
 cliclick c:1002,660; sleep 2.5; look long-half; sleep 14; look long-board; cliclick kd:cmd t:c ku:cmd; sleep 1; osascript -e 'clipboard info'

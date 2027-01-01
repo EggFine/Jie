@@ -68,7 +68,7 @@ Get-Content err.txt | Select-String 'Key\(' | Select-Object -Last 8
 Tell unpin; Wait-Ms 2500; "one-off gone: $($p.HasExited)"
 
 "== reading text"
-$p = Jie ocr; Wait-Ms 1000; Drag 110 130 600 420; Wait-Ms 3000; Look 'read'
+$env:JIE_OCR_TRY = 1; $p = Jie ocr; Wait-Ms 1000; Drag 110 130 600 420; Wait-Ms 9000; Look 'read'; $env:JIE_OCR_TRY = $null; Get-Content err.txt | Select-String '^OCR'
 Tap 0x11, 0x43; Wait-Ms 500; "read: " + ([Windows.Forms.Clipboard]::GetText() -split "`n" | Select-Object -First 4)
 if (!$p.HasExited) { Stop-Process $p }
 
@@ -81,7 +81,7 @@ Tell settings; Wait-Ms 300; Tap 0x1B; Wait-Ms 300
 
 "== long screenshot by itself"
 Tell shot; Wait-Ms 900; Drag 110 130 700 560; Tell scroll; Wait-Ms 900; Look 'long-start'
-Click 790 440; Wait-Ms 2500; Look 'long-half'; Wait-Ms 14000; Look 'long-end'
+Click 802 528; Wait-Ms 2500; Look 'long-half'; Wait-Ms 14000; Look 'long-end'
 Look 'long-board'; Tap 0x11, 0x43; Wait-Ms 1200
 if ([Windows.Forms.Clipboard]::ContainsImage()) { $c = [Windows.Forms.Clipboard]::GetImage(); "long $($c.Width) x $($c.Height)" }
 $p.Refresh(); "memory after use $([int]($p.WorkingSet64/1KB)) KB, private $([int]($p.PrivateMemorySize64/1KB)) KB"
