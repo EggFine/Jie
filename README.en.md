@@ -8,7 +8,7 @@ A small, fast screenshot tool for Windows, macOS and Linux
 
 [中文](README.md)
 
-<img src="docs/windows.jpg" width="820" alt="Drawing on a screenshot right where it was taken">
+<img src="docs/windows-en.jpg" width="820" alt="Drawing on a screenshot right where it was taken">
 
 </div>
 
@@ -36,7 +36,7 @@ Measured on one Linux machine at 1920 × 1080 on 1 January 2027:
 | Flameshot 12.1.0 | 3 MB plus 22 MB of Qt | 34 MB | 97 ms | 100 ms |
 | ksnip 1.10.1 | 2.9 MB plus Qt | 113 MB | 84 ms | 54 ms |
 
-The other two come from the system's package source and are not their newest versions. Jie for Windows is 1.29 MB.
+The other two come from the system's package source and are not their newest versions. Jie for Windows is 1.31 MB.
 
 ## What others do better
 
