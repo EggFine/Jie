@@ -14,13 +14,15 @@ A small, fast screenshot tool for Windows, macOS and Linux
 
 One file under 2 MB. Nothing to install, no interface framework, never goes online. Pure Rust, and every pixel of the interface is its own.
 
+> This is the first version. Everything was tried on Linux; the Windows version was tried under Wine only, and the Mac version has not been used on a Mac yet.
+
 ## What it does
 
 - **Finds edges by itself**: windows, pictures, buttons and paragraphs are outlined as you point at them. It looks at the picture, so it needs no accessibility permission.
 - **Drawings stay editable**: box, ellipse, arrow, pen, marker, text, numbers, mosaic, spotlight. Select, move, resize or recolour them at any time.
 - **Long screenshots**: scroll yourself or let it scroll. Fixed headers and footers appear once, and it goes back by itself when the page moved too far.
 - **Pins**: float a picture above other windows; zoom, turn, mirror, fade, click through, or keep drawing on it.
-- **Reads text and QR codes** with what the system already has. Pictures stay on your computer.
+- **Reads text and QR codes** with the recogniser of Windows or macOS, or tesseract on Linux. Pictures stay on your computer.
 - **Colour picker**: C copies the colour under the magnifier, Shift changes the format.
 - **Mosaic that cannot be undone**: detail is thrown away before anything is drawn, and saved files hold no cropped parts or hidden data.
 
@@ -38,7 +40,7 @@ The other two come from the system's package source and are not their newest ver
 
 ## What others do better
 
-PixPin and ShareX record the screen, ShareX uploads by itself, Snipaste groups pins and brings them back after a restart, and all of them have years of use behind them. Jie is new and does nothing special for HDR screens yet.
+Going by their own web pages on 1 January 2027, PixPin and ShareX record the screen, ShareX uploads by itself, and Snipaste groups pins and brings them back. Jie is brand new, few people have used it, and it does nothing special for HDR screens yet.
 
 ## Use
 
