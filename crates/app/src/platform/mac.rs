@@ -1205,10 +1205,36 @@ impl Backend for Mac {
             Some(Role::Overlay | Role::Menu | Role::Window) => {
                 let before = with(|s| s.wins.iter().find(|w| *w.0 != id && w.1.win.isKeyWindow()).map(|w| *w.0));
                 with(|s| s.wins.get_mut(&id).map(|w| w.before = before));
-                // The plain "make key and order front" does nothing for a program that is not
-                // the front one.
-                win.orderFrontRegardless();
-                win.makeKeyWindow();
+                let way = std::env::var("JIE_KEYS").unwrap_or_default();
+                let was = (self.app.isActive(), self.app.keyWindow().map(|w| w.windowNumber()));
+                match way.as_str() {
+                    "b" => {
+                        self.come_forward();
+                        win.orderFrontRegardless();
+                        win.makeKeyWindow();
+                    }
+                    "c" => win.makeKeyAndOrderFront(None),
+                    "d" => {
+                        win.orderFrontRegardless();
+                        self.app.updateWindows();
+                        unsafe { msg_send![&win, performSelector: sel!(makeKeyWindow), withObject: None::<&AnyObject>, afterDelay: 0.05f64] }
+                    }
+                    "e" => {
+                        win.orderFrontRegardless();
+                        win.makeKeyWindow();
+                        self.come_forward();
+                    }
+                    "f" => {
+                        self.app.deactivate();
+                        win.orderFrontRegardless();
+                        win.makeKeyWindow();
+                    }
+                    _ => {
+                        win.orderFrontRegardless();
+                        win.makeKeyWindow();
+                    }
+                }
+                eprintln!("before: front program {}, keyboard {:?}", was.0, was.1);
                 win.makeFirstResponder(Some(&view));
                 #[cfg(debug_assertions)]
                 if std::env::var_os("JIE_EVENTS").is_some() {
