@@ -102,12 +102,12 @@ Set-DisplayResolution -Width 1600 -Height 900 -Force; Wait-Ms 2500
 (New-Object -ComObject Shell.Application).MinimizeAll(); Wait-Ms 1200
 Set-Content $conf 'language = zh'
 Set-Content trip.txt -Encoding UTF8 '', '  周六去爬山', '', '  集合：早上 7:30，地铁 2 号线北门', '  带上：水、帽子、充电宝', '  午饭：山顶的面馆，人均 38 元', '', '  联系人：小林  138-0000-0000', '', '  下雨就改到周日，周五晚上 8 点前在群里说一声。'
-$n = Start-Process notepad "$PWD\trip.txt" -PassThru; Wait-Ms 2500; $n.Refresh(); [U]::MoveWindow($n.MainWindowHandle, 360, 130, 820, 520, $true) | Out-Null; Wait-Ms 500
-$p = Jie shot; Wait-Ms 1200; Drag 340 110 1200 670
-Tap 0x31; Drag 378 268 700 300; Tap 0x33; Drag 860 400 715 292; Tap 0x36; Click 870 390
+$n = Start-Process notepad "$PWD\trip.txt" -PassThru; Wait-Ms 2500; $n.Refresh(); [U]::MoveWindow($n.MainWindowHandle, 360, 130, 680, 420, $true) | Out-Null; Wait-Ms 500
+$p = Jie shot; Wait-Ms 1200; Drag 340 110 1060 570
+Tap 0x31; Drag 380 231 634 258; Tap 0x33; Drag 790 330 648 250; Tap 0x36; Click 800 322
 [Windows.Forms.Clipboard]::SetText('别迟到'); Tap 0x11, 0x56; Wait-Ms 300; Tap 0x11, 0x0D
-Tap 0x38; Drag 455 345 640 368; Move-To 1400 760; Wait-Ms 600
-$b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object Drawing.Bitmap $b.Width, $b.Height
+Tap 0x38; Drag 484 304 602 328; Move-To 1400 760; Wait-Ms 600
+$i = New-Object Drawing.Bitmap 1600, 900
 ([Drawing.Graphics]::FromImage($i)).CopyFromScreen(0, 0, 0, 0, $i.Size); $quality = 93; $widest = 1600; Show-Picture $i 'page'
 Remove-Item $conf
 
