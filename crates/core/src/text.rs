@@ -62,6 +62,11 @@ impl Fonts {
         Fonts { faces, cache: RefCell::default() }
     }
 
+    /// Drop the drawn letters kept for speed.
+    pub fn forget(&self) {
+        self.cache.take();
+    }
+
     pub fn len(&self) -> usize {
         self.faces.len()
     }
@@ -381,7 +386,7 @@ pub fn dilate(m: &Mask, r: f32) -> Mask {
                 let s = &m.a[(y * m.r.w) as usize..((y + 1) * m.r.w) as usize];
                 let o = ((y + n + dy) * out.r.w + n + dx) as usize;
                 for (d, &a) in out.a[o..o + s.len()].iter_mut().zip(s) {
-                    *d = (*d).max((a as u32 * k >> 8) as u8);
+                    *d = (*d).max(((a as u32 * k) >> 8) as u8);
                 }
             }
         }

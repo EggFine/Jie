@@ -190,8 +190,14 @@ pub fn run(mut app: App, ask: Ask, resident: bool) -> Result<()> {
     let Some((_, clip)) = &x.clip else { return Ok(()) };
     if x.g.data_free {
         linux::leave_clipboard(clip);
-    } else {
-        // Nobody may take over the clipboard here: stay until something else is copied.
+    } else if !x.hub.ended {
+        // Nobody may take over the clipboard here: stay, with nothing else left of us, until
+        // something new is copied.
+        (x.tray, x.shortcuts) = (None, None);
+        for id in x.wins.keys().copied().collect::<Vec<_>>() {
+            x.destroy(id);
+        }
+        x.hub.retire();
         while x.clip.is_some() {
             x.pump(true)?;
         }
@@ -397,7 +403,8 @@ impl Wl {
                         for _ in 0..3 {
                             e.i();
                         }
-                        (e.s(), e.s());
+                        e.s();
+                        e.s();
                         o.turn = e.i();
                     }
                     1 if e.u() & 1 != 0 => o.mode = (e.i(), e.i()),
@@ -438,7 +445,8 @@ impl Wl {
             }
             (Kind::Pointer, op) => self.pointer_event(op, &mut e),
             (Kind::Relative, 0) => {
-                (e.u(), e.u());
+                e.u();
+                e.u();
                 let (dx, dy) = (e.f(), e.f());
                 let k = self.outs.get(self.out_at(self.at)).map_or(1.0, |o| o.k);
                 if let Some(p) = &mut self.pull {
@@ -625,7 +633,8 @@ impl Wl {
                 self.hub.queue.push_back(Event::Input(self.over, Input::Move(self.at, mods)));
             }
             1 => {
-                (e.u(), e.u());
+                e.u();
+                e.u();
                 if self.wins.get(&self.over).is_some_and(|w| w.role == Role::Pin) && self.pull.is_none() {
                     self.hub.queue.push_back(Event::Leave(self.over));
                 }
@@ -1503,6 +1512,10 @@ impl Backend for Wl {
 
     fn waker(&self) -> Box<dyn Fn() + Send> {
         self.hub.waker()
+    }
+
+    fn rest(&mut self) {
+        linux::rest();
     }
 
     fn quit(&mut self) {

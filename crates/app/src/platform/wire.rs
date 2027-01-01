@@ -152,7 +152,7 @@ impl Wire {
                     self.out.extend((s.len() as u32 + 1).to_ne_bytes());
                     self.out.extend(s.as_bytes());
                     self.out.push(0);
-                    while (self.out.len() - start) % 4 != 0 {
+                    while !(self.out.len() - start).is_multiple_of(4) {
                         self.out.push(0);
                     }
                 }

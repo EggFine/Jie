@@ -379,7 +379,7 @@ impl X11 {
             buf.px()[..len].iter().map(|p| p | 0xFF00_0000).collect()
         } else {
             let d = self.conn.get_image(ImageFormat::Z_PIXMAP, self.root, x, y, w, h, !0)?.reply()?.data;
-            d.chunks_exact(4).map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]]) | 0xFF00_0000).collect()
+            d.as_chunks::<4>().0.iter().map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]]) | 0xFF00_0000).collect()
         };
         if px.len() != len {
             return Err("the screen sent too few pixels".into());
@@ -1114,6 +1114,10 @@ impl Backend for X11 {
 
     fn waker(&self) -> Box<dyn Fn() + Send> {
         self.hub.waker()
+    }
+
+    fn rest(&mut self) {
+        linux::rest();
     }
 
     fn quit(&mut self) {

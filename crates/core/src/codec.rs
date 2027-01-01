@@ -275,7 +275,7 @@ mod tests {
         let mut i = Image::new(61, 33);
         for (n, p) in i.px.iter_mut().enumerate() {
             let c = (n as u32).wrapping_mul(2654435761) >> 8;
-            *p = 0xFF000000 | (c % colors) * 0x010307;
+            *p = 0xFF000000 | ((c % colors) * 0x010307);
         }
         i
     }

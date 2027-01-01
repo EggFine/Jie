@@ -3,10 +3,10 @@
 
 use super::Event;
 use super::dbus::{Bus, Message, Value, any, table, text};
+use Value::{Array, Bool, Byte, Int, Path, Struct, Uint};
 use jie_core::ui::tr;
 use std::collections::VecDeque;
 use std::os::fd::RawFd;
-use Value::{Array, Bool, Byte, Int, Path, Struct, Uint};
 
 const ITEM: &str = "org.kde.StatusNotifierItem";
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
@@ -53,10 +53,6 @@ impl Tray {
     /// Whether a panel took the icon.
     fn register(&mut self) -> bool {
         self.bus.call(WATCHER, "/StatusNotifierWatcher", WATCHER, "RegisterStatusNotifierItem", vec![text(&*self.name)], 3).is_ok()
-    }
-
-    pub fn is_shown(&mut self) -> bool {
-        self.register()
     }
 
     pub fn fd(&self) -> RawFd {
@@ -162,7 +158,7 @@ fn menu_props() -> Value {
 fn item_props() -> Value {
     let pic = |s: i32| {
         let img = jie_core::panels::logo_image(s);
-        let bytes = jie_core::codec::rgba(&img).chunks_exact(4).flat_map(|c| [c[3], c[0], c[1], c[2]]).map(Byte).collect();
+        let bytes = jie_core::codec::rgba(&img).as_chunks::<4>().0.iter().flat_map(|c| [c[3], c[0], c[1], c[2]]).map(Byte).collect();
         Struct(vec![Int(s), Int(s), Array("y".into(), bytes)])
     };
     let tip = Struct(vec![text(""), Array("(iiay)".into(), vec![]), text(tr("截 Jie", "Jie")), text(tr("单击截图", "Click for a screenshot"))]);

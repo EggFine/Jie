@@ -608,9 +608,7 @@ impl Editor {
             {
                 *i -= 1;
             }
-            if grabbed.is_none() {
-                return None;
-            }
+            grabbed?;
         }
         if let Some((i, g)) = grabbed {
             self.active = Some(i);
@@ -2035,7 +2033,7 @@ impl Editor {
         if self.sel.contains(p) {
             return b;
         }
-        let f = |s: u32| (((b >> s) & 255) * KEEP >> 8) << s;
+        let f = |s: u32| ((((b >> s) & 255) * KEEP) >> 8) << s;
         0xFF000000 | f(16) | f(8) | f(0)
     }
 

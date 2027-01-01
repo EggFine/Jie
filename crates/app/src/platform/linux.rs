@@ -259,6 +259,8 @@ pub struct Hub {
     timers: Vec<(Instant, u32)>,
     pub queue: VecDeque<Event>,
     pub quit: bool,
+    /// Told to end from outside.
+    pub ended: bool,
 }
 
 static BYE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
@@ -286,7 +288,17 @@ impl Hub {
                 let _ = l.set_nonblocking(true);
             })
         });
-        Hub { wake, listener: listener.flatten(), timers: Vec::new(), queue: VecDeque::new(), quit: false }
+        Hub { wake, listener: listener.flatten(), timers: Vec::new(), queue: VecDeque::new(), quit: false, ended: false }
+    }
+
+    /// No more commands from here on, and a signal ends the program at once.
+    pub fn retire(&mut self) {
+        if self.listener.take().is_some() {
+            let _ = std::fs::remove_file(socket_path());
+        }
+        for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            unsafe { libc::signal(s, libc::SIG_DFL) };
+        }
     }
 
     pub fn after(&mut self, ms: u32, token: u32) {
@@ -316,7 +328,7 @@ impl Hub {
             let mut b = [0u8; 64];
             let got = unsafe { libc::read(p[n].fd, b.as_mut_ptr().cast(), b.len()) }.max(0) as usize;
             if b[..got].contains(&b'q') {
-                self.quit = true;
+                (self.quit, self.ended) = (true, true);
             }
             self.queue.push_back(Event::Wake);
         }
@@ -355,7 +367,20 @@ pub fn send_to_running(args: &[String]) -> bool {
     s.write_all(args.join("\0").as_bytes()).is_ok()
 }
 
+/// Hand memory back to the system between screenshots.
+pub fn rest() {
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 pub fn run(ask: Ask, resident: bool) -> Result<()> {
+    // Pictures go straight back to the system when freed.
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+    }
     let config = crate::store::load();
     let app = App::new(config, fonts(), resident);
     if on_wayland() { super::wayland::run(app, ask, resident) } else { super::x11::run(app, ask, resident) }

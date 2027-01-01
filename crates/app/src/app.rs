@@ -123,10 +123,13 @@ pub struct App {
     pins: Vec<Pin>,
     scrolling: Option<Scrolling>,
     popup: Option<Popup>,
+    #[allow(clippy::type_complexity)]
     settings: Option<(WinId, Rect, Settings, Option<(Point, Rect)>)>,
     toast: Option<WinId>,
     /// Stay in the background between screenshots.
     resident: bool,
+    /// Something has been open since the last rest.
+    warm: bool,
     quick: Option<Action>,
     out: Option<PathBuf>,
     pending: Option<Ask>,
@@ -148,6 +151,7 @@ impl App {
             settings: None,
             toast: None,
             resident,
+            warm: true,
             quick: None,
             out: None,
             pending: None,
@@ -251,6 +255,13 @@ impl App {
             || self.settings.is_some()
             || self.toast.is_some()
             || self.pending.is_some();
+        self.warm |= busy;
+        if self.warm && !busy {
+            // Back to waiting: hold on to nothing that the last screenshot needed.
+            self.warm = false;
+            self.fonts.forget();
+            b.rest();
+        }
         if !self.resident && !busy && !self.quitting {
             self.quitting = true;
             b.quit();
@@ -1260,11 +1271,11 @@ impl App {
             self.close_popup(b);
         } else if self.settings.as_ref().is_some_and(|s| s.0 == w) {
             self.close_settings(b);
-        } else if let Some(n) = self.pins.iter().position(|p| p.win == w) {
-            if self.pins[n].hover {
-                self.pins[n].hover = false;
-                self.paint_pin(b, n);
-            }
+        } else if let Some(n) = self.pins.iter().position(|p| p.win == w)
+            && self.pins[n].hover
+        {
+            self.pins[n].hover = false;
+            self.paint_pin(b, n);
         }
     }
 

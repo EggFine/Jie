@@ -1,6 +1,9 @@
 //! Turns key codes into characters under Wayland, with the keyboard library every Wayland
 //! desktop already has in memory. Without it a US keyboard is assumed.
 
+// Each function read from the library takes the type of the field it is stored in.
+#![allow(clippy::missing_transmute_annotations)]
+
 use super::linux::key_from_syms;
 use jie_core::input::{Key, Mods};
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -72,10 +75,35 @@ const US: &[(u32, &str, &str)] = &[
 
 /// Keys without a character, by their kernel number, as X11 symbols.
 const NAMED: &[(u32, u32)] = &[
-    (1, 0xFF1B), (14, 0xFF08), (15, 0xFF09), (28, 0xFF0D), (96, 0xFF8D), (42, 0xFFE1), (54, 0xFFE2), (59, 0xFFBE), (60, 0xFFBF),
-    (61, 0xFFC0), (62, 0xFFC1), (63, 0xFFC2), (64, 0xFFC3), (65, 0xFFC4), (66, 0xFFC5), (67, 0xFFC6), (68, 0xFFC7), (87, 0xFFC8),
-    (88, 0xFFC9), (99, 0xFF61), (102, 0xFF50), (103, 0xFF52), (104, 0xFF55), (105, 0xFF51), (106, 0xFF53), (107, 0xFF57),
-    (108, 0xFF54), (109, 0xFF56), (111, 0xFFFF),
+    (1, 0xFF1B),
+    (14, 0xFF08),
+    (15, 0xFF09),
+    (28, 0xFF0D),
+    (96, 0xFF8D),
+    (42, 0xFFE1),
+    (54, 0xFFE2),
+    (59, 0xFFBE),
+    (60, 0xFFBF),
+    (61, 0xFFC0),
+    (62, 0xFFC1),
+    (63, 0xFFC2),
+    (64, 0xFFC3),
+    (65, 0xFFC4),
+    (66, 0xFFC5),
+    (67, 0xFFC6),
+    (68, 0xFFC7),
+    (87, 0xFFC8),
+    (88, 0xFFC9),
+    (99, 0xFF61),
+    (102, 0xFF50),
+    (103, 0xFF52),
+    (104, 0xFF55),
+    (105, 0xFF51),
+    (106, 0xFF53),
+    (107, 0xFF57),
+    (108, 0xFF54),
+    (109, 0xFF56),
+    (111, 0xFFFF),
 ];
 
 impl Keyboard {

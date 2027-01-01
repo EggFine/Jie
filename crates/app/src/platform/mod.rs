@@ -63,6 +63,7 @@ pub enum Event {
     Timer(u32),
     Hotkey(u32),
     /// Tray icon clicked: main button, or the menu one, at a position.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Tray(bool, Point),
     /// A command line handed over by a second copy of the program.
     Command(Vec<String>),
@@ -130,6 +131,8 @@ pub trait Backend {
     fn after(&mut self, ms: u32, token: u32);
     /// Lets another thread wake the event loop.
     fn waker(&self) -> Box<dyn Fn() + Send>;
+    /// Nothing is open any more: give unused memory back.
+    fn rest(&mut self) {}
     fn quit(&mut self);
 }
 

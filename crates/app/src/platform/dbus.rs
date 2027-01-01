@@ -98,7 +98,7 @@ impl Value {
 }
 
 fn align(v: &mut Vec<u8>, n: usize) {
-    while v.len() % n != 0 {
+    while !v.len().is_multiple_of(n) {
         v.push(0);
     }
 }

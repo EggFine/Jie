@@ -443,7 +443,7 @@ mod tests {
             let mut f = p.crop(rect(0, y, 640, 500));
             for (i, px) in f.px.iter_mut().enumerate() {
                 let n = (i as u32).wrapping_mul(2654435761) >> 30 & k;
-                *px = *px & 0xFF000000 | (*px & 0x00FCFCFC) + n * 0x010101;
+                *px = *px & 0xFF000000 | ((*px & 0x00FCFCFC) + n * 0x010101);
             }
             f
         };

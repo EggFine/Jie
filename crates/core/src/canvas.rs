@@ -405,8 +405,8 @@ impl<'a> Canvas<'a> {
         let r = r.intersect(&self.clip);
         for y in r.y..r.bottom() {
             for d in self.span(y, r.x, r.right()) {
-                let rb = ((*d & 0x00FF_00FF) * keep >> 8) & 0x00FF_00FF;
-                let g = ((*d & 0x0000_FF00) * keep >> 8) & 0x0000_FF00;
+                let rb = (((*d & 0x00FF_00FF) * keep) >> 8) & 0x00FF_00FF;
+                let g = (((*d & 0x0000_FF00) * keep) >> 8) & 0x0000_FF00;
                 *d = (*d & 0xFF00_0000) | rb | g;
             }
         }
