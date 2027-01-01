@@ -2,12 +2,15 @@ name: try on real machines
 on:
   push:
     branches: [real-machines]
+concurrency:
+  group: try
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 9
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -15,11 +18,11 @@ jobs:
           path: target
           key: win-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
           restore-keys: win-${{ hashFiles('Cargo.lock') }}
-      - run: cargo build --release
+      - run: cargo build --release --config profile.release.debug-assertions=true
       - run: powershell -ExecutionPolicy Bypass -File ci/try-windows.ps1
   mac:
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 9
     env:
       MACOSX_DEPLOYMENT_TARGET: "12.0"
     steps:
@@ -29,6 +32,6 @@ jobs:
           path: target
           key: mac-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
           restore-keys: mac-${{ hashFiles('Cargo.lock') }}
-      - run: cargo build --release && packaging/mac-app.sh . target/release/jie
+      - run: cargo build --release --config profile.release.debug-assertions=true && packaging/mac-app.sh . target/release/jie
       - run: brew install cliclick
       - run: ci/try-mac.sh

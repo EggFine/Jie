@@ -4,7 +4,7 @@ J="$PWD/Jie.app/Contents/MacOS/jie"
 pic() { sips -s format jpeg -s formatOptions 70 -Z 1280 "$1" --out /tmp/p.jpg >/dev/null && base64 -i /tmp/p.jpg | tr -d '\n' | fold -w 4000 | sed "s/^/PIC $2 /"; echo; }
 look() { screencapture -x /tmp/l.png && pic /tmp/l.png "$1"; }
 drag() { cliclick -w 30 dd:$1 dm:$2 dm:$3 du:$3; sleep 0.3; }
-export JIE_TRACE=1
+export JIE_TRACE=1 JIE_EVENTS=1
 sw_vers; system_profiler SPDisplaysDataType | grep -i resolution
 for i in $(seq 120); do echo "Line $i of a long note, value $(( i * 7919 % 9973 ))"; done > note.txt
 open -a TextEdit note.txt; sleep 4; look desk
@@ -14,14 +14,14 @@ echo "== choosing, drawing, pinning"
 drag 120,130 400,300 760,560; look chosen
 cliclick t:1; drag 150,180 300,200 420,240
 cliclick t:3; drag 600,400 500,300 430,250
-cliclick t:6 c:610,410 t:hi; sleep 0.3
+cliclick t:6 c:610,410 t:hi; sleep 0.3; cliclick kd:cmd kp:return ku:cmd; sleep 0.2
 cliclick t:8; drag 150,300 300,320 400,340; look drawn
-cliclick kp:f3; sleep 0.8; look pinned
+cliclick kp:f3; sleep 0.8; look pinned; grep -a 'Key(' err.txt | tail -5
 drag 400,300 450,280 560,200; cliclick rc:560,220; sleep 0.5; look pin-menu
 cliclick kp:esc t:c; sleep 0.8; osascript -e 'clipboard info'
-head -12 err.txt; "$J" unpin; sleep 0.6; kill -0 $P 2>/dev/null && echo "one-off still there"
+grep -aE 'ms$' err.txt | head -12; "$J" unpin; sleep 0.6; kill -0 $P 2>/dev/null && echo "one-off still there"
 echo "== reading text"
-"$J" ocr 2>/dev/null & P=$!; sleep 1; drag 110,130 300,300 600,420; sleep 3; look read; kill $P
+"$J" ocr 2>/dev/null & P=$!; sleep 1; drag 110,130 300,300 600,420; sleep 3; look read; cliclick kd:cmd t:c ku:cmd; sleep 0.5; pbpaste | head -4; kill $P
 echo "== staying, shortcut, settings"
 "$J" 2> err.txt & P=$!; sleep 1.5; ps -o rss= -p $P
 "$J" shot; sleep 1; look second; cliclick kp:esc; sleep 0.4

@@ -38,7 +38,8 @@ function Look($name) {
   Show-Picture $i $name
 }
 function Jie { Start-Process $exe $args -PassThru -RedirectStandardError "$PWD\err.txt" }
-$env:JIE_TRACE = 1
+function Tell($what) { $q = Start-Process $exe $what -PassThru; if (!$q.WaitForExit(3000)) { "'$what' found nobody to tell"; Stop-Process $q } }
+$env:JIE_TRACE = 1; $env:JIE_EVENTS = 1
 "screen $([Windows.Forms.Screen]::PrimaryScreen.Bounds)  system $([Environment]::OSVersion.Version)"
 "languages for reading: " + (([Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]::AvailableRecognizerLanguages | ForEach-Object LanguageTag) -join ', ')
 
@@ -53,7 +54,7 @@ Move-To 400 300; Wait-Ms 300; Look 'choose'
 Drag 120 130 760 560; Look 'chosen'
 Tap 0x31; Drag 150 180 420 240
 Tap 0x33; Drag 600 400 430 250
-Tap 0x36; Click 610 410; Tap 0x48; Tap 0x49; Wait-Ms 200
+Tap 0x36; Click 610 410; Tap 0x48; Tap 0x49; Wait-Ms 200; Tap 0x11, 0x0D
 Tap 0x38; Drag 150 300 400 340
 Look 'drawn'
 Tap 0x72; Wait-Ms 600; Look 'pinned'
@@ -62,8 +63,9 @@ Click 560 220 -right; Wait-Ms 400; Look 'pin-menu'
 Tap 0x1B; Tap 0x43; Wait-Ms 500
 "clipboard: " + ([Windows.Forms.Clipboard]::GetDataObject().GetFormats() -join ', ')
 if ([Windows.Forms.Clipboard]::ContainsImage()) { $c = [Windows.Forms.Clipboard]::GetImage(); "copied $($c.Width) x $($c.Height)" }
-Get-Content err.txt | Select-Object -First 12
-Start-Process $exe unpin -Wait; Wait-Ms 600; "one-off gone: $($p.HasExited)"
+Get-Content err.txt | Select-String 'ms$' | Select-Object -First 12
+Get-Content err.txt | Select-String 'Key\(' | Select-Object -Last 8
+Tell unpin; Wait-Ms 600; "one-off gone: $($p.HasExited)"
 
 "== reading text"
 $p = Jie ocr; Wait-Ms 1000; Drag 110 130 600 420; Wait-Ms 3000; Look 'read'
@@ -74,14 +76,14 @@ if (!$p.HasExited) { Stop-Process $p }
 $p = Jie; Wait-Ms 1200; $p.Refresh(); "idle memory $([int]($p.WorkingSet64/1KB)) KB, private $([int]($p.PrivateMemorySize64/1KB)) KB"
 Tap 0x11, 0x10, 0x31; Wait-Ms 900; "front after shortcut: $(Front)"; Look 'shortcut'
 Tap 0x1B; Wait-Ms 400
-Start-Process $exe settings -Wait; Wait-Ms 900; Look 'settings'; Tap 0x1B
-Start-Process $exe settings -Wait; Wait-Ms 300; Tap 0x1B; Wait-Ms 300
+Tell settings; Wait-Ms 900; Look 'settings'; Tap 0x1B
+Tell settings; Wait-Ms 300; Tap 0x1B; Wait-Ms 300
 
 "== long screenshot by itself"
-Start-Process $exe shot -Wait; Wait-Ms 900; Drag 110 130 700 560; Start-Process $exe scroll -Wait; Wait-Ms 900; Look 'long-start'
+Tell shot; Wait-Ms 900; Drag 110 130 700 560; Tell scroll; Wait-Ms 900; Look 'long-start'
 Tap 0x20; Wait-Ms 14000; Look 'long-end'
 Tap 0x0D; Wait-Ms 1500; Look 'long-board'; Tap 0x11, 0x43; Wait-Ms 1200
 if ([Windows.Forms.Clipboard]::ContainsImage()) { $c = [Windows.Forms.Clipboard]::GetImage(); "long $($c.Width) x $($c.Height)" }
 $p.Refresh(); "memory after use $([int]($p.WorkingSet64/1KB)) KB, private $([int]($p.PrivateMemorySize64/1KB)) KB"
 Get-Content err.txt | Select-String 'overlay|capture' | Select-Object -First 8
-Start-Process $exe quit -Wait; Wait-Ms 500; "quit: $($p.HasExited)"
+Tell quit; Wait-Ms 500; "quit: $($p.HasExited)"
