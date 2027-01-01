@@ -1,0 +1,1211 @@
+//! Windows: plain Win32 windows drawn from memory, and the system's own text recognition.
+
+use super::{Backend, Capture, Event, Paint, Result, Role, WinId};
+use crate::app::{App, Ask};
+use jie_core::canvas::Canvas;
+use jie_core::codec::{Effort, decode_dib, decode_png, encode_dib, encode_png};
+use jie_core::config::Hotkey;
+use jie_core::editor::Shot;
+use jie_core::geom::{Point, Rect, pt, rect};
+use jie_core::image::Image;
+use jie_core::input::{Button, Cursor, Input, Key, Mods, WinInfo};
+use jie_core::text::Fonts;
+use jie_core::ui::tr;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::ffi::c_void;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Console::*;
+use windows::Win32::System::DataExchange::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::*;
+use windows::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT};
+use windows::Win32::System::Registry::*;
+use windows::Win32::UI::Controls::{Dialogs, WM_MOUSELEAVE};
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::Ime::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
+
+const CLASS: PCWSTR = w!("JieWindow");
+const HELPER: PCWSTR = w!("JieHelper");
+const RESIDENT: PCWSTR = w!("Jie is running");
+const WM_TRAY: u32 = WM_APP + 1;
+const WM_WAKE: u32 = WM_APP + 2;
+const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+
+// ---- what the system prefers ------------------------------------------------------
+
+/// A windowed program starts without a console: borrow the one it was typed into.
+pub fn attach_console() {
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if out.is_err() || out.is_ok_and(|h| h.0.is_null()) {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+pub fn local_time() -> [i32; 6] {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    [t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond].map(i32::from)
+}
+
+pub fn language() -> String {
+    // The low ten bits name the language, whatever the region.
+    if unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3FF == 0x04 { "zh".into() } else { "en".into() }
+}
+
+pub fn is_dark() -> bool {
+    let (mut v, mut n) = (1u32, 4u32);
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut v).cast()),
+            Some(&mut n),
+        )
+    };
+    r.is_ok() && v == 0
+}
+
+/// Map a file instead of reading it: fonts are large and little of them is used.
+fn map_file(p: &Path) -> Option<&'static [u8]> {
+    unsafe {
+        let f = CreateFileW(
+            &HSTRING::from(p.as_os_str()),
+            GENERIC_READ.0,
+            FILE_SHARE_READ,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+        .ok()?;
+        let mut size = 0i64;
+        let map = GetFileSizeEx(f, &mut size).ok().and_then(|_| CreateFileMappingW(f, None, PAGE_READONLY, 0, 0, PCWSTR::null()).ok());
+        let _ = CloseHandle(f);
+        let map = map?;
+        let at = MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0).Value;
+        let _ = CloseHandle(map);
+        (!at.is_null()).then(|| std::slice::from_raw_parts(at.cast::<u8>(), size as usize))
+    }
+}
+
+fn fonts() -> Fonts {
+    let dir = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
+    let chinese = language() == "zh";
+    let (latin, han) = ([("segoeui.ttf", 0), ("tahoma.ttf", 0)], [("msyh.ttc", 1), ("simhei.ttf", 0), ("simsun.ttc", 0)]);
+    let mut list: Vec<(&str, u32)> = Vec::new();
+    let pick = |names: &[(&'static str, u32)], list: &mut Vec<(&str, u32)>| {
+        list.extend(names.iter().find(|n| dir.join(n.0).exists()));
+    };
+    if chinese {
+        pick(&han, &mut list);
+        pick(&latin, &mut list);
+    } else {
+        pick(&latin, &mut list);
+        pick(&han, &mut list);
+    }
+    list.extend([("seguiemj.ttf", 0), ("YuGothM.ttc", 1), ("malgun.ttf", 0), ("seguisym.ttf", 0), ("simsunb.ttf", 0)]);
+    Fonts::new(list.into_iter().filter_map(|(f, i)| Some((map_file(&dir.join(f))?, i))))
+}
+
+// ---- state the window procedure shares with the rest --------------------------------
+
+/// Pixels a window shows, in memory GDI can copy from.
+struct Surface {
+    dc: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+    px: *mut u32,
+    w: i32,
+    h: i32,
+}
+
+impl Surface {
+    fn new(w: i32, h: i32) -> Result<Surface> {
+        unsafe {
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut px = std::ptr::null_mut();
+            let bmp = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut px, None, 0)?;
+            let dc = CreateCompatibleDC(None);
+            let old = SelectObject(dc, bmp.into());
+            Ok(Surface { dc, bmp, old, px: px.cast(), w, h })
+        }
+    }
+
+    #[allow(clippy::mut_from_ref)]
+    fn px(&self) -> &mut [u32] {
+        unsafe { std::slice::from_raw_parts_mut(self.px, (self.w * self.h) as usize) }
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            let _ = DeleteObject(self.bmp.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
+struct Window {
+    role: Role,
+    r: Rect,
+    surf: Option<Surface>,
+    cursor: Cursor,
+    shown: bool,
+    tracking: bool,
+}
+
+#[derive(Default)]
+struct State {
+    queue: VecDeque<Event>,
+    wins: HashMap<WinId, Window>,
+    typing: Option<(WinId, Rect)>,
+    /// First half of a character outside the basic plane.
+    half: u16,
+    click: Option<(Instant, Point, u8, Button)>,
+    wheel: f32,
+    taskbar: u32,
+    tray: bool,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::default();
+}
+
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    STATE.with(|s| f(&mut s.borrow_mut()))
+}
+
+/// From inside the window procedure, which can run in the middle of anything.
+fn try_with(f: impl FnOnce(&mut State)) {
+    STATE.with(|s| {
+        if let Ok(mut s) = s.try_borrow_mut() {
+            f(&mut s)
+        }
+    });
+}
+
+fn hwnd(id: WinId) -> HWND {
+    // Window handles only ever use their low 32 bits.
+    HWND(id as i32 as isize as *mut c_void)
+}
+
+fn id_of(h: HWND) -> WinId {
+    h.0 as usize as u32
+}
+
+fn held(k: VIRTUAL_KEY) -> bool {
+    unsafe { GetKeyState(k.0 as i32) < 0 }
+}
+
+fn mods() -> Mods {
+    Mods { ctrl: held(VK_CONTROL), shift: held(VK_SHIFT), alt: held(VK_MENU) }
+}
+
+fn key_of(vk: u32) -> Key {
+    match VIRTUAL_KEY(vk as u16) {
+        VK_ESCAPE => Key::Esc,
+        VK_RETURN => Key::Enter,
+        VK_TAB => Key::Tab,
+        VK_BACK => Key::Back,
+        VK_DELETE => Key::Delete,
+        VK_LEFT => Key::Left,
+        VK_RIGHT => Key::Right,
+        VK_UP => Key::Up,
+        VK_DOWN => Key::Down,
+        VK_HOME => Key::Home,
+        VK_END => Key::End,
+        VK_PRIOR => Key::PageUp,
+        VK_NEXT => Key::PageDown,
+        VK_SPACE => Key::Space,
+        VK_SHIFT => Key::Shift,
+        VK_SNAPSHOT => Key::Print,
+        VIRTUAL_KEY(f @ 0x70..=0x87) => Key::F((f - 0x6F) as u8),
+        VIRTUAL_KEY(n @ 0x60..=0x69) => Key::Char((b'0' + (n - 0x60) as u8) as char),
+        _ => {
+            let c = unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR) } & 0x7FFF;
+            char::from_u32(c).filter(|c| *c > ' ').map_or(Key::Other, |c| Key::Char(c.to_ascii_lowercase()))
+        }
+    }
+}
+
+fn vk_of(k: Key) -> Option<u32> {
+    Some(match k {
+        Key::Esc => VK_ESCAPE.0 as u32,
+        Key::Enter => VK_RETURN.0 as u32,
+        Key::Tab => VK_TAB.0 as u32,
+        Key::Back => VK_BACK.0 as u32,
+        Key::Delete => VK_DELETE.0 as u32,
+        Key::Left => VK_LEFT.0 as u32,
+        Key::Right => VK_RIGHT.0 as u32,
+        Key::Up => VK_UP.0 as u32,
+        Key::Down => VK_DOWN.0 as u32,
+        Key::Home => VK_HOME.0 as u32,
+        Key::End => VK_END.0 as u32,
+        Key::PageUp => VK_PRIOR.0 as u32,
+        Key::PageDown => VK_NEXT.0 as u32,
+        Key::Space => VK_SPACE.0 as u32,
+        Key::Print => VK_SNAPSHOT.0 as u32,
+        Key::F(n) => 0x6F + n as u32,
+        Key::Char(c) => {
+            let v = unsafe { VkKeyScanW(u16::try_from(c as u32).ok()?) };
+            if v == -1 {
+                return None;
+            }
+            (v & 0xFF) as u32
+        }
+        Key::Shift | Key::Other => return None,
+    })
+}
+
+/// Unfinished or finished text of the input method.
+fn composition(h: HWND, what: IME_COMPOSITION_STRING) -> String {
+    unsafe {
+        let c = ImmGetContext(h);
+        let n = ImmGetCompositionStringW(c, what, None, 0).max(0) as usize;
+        let mut b = vec![0u16; n / 2];
+        ImmGetCompositionStringW(c, what, Some(b.as_mut_ptr().cast()), n as u32);
+        let _ = ImmReleaseContext(h, c);
+        String::from_utf16_lossy(&b)
+    }
+}
+
+fn blit(h: HWND, dc: HDC, s: &Surface, r: Rect) {
+    let _ = h;
+    unsafe {
+        let _ = BitBlt(dc, r.x, r.y, r.w, r.h, Some(s.dc), r.x, r.y, SRCCOPY);
+    }
+}
+
+unsafe extern "system" fn procedure(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let id = id_of(h);
+    let role = STATE.with(|s| s.try_borrow().ok().and_then(|s| s.wins.get(&id).map(|w| w.role)));
+    let low = |v: isize| (v & 0xFFFF) as i16 as i32;
+    let high = |v: isize| (v >> 16 & 0xFFFF) as i16 as i32;
+    let screen = |p: Point| {
+        let mut q = POINT { x: p.x, y: p.y };
+        unsafe {
+            let _ = ClientToScreen(h, &mut q);
+        }
+        pt(q.x, q.y)
+    };
+    let put = |e: Event| try_with(|s| s.queue.push_back(e));
+    let input = |i: Input| put(Event::Input(id, i));
+    let typing = || STATE.with(|s| s.try_borrow().is_ok_and(|s| s.typing.is_some()));
+    match msg {
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_PAINT => unsafe {
+            let mut ps = PAINTSTRUCT::default();
+            let dc = BeginPaint(h, &mut ps);
+            try_with(|s| {
+                if let Some(surf) = s.wins.get(&id).and_then(|w| w.surf.as_ref()) {
+                    let p = ps.rcPaint;
+                    blit(h, dc, surf, Rect::from_edges(p.left, p.top, p.right, p.bottom));
+                }
+            });
+            let _ = EndPaint(h, &ps);
+            return LRESULT(0);
+        },
+        WM_SETCURSOR if low(lp.0) as u32 == HTCLIENT => {
+            let c = STATE.with(|s| s.try_borrow().ok().and_then(|s| s.wins.get(&id).map(|w| w.cursor))).unwrap_or(Cursor::Arrow);
+            unsafe { SetCursor(load_cursor(c)) };
+            return LRESULT(1);
+        }
+        WM_MOUSEACTIVATE if role == Some(Role::Panel) => return LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEMOVE => {
+            let p = screen(pt(low(lp.0), high(lp.0)));
+            try_with(|s| {
+                if let Some(w) = s.wins.get_mut(&id)
+                    && !w.tracking
+                {
+                    w.tracking = true;
+                    let mut t =
+                        TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+                    unsafe {
+                        let _ = TrackMouseEvent(&mut t);
+                    }
+                }
+            });
+            input(Input::Move(p, mods()));
+            return LRESULT(0);
+        }
+        WM_MOUSELEAVE => {
+            try_with(|s| {
+                if let Some(w) = s.wins.get_mut(&id) {
+                    w.tracking = false;
+                }
+            });
+            if role == Some(Role::Pin) {
+                put(Event::Leave(id));
+            }
+            return LRESULT(0);
+        }
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+            unsafe { SetCapture(h) };
+            let at = screen(pt(low(lp.0), high(lp.0)));
+            let button = match msg {
+                WM_LBUTTONDOWN => Button::Left,
+                WM_RBUTTONDOWN => Button::Right,
+                _ => Button::Middle,
+            };
+            let wait = Duration::from_millis(unsafe { GetDoubleClickTime() } as u64);
+            try_with(|s| {
+                let clicks = match s.click {
+                    Some((t, p, n, b)) if b == button && t.elapsed() < wait && (p.x - at.x).abs() <= 4 && (p.y - at.y).abs() <= 4 => n + 1,
+                    _ => 1,
+                };
+                s.click = Some((Instant::now(), at, clicks, button));
+                s.queue.push_back(Event::Input(id, Input::Down { at, button, clicks, mods: mods() }));
+            });
+            return LRESULT(0);
+        }
+        WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
+            if wp.0 as u32 & 0x13 == 0 {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+            }
+            let button = match msg {
+                WM_LBUTTONUP => Button::Left,
+                WM_RBUTTONUP => Button::Right,
+                _ => Button::Middle,
+            };
+            input(Input::Up { at: screen(pt(low(lp.0), high(lp.0))), button, mods: mods() });
+            return LRESULT(0);
+        }
+        WM_MOUSEWHEEL => {
+            let at = pt(low(lp.0), high(lp.0));
+            try_with(|s| {
+                // Touchpads send small parts of a notch.
+                s.wheel += high(wp.0 as isize) as f32 / 120.0;
+                let steps = s.wheel.trunc();
+                if steps != 0.0 {
+                    s.wheel -= steps;
+                    s.queue.push_back(Event::Input(id, Input::Wheel { at, steps, mods: mods() }));
+                }
+            });
+            return LRESULT(0);
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let vk = wp.0 as u32;
+            if vk == VK_F4.0 as u32 && held(VK_MENU) {
+                put(if role == Some(Role::Overlay) { Event::Input(id, Input::Key(Key::Esc, Mods::default())) } else { Event::Leave(id) });
+            } else if vk != VK_PROCESSKEY.0 as u32 {
+                let (k, m) = (key_of(vk), mods());
+                put(if held(VK_LWIN) || held(VK_RWIN) { Event::MetaKey(id, k, m) } else { Event::Input(id, Input::Key(k, m)) });
+            }
+            return LRESULT(0);
+        }
+        // Print Screen only tells when it is let go.
+        WM_KEYUP | WM_SYSKEYUP => {
+            if wp.0 as u32 == VK_SNAPSHOT.0 as u32 {
+                input(Input::Key(Key::Print, mods()));
+            }
+            return LRESULT(0);
+        }
+        WM_SYSCHAR => return LRESULT(0),
+        WM_CHAR => {
+            let c = wp.0 as u16;
+            if typing() && c >= 0x20 && c != 0x7F && (!held(VK_CONTROL) || held(VK_MENU)) {
+                try_with(|s| {
+                    let units = [std::mem::take(&mut s.half), c];
+                    if (0xD800..0xDC00).contains(&c) {
+                        s.half = c;
+                        return;
+                    }
+                    let t = String::from_utf16_lossy(if units[0] == 0 { &units[1..] } else { &units });
+                    s.queue.push_back(Event::Input(id, Input::Text(t)));
+                });
+            }
+            return LRESULT(0);
+        }
+        // The unfinished text is drawn in place, so the system need not show its own box.
+        WM_IME_SETCONTEXT => return unsafe { DefWindowProcW(h, msg, wp, LPARAM(lp.0 & !(ISC_SHOWUICOMPOSITIONWINDOW as isize))) },
+        WM_IME_STARTCOMPOSITION => return LRESULT(0),
+        WM_IME_COMPOSITION => {
+            let has = |f: IME_COMPOSITION_STRING| lp.0 as u32 & f.0 != 0;
+            if has(GCS_RESULTSTR) {
+                input(Input::Preedit(String::new(), 0));
+                input(Input::Text(composition(h, GCS_RESULTSTR)));
+            }
+            if has(GCS_COMPSTR) {
+                let t = composition(h, GCS_COMPSTR);
+                let at = unsafe {
+                    let c = ImmGetContext(h);
+                    let n = ImmGetCompositionStringW(c, GCS_CURSORPOS, None, 0).max(0) as usize;
+                    let _ = ImmReleaseContext(h, c);
+                    n
+                };
+                let at = t.char_indices().scan(0, |n, (i, c)| (std::mem::replace(n, *n + c.len_utf16()) < at).then_some(i + c.len_utf8())).last();
+                input(Input::Preedit(t, at.unwrap_or(0)));
+            }
+            return LRESULT(0);
+        }
+        WM_IME_ENDCOMPOSITION => {
+            input(Input::Preedit(String::new(), 0));
+            return LRESULT(0);
+        }
+        // Clicked elsewhere while a menu is open.
+        WM_ACTIVATE if role == Some(Role::Menu) && wp.0 as u32 & 0xFFFF == WA_INACTIVE => put(Event::Leave(id)),
+        WM_CLOSE => {
+            put(Event::Leave(id));
+            return LRESULT(0);
+        }
+        // Everything is laid out in real pixels already.
+        WM_DPICHANGED => return LRESULT(0),
+        _ => {}
+    }
+    unsafe { DefWindowProcW(h, msg, wp, lp) }
+}
+
+unsafe extern "system" fn helper_procedure(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_TIMER => {
+            unsafe {
+                let _ = KillTimer(Some(h), wp.0);
+            }
+            try_with(|s| s.queue.push_back(Event::Timer(wp.0 as u32 - 1)));
+            return LRESULT(0);
+        }
+        WM_HOTKEY => {
+            try_with(|s| s.queue.push_back(Event::Hotkey(wp.0 as u32)));
+            return LRESULT(0);
+        }
+        WM_WAKE => {
+            try_with(|s| s.queue.push_back(Event::Wake));
+            return LRESULT(0);
+        }
+        WM_TRAY => {
+            let at = cursor_pos();
+            match lp.0 as u32 {
+                WM_LBUTTONUP => try_with(|s| s.queue.push_back(Event::Tray(false, at))),
+                WM_RBUTTONUP => try_with(|s| s.queue.push_back(Event::Tray(true, at))),
+                _ => {}
+            }
+            return LRESULT(0);
+        }
+        WM_COPYDATA => {
+            let d = unsafe { &*(lp.0 as *const COPYDATASTRUCT) };
+            if d.cbData < 65536 && !d.lpData.is_null() {
+                let b = unsafe { std::slice::from_raw_parts(d.lpData.cast::<u8>(), d.cbData as usize) };
+                let args = String::from_utf8_lossy(b).split('\0').filter(|a| !a.is_empty()).map(String::from).collect();
+                try_with(|s| s.queue.push_back(Event::Command(args)));
+            }
+            return LRESULT(1);
+        }
+        _ => {}
+    }
+    // Explorer restarted: its tray is empty again.
+    if STATE.with(|s| s.try_borrow().is_ok_and(|s| s.tray && s.taskbar != 0 && s.taskbar == msg)) {
+        show_tray(h, true);
+    }
+    unsafe { DefWindowProcW(h, msg, wp, lp) }
+}
+
+fn cursor_pos() -> Point {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    pt(p.x, p.y)
+}
+
+fn load_cursor(c: Cursor) -> Option<HCURSOR> {
+    let name = match c {
+        Cursor::Arrow => IDC_ARROW,
+        Cursor::Cross => IDC_CROSS,
+        Cursor::Move => IDC_SIZEALL,
+        Cursor::Text => IDC_IBEAM,
+        Cursor::Hand => IDC_HAND,
+        Cursor::SizeNS => IDC_SIZENS,
+        Cursor::SizeWE => IDC_SIZEWE,
+        Cursor::SizeNWSE => IDC_SIZENWSE,
+        Cursor::SizeNESW => IDC_SIZENESW,
+        Cursor::Hidden => return None,
+    };
+    unsafe { LoadCursorW(None, name).ok() }
+}
+
+fn icon(size: i32) -> Option<HICON> {
+    let img = jie_core::panels::logo_image(size);
+    // Icons want straight colour, not premultiplied.
+    let px: Vec<u32> = jie_core::codec::rgba(&img).chunks_exact(4).map(|c| u32::from_le_bytes([c[2], c[1], c[0], c[3]])).collect();
+    unsafe {
+        let color = CreateBitmap(size, size, 1, 32, Some(px.as_ptr().cast()));
+        let mask = CreateBitmap(size, size, 1, 1, Some(vec![0u8; (size * size) as usize].as_ptr().cast()));
+        let i = CreateIconIndirect(&ICONINFO { fIcon: true.into(), xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color }).ok();
+        let _ = DeleteObject(color.into());
+        let _ = DeleteObject(mask.into());
+        i
+    }
+}
+
+fn show_tray(h: HWND, on: bool) {
+    let mut d = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: h, uID: 1, ..Default::default() };
+    unsafe {
+        if !on {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &d);
+            return;
+        }
+        d.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        d.uCallbackMessage = WM_TRAY;
+        d.hIcon = icon(GetSystemMetrics(SM_CXSMICON).max(16)).unwrap_or_default();
+        let tip: Vec<u16> = tr("截 Jie，单击截图", "Jie, click for a screenshot").encode_utf16().collect();
+        d.szTip[..tip.len()].copy_from_slice(&tip);
+        let _ = Shell_NotifyIconW(NIM_ADD, &d);
+        let _ = DestroyIcon(d.hIcon);
+    }
+}
+
+// ---- running ------------------------------------------------------------------------
+
+pub fn send_to_running(args: &[String]) -> bool {
+    unsafe {
+        let Ok(h) = FindWindowW(HELPER, RESIDENT) else { return false };
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        // So that it may take the keyboard.
+        let _ = AllowSetForegroundWindow(pid);
+        let text = args.join("\0");
+        let d = COPYDATASTRUCT { dwData: 1, cbData: text.len() as u32, lpData: text.as_ptr() as *mut c_void };
+        let mut answer = 0;
+        SendMessageTimeoutW(h, WM_COPYDATA, WPARAM(0), LPARAM(&raw const d as isize), SMTO_ABORTIFHUNG, 3000, Some(&mut answer));
+        answer == 1
+    }
+}
+
+struct Win {
+    helper: HWND,
+    bound: Vec<i32>,
+    quit: bool,
+}
+
+pub fn run(ask: Ask, resident: bool) -> Result<()> {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    let mut w = Win::new(resident)?;
+    let mut app = App::new(crate::store::load(), fonts(), resident);
+    app.start(&mut w);
+    if ask != Ask::default() {
+        app.ask(&mut w, ask);
+        app.flush(&mut w);
+    }
+    while !w.quit {
+        let mut m = MSG::default();
+        unsafe {
+            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                if m.message == WM_QUIT {
+                    w.quit = true;
+                }
+                let _ = TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+        }
+        while let Some(e) = next(&app) {
+            app.on(&mut w, e);
+        }
+        app.flush(&mut w);
+        if !w.quit && with(|s| s.queue.is_empty()) {
+            unsafe { MsgWaitForMultipleObjectsEx(None, u32::MAX, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+        }
+    }
+    show_tray(w.helper, false);
+    Ok(())
+}
+
+fn next(app: &App) -> Option<Event> {
+    let all = app.wants_every_move();
+    with(|s| {
+        loop {
+            let e = s.queue.pop_front()?;
+            // Only the newest pointer position matters, except while drawing.
+            if !all && matches!((&e, s.queue.front()), (Event::Input(a, Input::Move(..)), Some(Event::Input(b, Input::Move(..)))) if a == b) {
+                continue;
+            }
+            return Some(e);
+        }
+    })
+}
+
+fn rect_of(r: RECT) -> Rect {
+    Rect::from_edges(r.left, r.top, r.right, r.bottom)
+}
+
+/// Every monitor: whole area, area without the taskbar, and interface scale.
+fn monitors() -> Vec<(Rect, Rect, f32)> {
+    unsafe extern "system" fn each(m: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> BOOL {
+        let out = unsafe { &mut *(out.0 as *mut Vec<(Rect, Rect, f32)>) };
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let (mut x, mut y) = (96, 96);
+        unsafe {
+            if GetMonitorInfoW(m, &mut i).as_bool() {
+                let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+                out.push((rect_of(i.rcMonitor), rect_of(i.rcWork), x as f32 / 96.0));
+            }
+        }
+        true.into()
+    }
+    let mut v: Vec<(Rect, Rect, f32)> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&raw mut v as isize));
+    }
+    v
+}
+
+fn read_screen(r: Rect) -> Result<Image> {
+    let s = Surface::new(r.w, r.h)?;
+    unsafe {
+        let dc = GetDC(None);
+        let ok = BitBlt(s.dc, 0, 0, r.w, r.h, Some(dc), r.x, r.y, SRCCOPY);
+        ReleaseDC(None, dc);
+        ok?;
+        let _ = GdiFlush();
+    }
+    Ok(Image { w: r.w, h: r.h, px: s.px().iter().map(|p| p | 0xFF00_0000).collect() })
+}
+
+/// Visible windows, topmost first, without their invisible borders.
+fn windows() -> Vec<WinInfo> {
+    unsafe extern "system" fn each(h: HWND, out: LPARAM) -> BOOL {
+        let out = unsafe { &mut *(out.0 as *mut Vec<WinInfo>) };
+        unsafe {
+            if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+                return true.into();
+            }
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
+            let style = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+            let ghost = WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0;
+            if pid == std::process::id() || cloaked != 0 || style & ghost == ghost {
+                return true.into();
+            }
+            let mut name = [0u16; 64];
+            let n = GetClassNameW(h, &mut name).max(0) as usize;
+            // The desktop itself is not a window to choose.
+            if matches!(String::from_utf16_lossy(&name[..n]).as_str(), "Progman" | "WorkerW") {
+                return true.into();
+            }
+            let mut r = RECT::default();
+            if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut r).cast(), size_of::<RECT>() as u32).is_err() {
+                let _ = GetWindowRect(h, &mut r);
+            }
+            let r = rect_of(r);
+            if r.w >= 24 && r.h >= 16 {
+                let mut t = [0u16; 128];
+                let n = GetWindowTextW(h, &mut t).max(0) as usize;
+                out.push(WinInfo { rect: r, title: String::from_utf16_lossy(&t[..n]) });
+            }
+        }
+        true.into()
+    }
+    let mut v: Vec<WinInfo> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&raw mut v as isize));
+    }
+    v
+}
+
+impl Win {
+    fn new(resident: bool) -> Result<Win> {
+        unsafe {
+            let inst: HINSTANCE = GetModuleHandleW(None)?.into();
+            let big = icon(GetSystemMetrics(SM_CXICON).max(32)).unwrap_or_default();
+            for (name, f) in [(CLASS, procedure as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT), (HELPER, helper_procedure)] {
+                let c = WNDCLASSEXW {
+                    cbSize: size_of::<WNDCLASSEXW>() as u32,
+                    lpfnWndProc: Some(f),
+                    hInstance: inst,
+                    hIcon: big,
+                    lpszClassName: name,
+                    ..Default::default()
+                };
+                RegisterClassExW(&c);
+            }
+            let title = if resident { RESIDENT } else { PCWSTR::null() };
+            let helper = CreateWindowExW(WS_EX_TOOLWINDOW, HELPER, title, WS_POPUP, 0, 0, 0, 0, None, None, Some(inst), None)?;
+            with(|s| s.taskbar = RegisterWindowMessageW(w!("TaskbarCreated")));
+            Ok(Win { helper, bound: Vec::new(), quit: false })
+        }
+    }
+
+    fn with_clipboard<R>(&self, f: impl FnOnce() -> Result<R>) -> Result<R> {
+        // Another program may be holding it for a moment.
+        for n in 0.. {
+            match unsafe { OpenClipboard(Some(self.helper)) } {
+                Ok(()) => break,
+                Err(e) if n == 20 => return Err(e.into()),
+                Err(_) => std::thread::sleep(Duration::from_millis(15)),
+            }
+        }
+        let r = f();
+        unsafe {
+            let _ = CloseClipboard();
+        }
+        r
+    }
+
+    fn show(&self, id: WinId, role: Role) {
+        let h = hwnd(id);
+        let on: BOOL = true.into();
+        let off: BOOL = false.into();
+        unsafe {
+            // Shown only once its pixels are in place, so nothing flashes.
+            let _ = DwmSetWindowAttribute(h, DWMWA_CLOAK, (&raw const on).cast(), 4);
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            self.put(id, &[]);
+            let _ = DwmSetWindowAttribute(h, DWMWA_CLOAK, (&raw const off).cast(), 4);
+            if matches!(role, Role::Overlay | Role::Menu | Role::Window) {
+                let _ = SetForegroundWindow(h);
+                let _ = SetFocus(Some(h));
+            }
+        }
+    }
+
+    /// Copy areas (all of it when none are given) from memory to the window.
+    fn put(&self, id: WinId, areas: &[Rect]) {
+        let h = hwnd(id);
+        unsafe {
+            let dc = GetDC(Some(h));
+            with(|s| {
+                let Some(w) = s.wins.get(&id) else { return };
+                let Some(surf) = &w.surf else { return };
+                if areas.is_empty() {
+                    blit(h, dc, surf, rect(0, 0, surf.w, surf.h));
+                }
+                for a in areas {
+                    let a = a.intersect(&w.r).offset(-w.r.x, -w.r.y);
+                    if !a.is_empty() {
+                        blit(h, dc, surf, a);
+                    }
+                }
+            });
+            ReleaseDC(Some(h), dc);
+            let _ = GdiFlush();
+        }
+    }
+}
+
+fn global(d: &[u8]) -> Result<HANDLE> {
+    unsafe {
+        let g = GlobalAlloc(GMEM_MOVEABLE, d.len().max(1))?;
+        let p = GlobalLock(g);
+        if p.is_null() {
+            return Err("out of memory".into());
+        }
+        std::ptr::copy_nonoverlapping(d.as_ptr(), p.cast(), d.len());
+        let _ = GlobalUnlock(g);
+        Ok(HANDLE(g.0))
+    }
+}
+
+fn from_global(h: HANDLE) -> Vec<u8> {
+    unsafe {
+        let g = HGLOBAL(h.0);
+        let p = GlobalLock(g);
+        if p.is_null() {
+            return Vec::new();
+        }
+        let v = std::slice::from_raw_parts(p.cast::<u8>(), GlobalSize(g)).to_vec();
+        let _ = GlobalUnlock(g);
+        v
+    }
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+impl Backend for Win {
+    fn capture(&mut self) -> Result<Capture> {
+        let pointer = cursor_pos();
+        let wins = windows();
+        let mut shots = Vec::new();
+        for (r, _, scale) in monitors() {
+            shots.push(Shot::new(read_screen(r)?, pt(r.x, r.y), scale));
+        }
+        Ok(Capture { shots, wins, pointer })
+    }
+
+    fn grab(&mut self, r: Rect) -> Result<Image> {
+        read_screen(r)
+    }
+
+    fn screen_at(&mut self, p: Point) -> (Rect, f32) {
+        let m = monitors();
+        m.iter().find(|m| m.0.contains(p)).or(m.first()).map_or((rect(0, 0, 800, 600), 1.0), |m| (m.1, m.2))
+    }
+
+    fn pointer(&mut self) -> Point {
+        cursor_pos()
+    }
+
+    fn open(&mut self, role: Role, r: Rect) -> Result<WinId> {
+        let ex = match role {
+            Role::Overlay | Role::Menu | Role::Pin => WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            Role::Panel => WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            Role::Mark => WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+            Role::Window => WS_EX_APPWINDOW,
+        };
+        unsafe {
+            let inst: HINSTANCE = GetModuleHandleW(None)?.into();
+            let h = CreateWindowExW(ex, CLASS, w!("Jie"), WS_POPUP, r.x, r.y, r.w.max(1), r.h.max(1), None, None, Some(inst), None)?;
+            let on: BOOL = true.into();
+            let _ = DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, (&raw const on).cast(), 4);
+            if matches!(role, Role::Menu | Role::Panel | Role::Window) {
+                // Round corners with a shadow on Windows 11; older ones ignore it.
+                let round = DWMWCP_ROUND;
+                let _ = DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast(), 4);
+            }
+            if role == Role::Mark {
+                let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+            }
+            // Keys are shortcuts until text is being typed.
+            let _ = ImmAssociateContextEx(h, HIMC::default(), 0);
+            let id = id_of(h);
+            with(|s| s.wins.insert(id, Window { role, r, surf: None, cursor: Cursor::Arrow, shown: false, tracking: false }));
+            Ok(id)
+        }
+    }
+
+    fn close(&mut self, id: WinId) {
+        let gone = with(|s| {
+            if s.typing.is_some_and(|t| t.0 == id) {
+                s.typing = None;
+            }
+            s.wins.remove(&id)
+        });
+        if gone.is_some() {
+            unsafe {
+                let _ = DestroyWindow(hwnd(id));
+            }
+        }
+    }
+
+    fn place(&mut self, id: WinId, r: Rect) {
+        with(|s| {
+            if let Some(w) = s.wins.get_mut(&id) {
+                if (w.r.w, w.r.h) != (r.w, r.h) {
+                    w.surf = None;
+                }
+                w.r = r;
+            }
+        });
+        unsafe {
+            let _ = SetWindowPos(hwnd(id), None, r.x, r.y, r.w.max(1), r.h.max(1), SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOCOPYBITS);
+        }
+    }
+
+    fn paint(&mut self, id: WinId, areas: &[Rect], f: Paint) {
+        let first = with(|s| {
+            let w = s.wins.get_mut(&id)?;
+            if w.surf.is_none() {
+                w.surf = Surface::new(w.r.w.max(1), w.r.h.max(1)).ok();
+            }
+            let surf = w.surf.as_ref()?;
+            for a in areas {
+                let mut c = Canvas::new(surf.px(), surf.w as usize, w.r);
+                c.clip = a.intersect(&w.r);
+                f(&mut c);
+            }
+            Some((!std::mem::replace(&mut w.shown, true)).then_some(w.role))
+        });
+        match first {
+            Some(Some(role)) => self.show(id, role),
+            Some(None) => self.put(id, areas),
+            None => {}
+        }
+    }
+
+    fn cursor(&mut self, id: WinId, c: Cursor) {
+        let new = with(|s| s.wins.get_mut(&id).is_some_and(|w| std::mem::replace(&mut w.cursor, c) != c));
+        let p = cursor_pos();
+        if new && unsafe { WindowFromPoint(POINT { x: p.x, y: p.y }) } == hwnd(id) {
+            unsafe { SetCursor(load_cursor(c)) };
+        }
+    }
+
+    fn text_input(&mut self, id: WinId, caret: Option<Rect>) {
+        let (was, r) = with(|s| (s.typing, s.wins.get(&id).map_or(Rect::EMPTY, |w| w.r)));
+        if was == caret.map(|c| (id, c)) {
+            return;
+        }
+        with(|s| s.typing = caret.map(|c| (id, c)));
+        let h = hwnd(id);
+        unsafe {
+            let Some(c) = caret else {
+                let _ = ImmAssociateContextEx(h, HIMC::default(), 0);
+                return;
+            };
+            if was.is_none() {
+                let _ = ImmAssociateContextEx(h, HIMC::default(), IACE_DEFAULT);
+            }
+            let c = c.offset(-r.x, -r.y);
+            let (at, area) = (POINT { x: c.x, y: c.y }, RECT { left: c.x, top: c.y, right: c.right(), bottom: c.bottom() });
+            let imc = ImmGetContext(h);
+            let _ = ImmSetCompositionWindow(imc, &COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: at, rcArea: area });
+            let _ = ImmSetCandidateWindow(imc, &CANDIDATEFORM { dwIndex: 0, dwStyle: CFS_EXCLUDE, ptCurrentPos: at, rcArea: area });
+            let _ = ImmReleaseContext(h, imc);
+        }
+    }
+
+    fn opacity(&mut self, id: WinId, a: f32) {
+        let h = hwnd(id);
+        unsafe {
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
+            let _ = SetLayeredWindowAttributes(h, COLORREF(0), (a * 255.0).round() as u8, LWA_ALPHA);
+        }
+        self.put(id, &[]);
+    }
+
+    fn click_through(&mut self, id: WinId, on: bool) {
+        let h = hwnd(id);
+        unsafe {
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            if on && ex & WS_EX_LAYERED.0 as isize == 0 {
+                self.opacity(id, 1.0);
+            }
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            let t = WS_EX_TRANSPARENT.0 as isize;
+            SetWindowLongPtrW(h, GWL_EXSTYLE, if on { ex | t } else { ex & !t });
+        }
+    }
+
+    fn warp(&mut self, p: Point) {
+        unsafe {
+            let _ = SetCursorPos(p.x, p.y);
+        }
+    }
+
+    fn copy_image(&mut self, img: &Image) -> Result<()> {
+        let (png, dib) = (encode_png(img, Effort::Instant)?, encode_dib(img));
+        self.with_clipboard(|| unsafe {
+            EmptyClipboard()?;
+            // PNG keeps see-through parts for the programs that know it.
+            let _ = SetClipboardData(RegisterClipboardFormatW(w!("PNG")), Some(global(&png)?));
+            SetClipboardData(CF_DIB.0 as u32, Some(global(&dib)?))?;
+            Ok(())
+        })
+    }
+
+    fn copy_text(&mut self, s: &str) -> Result<()> {
+        let d: Vec<u8> = s.replace("\r\n", "\n").replace('\n', "\r\n").encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+        self.with_clipboard(|| unsafe {
+            EmptyClipboard()?;
+            SetClipboardData(CF_UNICODETEXT.0 as u32, Some(global(&d)?))?;
+            Ok(())
+        })
+    }
+
+    fn paste_text(&mut self) -> Option<String> {
+        let d = self.with_clipboard(|| unsafe { Ok(from_global(GetClipboardData(CF_UNICODETEXT.0 as u32)?)) }).ok()?;
+        let u: Vec<u16> = d.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).take_while(|c| *c != 0).collect();
+        Some(String::from_utf16_lossy(&u).replace("\r\n", "\n"))
+    }
+
+    fn paste_image(&mut self) -> Option<Image> {
+        self.with_clipboard(|| unsafe {
+            if let Ok(h) = GetClipboardData(RegisterClipboardFormatW(w!("PNG")))
+                && let Ok(i) = decode_png(&from_global(h))
+            {
+                return Ok(i);
+            }
+            if let Ok(h) = GetClipboardData(CF_HDROP.0 as u32) {
+                // A picture file copied in Explorer.
+                let mut b = [0u16; 1024];
+                let n = DragQueryFileW(HDROP(h.0), 0, Some(&mut b)) as usize;
+                return decode_png(&std::fs::read(String::from_utf16_lossy(&b[..n]))?);
+            }
+            decode_dib(&from_global(GetClipboardData(CF_DIB.0 as u32)?))
+        })
+        .ok()
+    }
+
+    fn scroll(&mut self, at: Point, steps: i32) -> bool {
+        if cursor_pos() != at {
+            self.warp(at);
+        }
+        let i = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 { mi: MOUSEINPUT { mouseData: (-120 * steps) as u32, dwFlags: MOUSEEVENTF_WHEEL, ..Default::default() } },
+        };
+        unsafe { SendInput(&[i], size_of::<INPUT>() as i32) == 1 }
+    }
+
+    fn can_scroll(&mut self) -> bool {
+        true
+    }
+
+    fn ask_path(&mut self, suggested: &Path) -> Option<PathBuf> {
+        let mut file = [0u16; 1024];
+        let name = wide(&suggested.file_name()?.to_string_lossy());
+        file[..name.len()].copy_from_slice(&name);
+        let dir = suggested.ancestors().skip(1).find(|d| d.is_dir()).map(|d| wide(&d.to_string_lossy())).unwrap_or_else(|| vec![0]);
+        let jpeg = suggested.extension().is_some_and(|e| e == "jpg");
+        let (kinds, ext) = (wide("PNG\0*.png\0JPEG\0*.jpg;*.jpeg\0"), if jpeg { w!("jpg") } else { w!("png") });
+        let mut o = Dialogs::OPENFILENAMEW {
+            lStructSize: size_of::<Dialogs::OPENFILENAMEW>() as u32,
+            hwndOwner: self.helper,
+            lpstrFilter: PCWSTR(kinds.as_ptr()),
+            nFilterIndex: if jpeg { 2 } else { 1 },
+            lpstrFile: PWSTR(file.as_mut_ptr()),
+            nMaxFile: file.len() as u32,
+            lpstrInitialDir: PCWSTR(dir.as_ptr()),
+            lpstrDefExt: ext,
+            Flags: Dialogs::OFN_OVERWRITEPROMPT | Dialogs::OFN_EXPLORER | Dialogs::OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+        unsafe {
+            let _ = SetForegroundWindow(self.helper);
+            if !Dialogs::GetSaveFileNameW(&mut o).as_bool() {
+                return None;
+            }
+        }
+        let n = file.iter().position(|c| *c == 0)?;
+        Some(PathBuf::from(String::from_utf16_lossy(&file[..n])))
+    }
+
+    fn ask_folder(&mut self, now: &Path) -> Option<PathBuf> {
+        unsafe {
+            let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            d.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
+            let at = now.ancestors().find(|d| d.is_dir()).unwrap_or(now);
+            if let Ok(i) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(at.as_os_str()), None) {
+                let _ = d.SetFolder(&i);
+            }
+            d.Show(Some(self.helper)).ok()?;
+            let p = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let s = p.to_string().ok();
+            CoTaskMemFree(Some(p.0.cast()));
+            s.map(PathBuf::from)
+        }
+    }
+
+    fn open_link(&mut self, url: &str) {
+        unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL) };
+    }
+
+    fn hotkeys(&mut self, keys: &[(u32, Hotkey)]) -> Vec<u32> {
+        for id in self.bound.drain(..) {
+            unsafe {
+                let _ = UnregisterHotKey(Some(self.helper), id);
+            }
+        }
+        let mut failed = Vec::new();
+        for (id, h) in keys {
+            let mut m = MOD_NOREPEAT;
+            for (on, f) in [(h.mods.ctrl, MOD_CONTROL), (h.mods.shift, MOD_SHIFT), (h.mods.alt, MOD_ALT), (h.meta, MOD_WIN)] {
+                if on {
+                    m |= f;
+                }
+            }
+            match vk_of(h.key) {
+                Some(vk) if unsafe { RegisterHotKey(Some(self.helper), *id as i32, m, vk) }.is_ok() => self.bound.push(*id as i32),
+                _ => failed.push(*id),
+            }
+        }
+        failed
+    }
+
+    fn tray(&mut self, on: bool) {
+        with(|s| s.tray = on);
+        show_tray(self.helper, on);
+    }
+
+    fn autostart(&mut self, on: bool) -> Result<()> {
+        unsafe {
+            if on {
+                let v = wide(&format!("\"{}\"", std::env::current_exe()?.display()));
+                RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, w!("Jie"), REG_SZ.0, Some(v.as_ptr().cast()), v.len() as u32 * 2).ok()?;
+            } else {
+                let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, w!("Jie"));
+            }
+        }
+        Ok(())
+    }
+
+    fn after(&mut self, ms: u32, token: u32) {
+        unsafe { SetTimer(Some(self.helper), token as usize + 1, ms, None) };
+    }
+
+    fn waker(&self) -> Box<dyn Fn() + Send> {
+        let h = self.helper.0 as usize;
+        Box::new(move || unsafe {
+            let _ = PostMessageW(Some(HWND(h as *mut c_void)), WM_WAKE, WPARAM(0), LPARAM(0));
+        })
+    }
+
+    fn quit(&mut self) {
+        self.quit = true;
+    }
+}
+
+
+/// The recognition built into Windows 10 and 11.
+pub mod ocr {
+    use super::super::{Result, glue, slices};
+    use super::*;
+    use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+    use windows::Media::Ocr::OcrEngine;
+    use windows::Storage::Streams::DataWriter;
+
+    pub fn read_text(img: &Image) -> Result<Vec<(Rect, String)>> {
+        let none = || tr("系统里没有装文字识别，可在 Windows 设置的“语言”里添加", "Windows has no text recognition for your languages; add one in Settings, Language");
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let engine = OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_| none())?;
+        let max = OcrEngine::MaxImageDimension().unwrap_or(2600) as i32;
+        // Screen text is small: twice the size reads much better.
+        let k = if img.w * 2 <= max { 2 } else { 1 };
+        let mut out = Vec::new();
+        for (top, part) in slices(img, max / k) {
+            let big = part.resized(part.w * k, part.h * k);
+            let w = DataWriter::new()?;
+            let bytes = unsafe { std::slice::from_raw_parts(big.px.as_ptr().cast::<u8>(), big.px.len() * 4) };
+            w.WriteBytes(bytes)?;
+            let bmp = SoftwareBitmap::CreateCopyFromBuffer(&w.DetachBuffer()?, BitmapPixelFormat::Bgra8, big.w, big.h)?;
+            for line in engine.RecognizeAsync(&bmp)?.join()?.Lines()? {
+                let (mut r, mut t) = (Rect::EMPTY, String::new());
+                for word in line.Words()? {
+                    let b = word.BoundingRect()?;
+                    r = r.union(&rect(b.X as i32 / k, b.Y as i32 / k + top, b.Width as i32 / k, b.Height as i32 / k));
+                    glue(&mut t, &word.Text()?.to_string_lossy());
+                }
+                out.push((r, t));
+            }
+        }
+        Ok(out)
+    }
+}

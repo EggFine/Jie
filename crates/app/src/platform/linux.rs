@@ -160,12 +160,7 @@ fn parse_tsv(tsv: &str, k: i32) -> Vec<(Rect, String)> {
         match lines.last_mut() {
             Some((k0, b, t)) if *k0 == key => {
                 *b = b.union(&r);
-                // No spaces between Chinese characters.
-                let wide = |c: Option<char>| c.is_some_and(|c| c as u32 >= 0x2E80);
-                if !(wide(t.chars().last()) && wide(c[11].chars().next())) {
-                    t.push(' ');
-                }
-                t.push_str(c[11].trim());
+                super::glue(t, c[11].trim());
             }
             _ => lines.push((key, r, c[11].trim().to_string())),
         }

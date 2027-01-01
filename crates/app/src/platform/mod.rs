@@ -109,6 +109,37 @@ pub trait Backend {
     fn quit(&mut self);
 }
 
+/// Add a recognised word; no space between Chinese characters.
+fn glue(t: &mut String, word: &str) {
+    let wide = |c: Option<char>| c.is_some_and(|c| c as u32 >= 0x2E80);
+    if !t.is_empty() && !(wide(t.chars().last()) && wide(word.chars().next())) {
+        t.push(' ');
+    }
+    t.push_str(word);
+}
+
+/// Cut a tall picture where nothing is written, for recognisers with a size limit.
+/// Returns each part with its distance from the top.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn slices(img: &Image, max: i32) -> Vec<(i32, Image)> {
+    let max = max.max(64);
+    let mut out = Vec::new();
+    let mut y = 0;
+    while y < img.h {
+        let end = y + max;
+        let cut = if end >= img.h {
+            img.h
+        } else {
+            // The calmest row in the last quarter.
+            let noise = |y: &i32| img.row(*y).windows(2).filter(|p| p[0] != p[1]).count();
+            (end - max / 4..end).rev().min_by_key(noise).unwrap_or(end).max(y + 1)
+        };
+        out.push((y, img.crop(Rect { x: 0, y, w: img.w, h: cut - y })));
+        y = cut;
+    }
+    out
+}
+
 /// Recognise text. Runs on a worker thread.
 pub fn read_text(img: &Image) -> Result<Vec<(Rect, String)>> {
     #[cfg(target_os = "linux")]
