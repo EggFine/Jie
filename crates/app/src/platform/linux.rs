@@ -367,6 +367,30 @@ pub fn send_to_running(args: &[String]) -> bool {
     s.write_all(args.join("\0").as_bytes()).is_ok()
 }
 
+/// Round the corners of a small window where the area `a` was just drawn. The line around it
+/// follows; its colour is read from the middle of the top edge.
+pub fn round_corners(px: &mut [u32], w: i32, h: i32, rad: f32, a: Rect) {
+    let n = rad.ceil() as i32;
+    if w < 2 * n || h < 2 * n {
+        return;
+    }
+    let line = px[w as usize / 2];
+    for y in (a.y..a.bottom()).filter(|y| *y < n || *y >= h - n) {
+        for x in (a.x..a.right()).filter(|x| *x < n || *x >= w - n) {
+            // Distance from the centre of the corner's arc.
+            let off = |v: i32, len: i32| (rad - v as f32 - 0.5).max(v as f32 + 0.5 - (len as f32 - rad)).max(0.0);
+            let d = off(x, w).hypot(off(y, h));
+            let (all, inner) = ((rad - d + 0.5).clamp(0.0, 1.0), (rad - d - 0.5).clamp(0.0, 1.0));
+            let p = &mut px[(y * w + x) as usize];
+            let c = |s: u32| {
+                let (fill, edge) = ((*p >> s & 255) as f32, (line >> s & 255) as f32);
+                ((fill * inner + edge * (all - inner)) as u32) << s
+            };
+            *p = ((all * 255.0) as u32) << 24 | c(16) | c(8) | c(0);
+        }
+    }
+}
+
 /// Hand memory back to the system between screenshots.
 pub fn rest() {
     #[cfg(target_env = "gnu")]

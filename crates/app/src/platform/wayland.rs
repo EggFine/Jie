@@ -1342,6 +1342,7 @@ impl Backend for Wl {
 
     fn paint(&mut self, id: WinId, areas: &[Rect], f: Paint) {
         let Some(w) = self.wins.get_mut(&id) else { return };
+        let rad = 10.0 * self.outs[w.out.min(self.outs.len() - 1)].k as f32;
         let (bw, bh) = (w.r.w.max(1), w.r.h.max(1));
         w.px.resize((bw * bh) as usize, 0);
         for a in areas {
@@ -1353,6 +1354,9 @@ impl Backend for Wl {
             c.clip = a;
             f(&mut c);
             let a = a.offset(-w.r.x, -w.r.y);
+            if matches!(w.role, Role::Menu | Role::Panel | Role::Window) {
+                linux::round_corners(&mut w.px, bw, bh, rad, a);
+            }
             w.fresh.push(a);
             for b in &mut w.bufs {
                 b.stale.push(a);

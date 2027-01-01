@@ -20,9 +20,10 @@ pub struct Tray {
 }
 
 /// Menu rows: what they say and the command they stand for. Empty is a line.
-fn rows() -> [(&'static str, &'static str); 9] {
+fn rows() -> [(&'static str, &'static str); 10] {
     [
         (tr("截图", "Screenshot"), "shot"),
+        (tr("3 秒后截图", "Screenshot in 3 seconds"), "shot -d 3"),
         (tr("长截图", "Scrolling capture"), "scroll"),
         (tr("贴剪贴板", "Pin the clipboard"), "pin"),
         ("", ""),
@@ -78,7 +79,7 @@ impl Tray {
     fn serve(&mut self, m: &Message, queue: &mut VecDeque<Event>) {
         let arg = |i: usize| m.body.get(i);
         let word = |i: usize| arg(i).and_then(|v| v.str()).unwrap_or_default();
-        let mut run = |cmd: &str| queue.push_back(Event::Command(vec![cmd.into()]));
+        let mut run = |cmd: &str| queue.push_back(Event::Command(cmd.split(' ').map(String::from).collect()));
         let menu = m.path == "/Menu";
         let answer = match (m.interface.as_str(), m.member.as_str()) {
             (PROPS, "GetAll") => vec![if menu { menu_props() } else { item_props() }],

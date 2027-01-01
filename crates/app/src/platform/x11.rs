@@ -97,6 +97,8 @@ impl Pixels {
 struct Win {
     role: Role,
     r: Rect,
+    /// See-through at the corners, as menus are when the desktop blends windows.
+    soft: bool,
     buf: Option<Pixels>,
     cursor: Option<Cursor>,
 }
@@ -208,6 +210,8 @@ pub struct X11 {
     root: Window,
     depth: u8,
     visual: Visualid,
+    soft: Option<(Visualid, u32)>,
+    soft_gc: u32,
     gc: Gcontext,
     scale: f32,
     hub: Hub,
@@ -324,6 +328,8 @@ impl X11 {
             root,
             depth,
             visual,
+            soft: None,
+            soft_gc: 0,
             gc,
             scale,
             hub: Hub::new(resident),
@@ -443,9 +449,28 @@ impl X11 {
         out
     }
 
+    /// Pictures with transparency can be shown only while something blends the windows.
+    fn soft(&mut self) -> Option<(Visualid, u32)> {
+        let name = format!("_NET_WM_CM_S{}", self.screen);
+        let atom = self.conn.intern_atom(false, name.as_bytes()).ok()?.reply().ok()?.atom;
+        if self.conn.get_selection_owner(atom).ok()?.reply().ok()?.owner == x11rb::NONE {
+            return None;
+        }
+        if self.soft.is_none() {
+            let screen = &self.conn.setup().roots[self.screen];
+            let deep = screen.allowed_depths.iter().find(|d| d.depth == 32)?;
+            let v = deep.visuals.iter().find(|v| v.class == VisualClass::TRUE_COLOR && v.red_mask == 0xFF0000)?.visual_id;
+            let map = self.conn.generate_id().ok()?;
+            self.conn.create_colormap(ColormapAlloc::NONE, map, self.root, v).ok()?;
+            self.soft = Some((v, map));
+        }
+        self.soft
+    }
+
     fn put(&self, id: WinId, areas: &[Rect]) {
         let Some(w) = self.wins.get(&id) else { return };
         let Some(buf) = &w.buf else { return };
+        let (depth, gc) = if w.soft { (32, self.soft_gc) } else { (self.depth, self.gc) };
         for a in areas {
             let a = a.intersect(&w.r);
             if a.is_empty() {
@@ -455,7 +480,7 @@ impl X11 {
             if let Some(seg) = buf.seg {
                 let _ = self.conn.shm_put_image(
                     id,
-                    self.gc,
+                    gc,
                     w.r.w as u16,
                     w.r.h as u16,
                     x as u16,
@@ -464,7 +489,7 @@ impl X11 {
                     a.h as u16,
                     x as i16,
                     y as i16,
-                    self.depth,
+                    depth,
                     ImageFormat::Z_PIXMAP.into(),
                     false,
                     seg,
@@ -482,8 +507,7 @@ impl X11 {
                         let i = (yy * w.r.w + x) as usize;
                         d.extend(px[i..i + a.w as usize].iter().flat_map(|p| p.to_ne_bytes()));
                     }
-                    let _ =
-                        self.conn.put_image(ImageFormat::Z_PIXMAP, id, self.gc, a.w as u16, n as u16, x as i16, (y + row) as i16, 0, self.depth, &d);
+                    let _ = self.conn.put_image(ImageFormat::Z_PIXMAP, id, gc, a.w as u16, n as u16, x as i16, (y + row) as i16, 0, depth, &d);
                     row += n;
                 }
             }
@@ -849,9 +873,14 @@ impl Backend for X11 {
                 | EventMask::KEY_RELEASE
                 | EventMask::LEAVE_WINDOW;
         }
-        let aux = CreateWindowAux::new().background_pixmap(x11rb::NONE).border_pixel(0).override_redirect(role.is_popup() as u32).event_mask(mask);
+        let mut aux =
+            CreateWindowAux::new().background_pixmap(x11rb::NONE).border_pixel(0).override_redirect(role.is_popup() as u32).event_mask(mask);
+        let soft = if matches!(role, Role::Menu | Role::Panel | Role::Window) { self.soft() } else { None };
+        if let Some((_, map)) = soft {
+            aux = aux.colormap(map);
+        }
         c.create_window(
-            self.depth,
+            if soft.is_some() { 32 } else { self.depth },
             id,
             self.root,
             r.x as i16,
@@ -860,9 +889,13 @@ impl Backend for X11 {
             r.h.max(1) as u16,
             0,
             WindowClass::INPUT_OUTPUT,
-            self.visual,
+            soft.map_or(self.visual, |s| s.0),
             &aux,
         )?;
+        if soft.is_some() && self.soft_gc == 0 {
+            self.soft_gc = c.generate_id()?;
+            c.create_gc(self.soft_gc, id, &CreateGCAux::new().graphics_exposures(0))?;
+        }
         c.change_property8(PropMode::REPLACE, id, AtomEnum::WM_CLASS, AtomEnum::STRING, b"jie\0Jie\0")?;
         let name = if role == Role::Window { "Jie" } else { "Jie pin" };
         c.change_property8(PropMode::REPLACE, id, self.a._NET_WM_NAME, self.a.UTF8_STRING, name.as_bytes())?;
@@ -884,7 +917,7 @@ impl Backend for X11 {
             c.shape_rectangles(shape::SO::SET, shape::SK::INPUT, ClipOrdering::UNSORTED, id, 0, 0, &[])?;
         }
         c.map_window(id)?;
-        self.wins.insert(id, Win { role, r, buf: None, cursor: None });
+        self.wins.insert(id, Win { role, r, soft: soft.is_some(), buf: None, cursor: None });
         if matches!(role, Role::Overlay | Role::Menu | Role::Window) {
             self.focus.push(id);
         }
@@ -938,6 +971,9 @@ impl Backend for X11 {
             let mut c = Canvas::new(buf.px(), r.w as usize, r);
             c.clip = a.intersect(&r);
             f(&mut c);
+            if w.soft {
+                linux::round_corners(buf.px(), r.w, r.h, 10.0 * self.scale, a.intersect(&r).offset(-r.x, -r.y));
+            }
         }
         self.put(id, areas);
         // The server reads the shared memory later: wait before drawing again.

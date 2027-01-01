@@ -73,6 +73,7 @@ struct Scrolling {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Do {
     Shot,
+    LateShot,
     ScrollShot,
     PinClipboard,
     Settings,
@@ -273,6 +274,10 @@ impl App {
             let secs = a.delay;
             self.pending = Some(Ask { delay: 0, ..a });
             b.after(secs * 1000, T_DELAY);
+            if secs >= 3 {
+                // Time to open a menu that closes when a key is pressed.
+                self.tell(b, Icon::Clock, &format!("{secs}{}", tr(" 秒后截图", " seconds to go")));
+            }
             return;
         }
         if a.quit {
@@ -1014,6 +1019,7 @@ impl App {
         let key = |i: usize| self.config.keys[i].map_or(String::new(), |k| k.show());
         let mut m = Menu::new(scale);
         m.add(Icon::Camera, tr("截图", "Screenshot"), &key(0), Do::Shot);
+        m.add(Icon::Clock, tr("3 秒后截图", "Screenshot in 3 seconds"), "", Do::LateShot);
         m.add(Icon::Scroll, tr("长截图", "Scrolling capture"), &key(2), Do::ScrollShot);
         m.add(Icon::Pin, tr("贴剪贴板", "Pin the clipboard"), &key(1), Do::PinClipboard);
         let mut split = true;
@@ -1086,6 +1092,7 @@ impl App {
         let Some((what, pin)) = what else { return };
         match what {
             Do::Shot => self.ask(b, Ask { job: Some(Job::Shot), ..Ask::default() }),
+            Do::LateShot => self.ask(b, Ask { job: Some(Job::Shot), delay: 3, ..Ask::default() }),
             Do::ScrollShot => self.ask(b, Ask { job: Some(Job::Scroll), ..Ask::default() }),
             Do::PinClipboard => self.pin_clipboard(b),
             Do::Settings => self.open_settings(b),

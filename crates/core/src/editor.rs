@@ -297,7 +297,14 @@ impl Editor {
         let (w, h) = ((img.w + 2 * m).max(window.w), (img.h + 3 * m).max(window.h));
         let mut e = Editor::new(vec![Shot::new(img, pt(0, 0), scale)], Vec::new(), pt(0, 0), fonts, prefs);
         e.desk = rect((all.w - w) / 2, if h > window.h { -m } else { (all.h - h) / 2 }, w, h);
-        e.view = Some(rect(e.desk.x + (w - window.w) / 2, e.desk.y, window.w, window.h));
+        // A picture wider than the window starts at its left, where reading starts.
+        let x = if all.w > window.w { e.desk.x } else { e.desk.x + (w - window.w) / 2 };
+        e.view = Some(rect(x, e.desk.y, window.w, window.h));
+        e.toast = match (all.w > window.w, all.h > window.h) {
+            (true, _) => Some(tr("滚轮上下移动，按住 Shift 左右移动", "The wheel moves up and down, with Shift left and right").into()),
+            (_, true) => Some(tr("滚轮上下移动画面", "The wheel moves the picture").into()),
+            _ => None,
+        };
         e.seamless = false;
         e.choosing = false;
         e.sel = all;
@@ -1723,10 +1730,16 @@ impl Editor {
         }
         self.paint_backdrop(c);
 
-        // Border just outside the chosen pixels, so none of them is hidden.
+        // Border just outside the chosen pixels, so none of them is hidden, except where the
+        // screen ends.
         let t = theme();
         let bw = (if self.choosing { 2.0 * s } else { 1.5 * s }).round().max(1.0) as i32;
-        c.frame(self.sel.grow(bw), bw, ui::ACCENT);
+        let mut edge = self.sel.grow(bw);
+        let screen = self.screen_at(self.sel.center());
+        if screen.intersect(&self.sel) == self.sel {
+            edge = edge.intersect(&screen);
+        }
+        c.frame(edge, bw, ui::ACCENT);
         if !self.choosing && self.quick.is_none() {
             for (_, h) in box_grips(self.sel) {
                 c.circle(h.0, h.1, 5.5 * s, 0xFFFFFFFF);
@@ -2007,7 +2020,7 @@ impl Editor {
         c.frame(rect(cx, cy, cell, cell).grow(1), 1, 0xFF000000);
         c.frame(rect(cx, cy, cell, cell).grow(2), 1, 0xFFFFFFFF);
         // Put the card's rounded top corners back over the square picture.
-        corners(c, view, 10.0 * s, t.panel, |p| self.behind(p));
+        c.with_clip(view, |c| corners(c, r, 10.0 * s, |p| self.behind(p)));
         c.fill_rect(rect(r.x, view.bottom(), r.w, 1), t.line);
 
         let col = self.base_clamped(self.pointer);
@@ -2022,7 +2035,7 @@ impl Editor {
         let small = 11.0 * s;
         let y2 = y + u(20.0);
         self.fonts.put(c, &pos, (r.x + u(10.0)) as f32, y2, small, t.faint);
-        let hint = tr("C 复制颜色", "C copies colour");
+        let hint = tr("C 复制", "C copies");
         let w = self.fonts.width(hint, small);
         self.fonts.put(c, hint, r.right() as f32 - 10.0 * s - w, y2, small, t.faint);
     }
@@ -2055,7 +2068,11 @@ impl Editor {
         ];
         let right: [(&str, &str); 10] = [
             ("1 - 9", tr("选标注工具", "Pick a tool")),
-            (tr("滚轮", "Wheel"), tr("调粗细和字号", "Line and text size")),
+            if self.view.is_some() {
+                (tr("滚轮", "Wheel"), tr("移动画面，加 Ctrl 调粗细", "Move the picture, with Ctrl line size"))
+            } else {
+                (tr("滚轮", "Wheel"), tr("调粗细和字号", "Line and text size"))
+            },
             (tr("按住 Shift", "Hold Shift"), tr("画正方形、正圆和直线", "Squares, circles, straight lines")),
             ("Delete", tr("删掉选中的标注", "Remove the selected drawing")),
             (if cfg!(target_os = "macos") { "⌘Z" } else { "Ctrl+Z" }, tr("撤销", "Undo")),
@@ -2295,7 +2312,7 @@ fn copy_of(c: &Canvas, r: Rect) -> Image {
 }
 
 /// Repaint the four corner slivers outside a rounded box with what is behind.
-fn corners(c: &mut Canvas, r: Rect, rad: f32, _fill: Color, behind: impl Fn(Point) -> u32) {
+fn corners(c: &mut Canvas, r: Rect, rad: f32, behind: impl Fn(Point) -> u32) {
     let n = rad.ceil() as i32;
     let mut p = Path::new();
     p.rrect(r.x as f32, r.y as f32, r.right() as f32, r.bottom() as f32, rad, false);
