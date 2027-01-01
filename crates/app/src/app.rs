@@ -560,8 +560,12 @@ impl App {
     }
 
     fn save(&mut self, b: &mut dyn Backend, img: &Image, to: Option<PathBuf>) {
-        let path = to.or(self.out.take()).unwrap_or_else(|| store::new_file(&self.config));
+        let asked = self.out.take();
+        // Whoever named the file, often a script, needs no message about it.
+        let quiet = asked.is_some();
+        let path = to.or(asked).unwrap_or_else(|| store::new_file(&self.config));
         match write_image(&path, img) {
+            Ok(()) if quiet => {}
             Ok(()) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 self.tell(b, Icon::Check, &format!("{} {name}", tr("已保存", "Saved")));
@@ -1247,9 +1251,6 @@ impl App {
 
     pub fn tell(&mut self, b: &mut dyn Backend, icon: Icon, text: &str) {
         self.close_toast(b);
-        if std::env::var_os("JIE_QUIET").is_some() {
-            return eprintln!("{text}");
-        }
         if b.notify(text) {
             return;
         }
