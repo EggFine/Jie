@@ -1,0 +1,1444 @@
+//! macOS: borderless AppKit panels drawn from memory, ScreenCaptureKit for the pixels and
+//! Vision for text.
+
+use super::{Backend, Capture, Event, Paint, Result, Role, WinId};
+use crate::app::{App, Ask};
+use block2::RcBlock;
+use jie_core::canvas::Canvas;
+use jie_core::codec::{Effort, decode_png, encode_png};
+use jie_core::config::Hotkey;
+use jie_core::editor::Shot;
+use jie_core::geom::{Point, Rect, pt, rect};
+use jie_core::image::Image;
+use jie_core::input::{Button, Cursor, Input, Key, Mods, WinInfo};
+use jie_core::text::Fonts;
+use jie_core::ui::tr;
+use objc2::rc::{Retained, autoreleasepool};
+use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol, Sel};
+use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::*;
+use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGAffineTransform, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::*;
+use objc2_foundation::*;
+use objc2_screen_capture_kit::{SCContentFilter, SCDisplay, SCScreenshotManager, SCShareableContent, SCStreamConfiguration, SCWindow};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::ffi::c_void;
+use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+// ---- what the system prefers ------------------------------------------------------
+
+pub fn language() -> String {
+    NSLocale::preferredLanguages().firstObject().map_or_else(|| "en".into(), |s| s.to_string())
+}
+
+pub fn is_dark() -> bool {
+    let style = NSUserDefaults::standardUserDefaults().stringForKey(ns_string!("AppleInterfaceStyle"));
+    style.is_some_and(|s| s.to_string().eq_ignore_ascii_case("dark"))
+}
+
+/// Map a file instead of reading it: fonts are large and little of them is used.
+fn map_file(p: &str) -> Option<&'static [u8]> {
+    let f = std::fs::File::open(p).ok()?;
+    let len = f.metadata().ok()?.len() as usize;
+    let at = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, f.as_raw_fd(), 0) };
+    (at != libc::MAP_FAILED).then(|| unsafe { std::slice::from_raw_parts(at.cast::<u8>(), len) })
+}
+
+fn fonts() -> Fonts {
+    let list = [
+        ("SFNS.ttf", 0),
+        ("Helvetica.ttc", 0),
+        ("Hiragino Sans GB.ttc", 0),
+        ("STHeiti Light.ttc", 1),
+        ("Apple Color Emoji.ttc", 0),
+        ("AppleSDGothicNeo.ttc", 0),
+        ("Supplemental/Arial Unicode.ttf", 0),
+    ];
+    Fonts::new(list.into_iter().filter_map(|(f, i)| Some((map_file(&format!("/System/Library/Fonts/{f}"))?, i))))
+}
+
+// ---- screens -----------------------------------------------------------------------
+
+/// macOS counts in points with the origin of each screen shared between all of them. Jie
+/// counts in real pixels, so every screen gets its own patch of a pixel plane.
+#[derive(Clone, Copy, PartialEq)]
+struct Display {
+    id: CGDirectDisplayID,
+    pts: CGRect,
+    px: Rect,
+    scale: f64,
+}
+
+fn displays() -> Vec<Display> {
+    let mut ids = [0u32; 16];
+    let mut n = 0;
+    unsafe { CGGetActiveDisplayList(16, ids.as_mut_ptr(), &mut n) };
+    let found: Vec<(u32, CGRect, f64)> = ids[..n as usize]
+        .iter()
+        .map(|&id| {
+            let b = CGDisplayBounds(id);
+            let mode = CGDisplayCopyDisplayMode(id);
+            let wide = CGDisplayMode::pixel_width(mode.as_deref()) as f64;
+            let scale = if wide > 0.0 && b.size.width > 0.0 { (wide / b.size.width).round().max(1.0) } else { 1.0 };
+            (id, b, scale)
+        })
+        .collect();
+    let top = found.iter().map(|d| d.2).fold(1.0, f64::max);
+    found
+        .into_iter()
+        .map(|(id, pts, scale)| Display {
+            id,
+            pts,
+            px: rect((pts.origin.x * top) as i32, (pts.origin.y * top) as i32, (pts.size.width * scale) as i32, (pts.size.height * scale) as i32),
+            scale,
+        })
+        .collect()
+}
+
+fn inside(d: &Display, p: CGPoint) -> bool {
+    let (o, s) = (d.pts.origin, d.pts.size);
+    p.x >= o.x && p.y >= o.y && p.x < o.x + s.width && p.y < o.y + s.height
+}
+
+fn to_px(ds: &[Display], p: CGPoint) -> Point {
+    let Some(d) = ds.iter().find(|d| inside(d, p)).or(ds.first()) else { return pt(p.x as i32, p.y as i32) };
+    pt(d.px.x + ((p.x - d.pts.origin.x) * d.scale).floor() as i32, d.px.y + ((p.y - d.pts.origin.y) * d.scale).floor() as i32)
+}
+
+fn display_of(ds: &[Display], p: Point) -> Option<&Display> {
+    ds.iter().find(|d| d.px.contains(p)).or_else(|| {
+        ds.iter().min_by_key(|d| {
+            let c = d.px.center();
+            (c.x - p.x).abs().max((c.y - p.y).abs())
+        })
+    })
+}
+
+/// Area in points, origin at the top left of the main screen.
+fn to_points(ds: &[Display], r: Rect) -> CGRect {
+    let Some(d) = display_of(ds, r.center()) else { return CGRect::default() };
+    CGRect {
+        origin: CGPoint { x: d.pts.origin.x + (r.x - d.px.x) as f64 / d.scale, y: d.pts.origin.y + (r.y - d.px.y) as f64 / d.scale },
+        size: CGSize { width: r.w as f64 / d.scale, height: r.h as f64 / d.scale },
+    }
+}
+
+/// AppKit counts from the bottom of the main screen.
+fn flip(r: CGRect) -> NSRect {
+    let h = CGDisplayBounds(CGMainDisplayID()).size.height;
+    NSRect::new(NSPoint::new(r.origin.x, h - r.origin.y - r.size.height), NSSize::new(r.size.width, r.size.height))
+}
+
+fn mouse() -> CGPoint {
+    let p = NSEvent::mouseLocation();
+    CGPoint { x: p.x, y: CGDisplayBounds(CGMainDisplayID()).size.height - p.y }
+}
+
+// ---- state the views share with the rest ----------------------------------------------
+
+struct Window {
+    role: Role,
+    r: Rect,
+    win: Retained<NSPanel>,
+    view: Retained<View>,
+    px: Vec<u32>,
+    shown: bool,
+}
+
+#[derive(Default)]
+struct State {
+    queue: VecDeque<Event>,
+    wins: HashMap<WinId, Window>,
+    displays: Vec<Display>,
+    typing: Option<(WinId, Rect)>,
+    wheel: f64,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::default();
+}
+
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    STATE.with(|s| f(&mut s.borrow_mut()))
+}
+
+fn push(e: Event) {
+    STATE.with(|s| {
+        if let Ok(mut s) = s.try_borrow_mut() {
+            s.queue.push_back(e)
+        }
+    });
+}
+
+fn mods(f: NSEventModifierFlags) -> Mods {
+    Mods {
+        ctrl: f.contains(NSEventModifierFlags::Command),
+        shift: f.contains(NSEventModifierFlags::Shift),
+        alt: f.contains(NSEventModifierFlags::Option),
+    }
+}
+
+/// Virtual key codes: positions on the keyboard, the same on every layout.
+const CODES: &[(u16, Key)] = &[
+    (53, Key::Esc),
+    (36, Key::Enter),
+    (76, Key::Enter),
+    (48, Key::Tab),
+    (51, Key::Back),
+    (117, Key::Delete),
+    (123, Key::Left),
+    (124, Key::Right),
+    (126, Key::Up),
+    (125, Key::Down),
+    (115, Key::Home),
+    (119, Key::End),
+    (116, Key::PageUp),
+    (121, Key::PageDown),
+    (49, Key::Space),
+    (122, Key::F(1)),
+    (120, Key::F(2)),
+    (99, Key::F(3)),
+    (118, Key::F(4)),
+    (96, Key::F(5)),
+    (97, Key::F(6)),
+    (98, Key::F(7)),
+    (100, Key::F(8)),
+    (101, Key::F(9)),
+    (109, Key::F(10)),
+    (103, Key::F(11)),
+    (111, Key::F(12)),
+];
+
+/// Where the characters of a US keyboard sit, for global shortcuts.
+const LETTERS: &[(char, u16)] = &[
+    ('a', 0),
+    ('s', 1),
+    ('d', 2),
+    ('f', 3),
+    ('h', 4),
+    ('g', 5),
+    ('z', 6),
+    ('x', 7),
+    ('c', 8),
+    ('v', 9),
+    ('b', 11),
+    ('q', 12),
+    ('w', 13),
+    ('e', 14),
+    ('r', 15),
+    ('y', 16),
+    ('t', 17),
+    ('1', 18),
+    ('2', 19),
+    ('3', 20),
+    ('4', 21),
+    ('6', 22),
+    ('5', 23),
+    ('=', 24),
+    ('9', 25),
+    ('7', 26),
+    ('-', 27),
+    ('8', 28),
+    ('0', 29),
+    (']', 30),
+    ('o', 31),
+    ('u', 32),
+    ('[', 33),
+    ('i', 34),
+    ('p', 35),
+    ('l', 37),
+    ('j', 38),
+    ('\'', 39),
+    ('k', 40),
+    (';', 41),
+    ('\\', 42),
+    (',', 43),
+    ('/', 44),
+    ('n', 45),
+    ('m', 46),
+    ('.', 47),
+    ('`', 50),
+];
+
+fn key_of(e: &NSEvent) -> Key {
+    let code = e.keyCode();
+    if let Some(k) = CODES.iter().find(|c| c.0 == code) {
+        return k.1;
+    }
+    let typed = e.charactersIgnoringModifiers().and_then(|s| s.to_string().chars().next());
+    // Under a Russian or Greek layout the key still means its Latin letter.
+    let latin = typed.filter(|c| c.is_ascii_graphic()).or_else(|| LETTERS.iter().find(|l| l.1 == code).map(|l| l.0));
+    latin.map_or(Key::Other, |c| Key::Char(c.to_ascii_lowercase()))
+}
+
+// ---- view ---------------------------------------------------------------------------------
+
+struct ViewState {
+    id: Cell<WinId>,
+    marked: RefCell<String>,
+    cursor: Cell<Cursor>,
+    area: RefCell<Option<Retained<NSTrackingArea>>>,
+}
+
+define_class!(
+    // SAFETY: NSView may be subclassed, and nothing here breaks its rules.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "JieView"]
+    #[ivars = ViewState]
+    struct View;
+
+    unsafe impl NSObjectProtocol for View {}
+
+    impl View {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(isOpaque))]
+        fn is_opaque(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _: Option<&NSEvent>) -> bool {
+            true
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw(&self, dirty: NSRect) {
+            self.draw_pixels(dirty);
+        }
+
+        #[unsafe(method(updateTrackingAreas))]
+        fn update_tracking(&self) {
+            if let Some(a) = self.ivars().area.take() {
+                self.removeTrackingArea(&a);
+            }
+            let what = NSTrackingAreaOptions::MouseEnteredAndExited
+                | NSTrackingAreaOptions::MouseMoved
+                | NSTrackingAreaOptions::ActiveAlways
+                | NSTrackingAreaOptions::InVisibleRect;
+            let a = unsafe { NSTrackingArea::initWithRect_options_owner_userInfo(NSTrackingArea::alloc(), self.bounds(), what, Some(self), None) };
+            self.addTrackingArea(&a);
+            self.ivars().area.replace(Some(a));
+            unsafe { msg_send![super(self), updateTrackingAreas] }
+        }
+
+        #[unsafe(method(resetCursorRects))]
+        fn reset_cursors(&self) {
+            self.addCursorRect_cursor(self.bounds(), &cursor_for(self.ivars().cursor.get()));
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, e: &NSEvent) {
+            self.moved(e);
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, e: &NSEvent) {
+            self.moved(e);
+        }
+
+        #[unsafe(method(rightMouseDragged:))]
+        fn right_dragged(&self, e: &NSEvent) {
+            self.moved(e);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _: &NSEvent) {
+            let id = self.ivars().id.get();
+            if with(|s| s.wins.get(&id).is_some_and(|w| w.role == Role::Pin)) {
+                push(Event::Leave(id));
+            }
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, e: &NSEvent) {
+            self.pressed(e, Button::Left, true);
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, e: &NSEvent) {
+            self.pressed(e, Button::Left, false);
+        }
+
+        #[unsafe(method(rightMouseDown:))]
+        fn right_down(&self, e: &NSEvent) {
+            self.pressed(e, Button::Right, true);
+        }
+
+        #[unsafe(method(rightMouseUp:))]
+        fn right_up(&self, e: &NSEvent) {
+            self.pressed(e, Button::Right, false);
+        }
+
+        #[unsafe(method(otherMouseDown:))]
+        fn other_down(&self, e: &NSEvent) {
+            self.pressed(e, Button::Middle, true);
+        }
+
+        #[unsafe(method(otherMouseUp:))]
+        fn other_up(&self, e: &NSEvent) {
+            self.pressed(e, Button::Middle, false);
+        }
+
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, e: &NSEvent) {
+            let d = e.scrollingDeltaY();
+            // A trackpad reports points, a wheel reports lines.
+            let steps = with(|s| {
+                s.wheel += if e.hasPreciseScrollingDeltas() { d / 30.0 } else { d.signum() * d.abs().max(1.0).min(3.0) };
+                let n = s.wheel.trunc();
+                s.wheel -= n;
+                n
+            });
+            if steps != 0.0 {
+                self.send(Input::Wheel { at: self.at(), steps: steps as f32, mods: mods(e.modifierFlags()) });
+            }
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, e: &NSEvent) {
+            let typing = with(|s| s.typing.is_some());
+            if typing {
+                let busy = !self.ivars().marked.borrow().is_empty();
+                // The input method sees the key first. Unfinished text keeps Enter, Esc and
+                // the arrows for itself.
+                if !busy {
+                    self.key(e);
+                }
+                self.interpretKeyEvents(&NSArray::from_slice(&[e]));
+            } else {
+                self.key(e);
+            }
+        }
+
+        // Keys held with Command come here instead of keyDown.
+        #[unsafe(method(performKeyEquivalent:))]
+        fn key_equivalent(&self, e: &NSEvent) -> bool {
+            self.key(e);
+            true
+        }
+
+        #[unsafe(method(flagsChanged:))]
+        fn flags_changed(&self, e: &NSEvent) {
+            if matches!(e.keyCode(), 56 | 60) && e.modifierFlags().contains(NSEventModifierFlags::Shift) {
+                self.send(Input::Key(Key::Shift, mods(e.modifierFlags())));
+            }
+        }
+
+        // Editing commands were handled as keys already.
+        #[unsafe(method(doCommandBySelector:))]
+        fn do_command(&self, _: Sel) {}
+    }
+
+    unsafe impl NSTextInputClient for View {
+        #[unsafe(method(insertText:replacementRange:))]
+        fn insert_text(&self, text: &AnyObject, _: NSRange) {
+            self.ivars().marked.borrow_mut().clear();
+            self.send(Input::Preedit(String::new(), 0));
+            let t: String = plain(text).chars().filter(|c| !c.is_control()).collect();
+            if !t.is_empty() {
+                self.send(Input::Text(t));
+            }
+        }
+
+        #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
+        fn set_marked(&self, text: &AnyObject, sel: NSRange, _: NSRange) {
+            let t = plain(text);
+            let mut units = 0;
+            let at = t.char_indices().find(|(_, c)| {
+                let here = units >= sel.location;
+                units += c.len_utf16();
+                here
+            });
+            let at = at.map_or(t.len(), |c| c.0);
+            self.ivars().marked.replace(t.clone());
+            self.send(Input::Preedit(t, at));
+        }
+
+        #[unsafe(method(unmarkText))]
+        fn unmark(&self) {
+            self.ivars().marked.borrow_mut().clear();
+            self.send(Input::Preedit(String::new(), 0));
+        }
+
+        #[unsafe(method(selectedRange))]
+        fn selected_range(&self) -> NSRange {
+            NSRange::new(0, 0)
+        }
+
+        #[unsafe(method(markedRange))]
+        fn marked_range(&self) -> NSRange {
+            let n = self.ivars().marked.borrow().encode_utf16().count();
+            if n == 0 { NSRange::new(NSNotFound as usize, 0) } else { NSRange::new(0, n) }
+        }
+
+        #[unsafe(method(hasMarkedText))]
+        fn has_marked(&self) -> bool {
+            !self.ivars().marked.borrow().is_empty()
+        }
+
+        #[unsafe(method_id(attributedSubstringForProposedRange:actualRange:))]
+        fn substring(&self, _: NSRange, _: NSRangePointer) -> Option<Retained<NSAttributedString>> {
+            None
+        }
+
+        #[unsafe(method_id(validAttributesForMarkedText))]
+        fn valid_attributes(&self) -> Retained<NSArray<NSAttributedStringKey>> {
+            NSArray::new()
+        }
+
+        #[unsafe(method(firstRectForCharacterRange:actualRange:))]
+        fn first_rect(&self, _: NSRange, _: NSRangePointer) -> NSRect {
+            with(|s| s.typing.map_or(NSRect::ZERO, |t| flip(to_points(&s.displays, t.1))))
+        }
+
+        #[unsafe(method(characterIndexForPoint:))]
+        fn character_index(&self, _: NSPoint) -> usize {
+            0
+        }
+    }
+);
+
+fn plain(text: &AnyObject) -> String {
+    if let Some(s) = text.downcast_ref::<NSString>() {
+        return s.to_string();
+    }
+    text.downcast_ref::<NSAttributedString>().map_or_else(String::new, |s| s.string().to_string())
+}
+
+impl View {
+    fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<View> {
+        let this = View::alloc(mtm).set_ivars(ViewState {
+            id: Cell::new(0),
+            marked: RefCell::default(),
+            cursor: Cell::new(Cursor::Arrow),
+            area: RefCell::new(None),
+        });
+        unsafe { msg_send![super(this), initWithFrame: frame] }
+    }
+
+    fn send(&self, i: Input) {
+        push(Event::Input(self.ivars().id.get(), i));
+    }
+
+    fn at(&self) -> Point {
+        with(|s| to_px(&s.displays, mouse()))
+    }
+
+    fn moved(&self, e: &NSEvent) {
+        self.send(Input::Move(self.at(), mods(e.modifierFlags())));
+    }
+
+    fn pressed(&self, e: &NSEvent, button: Button, down: bool) {
+        // Control and click is the right button on a Mac.
+        let f = e.modifierFlags();
+        let button = if button == Button::Left && f.contains(NSEventModifierFlags::Control) { Button::Right } else { button };
+        let (at, mods) = (self.at(), mods(f));
+        self.send(if down { Input::Down { at, button, clicks: e.clickCount().clamp(1, 9) as u8, mods } } else { Input::Up { at, button, mods } });
+        let id = self.ivars().id.get();
+        if down
+            && with(|s| s.wins.get(&id).is_some_and(|w| w.role != Role::Panel))
+            && let Some(w) = self.window()
+        {
+            w.makeKeyWindow();
+        }
+    }
+
+    fn key(&self, e: &NSEvent) {
+        let (k, f) = (key_of(e), e.modifierFlags());
+        let id = self.ivars().id.get();
+        push(if f.contains(NSEventModifierFlags::Control) { Event::MetaKey(id, k, mods(f)) } else { Event::Input(id, Input::Key(k, mods(f))) });
+    }
+
+    fn draw_pixels(&self, dirty: NSRect) {
+        let Some(ctx) = NSGraphicsContext::currentContext() else { return };
+        let ctx = ctx.CGContext();
+        let id = self.ivars().id.get();
+        let bounds = self.bounds();
+        STATE.with(|s| {
+            let Ok(s) = s.try_borrow() else { return };
+            let Some(w) = s.wins.get(&id) else { return };
+            let Some(img) = (unsafe { borrowed_image(&w.px, w.r.w, w.r.h) }) else { return };
+            CGContext::clip_to_rect(Some(&ctx), dirty);
+            CGContext::set_interpolation_quality(Some(&ctx), CGInterpolationQuality::None);
+            CGContext::set_blend_mode(Some(&ctx), CGBlendMode::Copy);
+            // Pictures are drawn upwards: turn the page over.
+            CGContext::concat_ctm(Some(&ctx), CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: -1.0, tx: 0.0, ty: bounds.size.height });
+            CGContext::draw_image(Some(&ctx), bounds, Some(&img));
+        });
+    }
+}
+
+fn srgb() -> Option<CFRetained<CGColorSpace>> {
+    CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))
+}
+
+/// Our memory as a system picture, without copying. Must not outlive `px`.
+unsafe fn borrowed_image(px: &[u32], w: i32, h: i32) -> Option<CFRetained<CGImage>> {
+    let space = srgb()?;
+    let info = CGBitmapInfo(CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0);
+    let data = unsafe { CGDataProvider::with_data(std::ptr::null_mut(), px.as_ptr().cast(), px.len() * 4, None) }?;
+    unsafe {
+        CGImage::new(
+            w as usize,
+            h as usize,
+            8,
+            32,
+            w as usize * 4,
+            Some(&space),
+            info,
+            Some(&data),
+            std::ptr::null(),
+            false,
+            CGColorRenderingIntent::RenderingIntentDefault,
+        )
+    }
+}
+
+fn cursor_for(c: Cursor) -> Retained<NSCursor> {
+    match c {
+        Cursor::Cross => NSCursor::crosshairCursor(),
+        Cursor::Move => NSCursor::openHandCursor(),
+        Cursor::Text => NSCursor::IBeamCursor(),
+        Cursor::Hand => NSCursor::pointingHandCursor(),
+        #[allow(deprecated)]
+        Cursor::SizeNS => NSCursor::resizeUpDownCursor(),
+        #[allow(deprecated)]
+        Cursor::SizeWE => NSCursor::resizeLeftRightCursor(),
+        Cursor::SizeNWSE | Cursor::SizeNESW => diagonal(c),
+        Cursor::Arrow | Cursor::Hidden => NSCursor::arrowCursor(),
+    }
+}
+
+/// Diagonal arrows became public in macOS 15.
+fn diagonal(c: Cursor) -> Retained<NSCursor> {
+    let class = NSCursor::class();
+    let has: bool = unsafe { msg_send![class, respondsToSelector: sel!(frameResizeCursorFromPosition:inDirections:)] };
+    if !has {
+        return NSCursor::crosshairCursor();
+    }
+    let at = if c == Cursor::SizeNWSE { NSCursorFrameResizePosition::TopLeft } else { NSCursorFrameResizePosition::TopRight };
+    NSCursor::frameResizeCursorFromPosition_inDirections(at, NSCursorFrameResizeDirections::All)
+}
+
+define_class!(
+    // SAFETY: NSPanel may be subclassed, and nothing here breaks its rules.
+    #[unsafe(super(NSPanel))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "JiePanel"]
+    struct Panel;
+
+    impl Panel {
+        // Borderless windows refuse the keyboard unless told otherwise.
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_be_key(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(resignKeyWindow))]
+        fn resign_key(&self) {
+            unsafe { msg_send![super(self), resignKeyWindow] }
+            let n = self.windowNumber() as WinId;
+            if STATE.with(|s| s.try_borrow().is_ok_and(|s| s.wins.get(&n).is_some_and(|w| w.role == Role::Menu))) {
+                push(Event::Leave(n));
+            }
+        }
+
+        // Pins are put aside, off the screen, during a long screenshot.
+        #[unsafe(method(constrainFrameRect:toScreen:))]
+        fn constrain(&self, r: NSRect, _: Option<&NSScreen>) -> NSRect {
+            r
+        }
+    }
+);
+
+define_class!(
+    // SAFETY: NSObject has no rules for subclasses.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "JieTray"]
+    struct TrayTarget;
+
+    impl TrayTarget {
+        #[unsafe(method(clicked:))]
+        fn clicked(&self, _: Option<&AnyObject>) {
+            let Some(e) = NSApplication::sharedApplication(self.mtm()).currentEvent() else { return };
+            let menu = e.r#type() == NSEventType::RightMouseUp || e.modifierFlags().contains(NSEventModifierFlags::Control);
+            let at = with(|s| to_px(&s.displays, mouse()));
+            push(Event::Tray(menu, at));
+        }
+    }
+);
+
+// ---- global shortcuts ------------------------------------------------------------------
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct HotKeyId {
+    signature: u32,
+    id: u32,
+}
+
+#[repr(C)]
+struct EventTypeSpec {
+    class: u32,
+    kind: u32,
+}
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn GetApplicationEventTarget() -> *mut c_void;
+    fn InstallEventHandler(
+        target: *mut c_void,
+        handler: extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i32,
+        n: usize,
+        list: *const EventTypeSpec,
+        data: *mut c_void,
+        out: *mut *mut c_void,
+    ) -> i32;
+    fn RegisterEventHotKey(code: u32, mods: u32, id: HotKeyId, target: *mut c_void, options: u32, out: *mut *mut c_void) -> i32;
+    fn UnregisterEventHotKey(key: *mut c_void) -> i32;
+    fn GetEventParameter(e: *mut c_void, name: u32, kind: u32, actual: *mut u32, size: usize, got: *mut usize, out: *mut c_void) -> i32;
+}
+
+extern "C" fn hot_key(_: *mut c_void, e: *mut c_void, _: *mut c_void) -> i32 {
+    let mut id = HotKeyId::default();
+    let (name, kind) = (u32::from_be_bytes(*b"----"), u32::from_be_bytes(*b"hkid"));
+    let size = size_of::<HotKeyId>();
+    unsafe { GetEventParameter(e, name, kind, std::ptr::null_mut(), size, std::ptr::null_mut(), (&raw mut id).cast()) };
+    push(Event::Hotkey(id.id));
+    0
+}
+
+// ---- running ------------------------------------------------------------------------------
+
+fn socket_path() -> PathBuf {
+    std::env::temp_dir().join(format!("jie-{}.sock", unsafe { libc::getuid() }))
+}
+
+pub fn send_to_running(args: &[String]) -> bool {
+    let Ok(mut s) = UnixStream::connect(socket_path()) else { return false };
+    s.write_all(args.join("\0").as_bytes()).is_ok()
+}
+
+/// Wake the event loop from any thread.
+fn nudge() {
+    let e = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+        NSEventType::ApplicationDefined,
+        NSPoint::ZERO,
+        NSEventModifierFlags::empty(),
+        0.0,
+        0,
+        None,
+        0,
+        0,
+        0,
+    );
+    let Some(e) = e else { return };
+    // SAFETY: posting events is the one thing AppKit allows from other threads.
+    unsafe {
+        let app: Option<Retained<NSObject>> = msg_send![NSApplication::class(), sharedApplication];
+        if let Some(app) = app {
+            let _: () = msg_send![&app, postEvent: &*e, atStart: false];
+        }
+    }
+}
+
+struct Mac {
+    mtm: MainThreadMarker,
+    app: Retained<NSApplication>,
+    timers: Vec<(Instant, u32)>,
+    bound: Vec<*mut c_void>,
+    tray: Option<(Retained<NSStatusItem>, Retained<TrayTarget>)>,
+    /// What ScreenCaptureKit calls the screens, kept because asking is slow.
+    known: Vec<(CGDirectDisplayID, Retained<SCDisplay>)>,
+    commands: Arc<Mutex<Vec<Vec<String>>>>,
+    quit: bool,
+}
+
+pub fn run(ask: Ask, resident: bool) -> Result<()> {
+    let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    app.finishLaunching();
+    let commands: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+    if resident {
+        let _ = std::fs::remove_file(socket_path());
+        if let Ok(l) = UnixListener::bind(socket_path()) {
+            let to = commands.clone();
+            std::thread::spawn(move || {
+                for mut s in l.incoming().flatten() {
+                    let _ = s.set_read_timeout(Some(Duration::from_millis(300)));
+                    let mut t = String::new();
+                    let _ = s.read_to_string(&mut t);
+                    to.lock().unwrap().push(t.split('\0').filter(|a| !a.is_empty()).map(String::from).collect());
+                    nudge();
+                }
+            });
+        }
+        let spec = EventTypeSpec { class: u32::from_be_bytes(*b"keyb"), kind: 5 };
+        unsafe { InstallEventHandler(GetApplicationEventTarget(), hot_key, 1, &spec, std::ptr::null_mut(), std::ptr::null_mut()) };
+    }
+    let mut m = Mac { mtm, app, timers: Vec::new(), bound: Vec::new(), tray: None, known: Vec::new(), commands, quit: false };
+    with(|s| s.displays = displays());
+    let mut app = App::new(crate::store::load(), fonts(), resident);
+    autoreleasepool(|_| {
+        app.start(&mut m);
+        if ask != Ask::default() {
+            app.ask(&mut m, ask);
+            app.flush(&mut m);
+        }
+    });
+    while !m.quit {
+        autoreleasepool(|_| {
+            m.wait();
+            while let Some(e) = next(&app) {
+                app.on(&mut m, e);
+            }
+            app.flush(&mut m);
+        });
+    }
+    if resident {
+        let _ = std::fs::remove_file(socket_path());
+    }
+    Ok(())
+}
+
+fn next(app: &App) -> Option<Event> {
+    let all = app.wants_every_move();
+    with(|s| {
+        loop {
+            let e = s.queue.pop_front()?;
+            // Only the newest pointer position matters, except while drawing.
+            if !all && matches!((&e, s.queue.front()), (Event::Input(a, Input::Move(..)), Some(Event::Input(b, Input::Move(..)))) if a == b) {
+                continue;
+            }
+            return Some(e);
+        }
+    })
+}
+
+impl Mac {
+    /// Handle system events; sleeps only when nothing is waiting for the program.
+    fn wait(&mut self) {
+        let idle = with(|s| s.queue.is_empty());
+        let next = self.timers.iter().map(|t| t.0).min();
+        let mut until = match (idle, next) {
+            (false, _) => NSDate::distantPast(),
+            (true, None) => NSDate::distantFuture(),
+            (true, Some(t)) => NSDate::dateWithTimeIntervalSinceNow(t.saturating_duration_since(Instant::now()).as_secs_f64()),
+        };
+        while let Some(e) =
+            self.app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&until), unsafe { NSDefaultRunLoopMode }, true)
+        {
+            if e.r#type() == NSEventType::ApplicationDefined {
+                push(Event::Wake);
+            } else {
+                self.app.sendEvent(&e);
+            }
+            until = NSDate::distantPast();
+        }
+        self.app.updateWindows();
+        for c in std::mem::take(&mut *self.commands.lock().unwrap()) {
+            push(Event::Command(c));
+        }
+        let now = Instant::now();
+        self.timers.retain(|t| {
+            if t.0 <= now {
+                push(Event::Timer(t.1));
+            }
+            t.0 > now
+        });
+    }
+
+    /// Pixels of an area in points of one screen; the whole screen without an area.
+    fn shoot(&mut self, d: &Display, part: Option<CGRect>) -> Result<Image> {
+        let size = part.map_or(d.pts.size, |p| p.size);
+        let (w, h) = ((size.width * d.scale).round(), (size.height * d.scale).round());
+        let img = if AnyClass::get(c"SCScreenshotManager").is_some() {
+            let screen = self.screen(d.id)?;
+            unsafe {
+                let filter = SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &screen, &NSArray::<SCWindow>::new());
+                let c = SCStreamConfiguration::new();
+                c.setWidth(w as usize);
+                c.setHeight(h as usize);
+                c.setShowsCursor(false);
+                c.setColorSpaceName(kCGColorSpaceSRGB);
+                if let Some(p) = part {
+                    c.setSourceRect(p);
+                }
+                let (tx, rx) = mpsc::channel();
+                let done = RcBlock::new(move |img: *mut CGImage, err: *mut NSError| {
+                    // A picture is safe to hand to another thread; the sender forgets it.
+                    let img = NonNull::new(img).map(|i| Handed(CFRetained::retain(i)));
+                    let _ = tx.send(img.ok_or_else(|| why(err)));
+                });
+                SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(&filter, &c, Some(&done));
+                rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "the system did not answer")??.0
+            }
+        } else {
+            let whole = old_capture(d.id).ok_or("the system gave no picture")?;
+            match part {
+                Some(p) => {
+                    let k = d.scale;
+                    let r = CGRect {
+                        origin: CGPoint { x: p.origin.x * k, y: p.origin.y * k },
+                        size: CGSize { width: p.size.width * k, height: p.size.height * k },
+                    };
+                    CGImage::with_image_in_rect(Some(&whole), r).ok_or("the system gave no picture")?
+                }
+                None => whole,
+            }
+        };
+        pixels(&img, w as i32, h as i32)
+    }
+
+    fn screen(&mut self, id: CGDirectDisplayID) -> Result<Retained<SCDisplay>> {
+        if let Some(d) = self.known.iter().find(|k| k.0 == id) {
+            return Ok(d.1.clone());
+        }
+        let (tx, rx) = mpsc::channel();
+        let done = RcBlock::new(move |c: *mut SCShareableContent, err: *mut NSError| {
+            let c = unsafe { Retained::retain(c) }.map(Handed);
+            let _ = tx.send(c.ok_or_else(|| why(err)));
+        });
+        unsafe { SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(true, true, &done) };
+        let c = rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "the system did not answer")??.0;
+        self.known = unsafe { c.displays() }.iter().map(|d| (unsafe { d.displayID() }, d)).collect();
+        self.known.iter().find(|k| k.0 == id).map(|d| d.1.clone()).ok_or_else(|| "this screen cannot be captured".into())
+    }
+
+    /// A dialog needs Jie to be the front program.
+    fn come_forward(&self) {
+        // The successor of this call only exists from macOS 14 on.
+        #[allow(deprecated)]
+        self.app.activateIgnoringOtherApps(true);
+    }
+
+    fn view(&self, id: WinId) -> Option<(Retained<NSPanel>, Retained<View>)> {
+        with(|s| s.wins.get(&id).map(|w| (w.win.clone(), w.view.clone())))
+    }
+
+    /// Whether the system lets us look at the screen; asks the person once if not.
+    fn may_look(&self) -> Result<()> {
+        if CGPreflightScreenCaptureAccess() {
+            return Ok(());
+        }
+        CGRequestScreenCaptureAccess();
+        Err(tr(
+            "先在“系统设置、隐私与安全性、录屏”里允许 Jie，再重新打开它",
+            "allow Jie in System Settings, Privacy & Security, Screen Recording, then open it again",
+        )
+        .into())
+    }
+}
+
+/// Something the system hands from its thread to ours, used by one of them at a time.
+struct Handed<T>(T);
+unsafe impl<T> Send for Handed<T> {}
+
+fn why(e: *mut NSError) -> String {
+    unsafe { e.as_ref() }.map_or_else(|| "the system gave no picture".into(), |e| e.localizedDescription().to_string())
+}
+
+/// For macOS before 14. Newer ones no longer offer it to new programs, so it is asked for
+/// by name.
+fn old_capture(id: CGDirectDisplayID) -> Option<CFRetained<CGImage>> {
+    unsafe {
+        let f = libc::dlsym(libc::RTLD_DEFAULT, c"CGDisplayCreateImage".as_ptr());
+        if f.is_null() {
+            return None;
+        }
+        let f: extern "C" fn(CGDirectDisplayID) -> *mut CGImage = std::mem::transmute(f);
+        NonNull::new(f(id)).map(|p| CFRetained::from_raw(p))
+    }
+}
+
+fn pixels(img: &CGImage, w: i32, h: i32) -> Result<Image> {
+    let mut out = Image::new(w, h);
+    let space = srgb().ok_or("no colour space")?;
+    let info = CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0;
+    // Whatever colours the screen can show, files without a profile are taken as sRGB.
+    let ctx = unsafe { CGBitmapContextCreate(out.px.as_mut_ptr().cast(), w as usize, h as usize, 8, w as usize * 4, Some(&space), info) }
+        .ok_or("cannot read the picture")?;
+    let all = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: w as f64, height: h as f64 } };
+    CGContext::set_blend_mode(Some(&ctx), CGBlendMode::Copy);
+    CGContext::draw_image(Some(&ctx), all, Some(img));
+    drop(ctx);
+    out.make_opaque();
+    Ok(out)
+}
+
+/// Visible windows, topmost first.
+fn windows(ds: &[Display]) -> Vec<WinInfo> {
+    let what = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
+    let Some(list) = CGWindowListCopyWindowInfo(what, kCGNullWindowID) else { return Vec::new() };
+    // SAFETY: documented to be an array of dictionaries with string keys.
+    let list: &CFArray<CFDictionary<CFString, CFType>> = unsafe { list.cast_unchecked() };
+    let me = std::process::id() as i64;
+    let num = |d: &CFDictionary<CFString, CFType>, k: &CFString| d.get(k).and_then(|v| v.downcast::<CFNumber>().ok()).and_then(|n| n.as_f64());
+    let mut out = Vec::new();
+    for d in list.iter() {
+        let (pid, layer, alpha) = unsafe { (num(&d, kCGWindowOwnerPID), num(&d, kCGWindowLayer), num(&d, kCGWindowAlpha)) };
+        // Layers: 0 windows, 101 menus; the Dock and the menu bar lie between.
+        if pid.is_some_and(|p| p as i64 == me) || alpha.is_some_and(|a| a < 0.05) || layer.is_none_or(|l| !(0.0..=101.0).contains(&l)) {
+            continue;
+        }
+        let Some(b) = d.get(unsafe { kCGWindowBounds }).and_then(|v| v.downcast::<CFDictionary>().ok()) else { continue };
+        let mut r = CGRect::default();
+        if !unsafe { CGRectMakeWithDictionaryRepresentation(Some(&b), &mut r) } {
+            continue;
+        }
+        let c = CGPoint { x: r.origin.x + r.size.width / 2.0, y: r.origin.y + r.size.height / 2.0 };
+        let Some(s) = ds.iter().find(|d| inside(d, c)) else { continue };
+        let r = rect(
+            s.px.x + ((r.origin.x - s.pts.origin.x) * s.scale) as i32,
+            s.px.y + ((r.origin.y - s.pts.origin.y) * s.scale) as i32,
+            (r.size.width * s.scale) as i32,
+            (r.size.height * s.scale) as i32,
+        );
+        if r.w >= 24 && r.h >= 16 {
+            let title = d.get(unsafe { kCGWindowName }).and_then(|v| v.downcast::<CFString>().ok()).map_or_else(String::new, |s| s.to_string());
+            out.push(WinInfo { rect: r, title });
+        }
+    }
+    out
+}
+
+impl Backend for Mac {
+    fn capture(&mut self) -> Result<Capture> {
+        self.may_look()?;
+        let ds = displays();
+        if with(|s| s.displays != ds) {
+            self.known.clear();
+            with(|s| s.displays = ds.clone());
+        }
+        let pointer = self.pointer();
+        let wins = windows(&ds);
+        let mut shots = Vec::new();
+        for d in &ds {
+            shots.push(Shot::new(self.shoot(d, None)?, pt(d.px.x, d.px.y), d.scale as f32));
+        }
+        Ok(Capture { shots, wins, pointer })
+    }
+
+    fn grab(&mut self, r: Rect) -> Result<Image> {
+        let ds = with(|s| s.displays.clone());
+        let d = *display_of(&ds, r.center()).ok_or("no screen")?;
+        let mut p = to_points(&ds, r);
+        (p.origin.x, p.origin.y) = (p.origin.x - d.pts.origin.x, p.origin.y - d.pts.origin.y);
+        self.shoot(&d, Some(p))
+    }
+
+    fn screen_at(&mut self, p: Point) -> (Rect, f32) {
+        let ds = with(|s| {
+            s.displays = displays();
+            s.displays.clone()
+        });
+        let Some(d) = display_of(&ds, p) else { return (rect(0, 0, 800, 600), 1.0) };
+        // Without the menu bar and the Dock.
+        let screens = NSScreen::screens(self.mtm);
+        let free = screens.iter().find_map(|s| {
+            let (f, v) = (s.frame(), s.visibleFrame());
+            let full = flip(CGRect { origin: d.pts.origin, size: d.pts.size });
+            ((f.origin.x - full.origin.x).abs() < 1.0 && (f.origin.y - full.origin.y).abs() < 1.0).then(|| {
+                let k = d.scale;
+                rect(
+                    d.px.x + ((v.origin.x - f.origin.x) * k) as i32,
+                    d.px.y + ((f.origin.y + f.size.height - v.origin.y - v.size.height) * k) as i32,
+                    (v.size.width * k) as i32,
+                    (v.size.height * k) as i32,
+                )
+            })
+        });
+        (free.unwrap_or(d.px), d.scale as f32)
+    }
+
+    fn pointer(&mut self) -> Point {
+        with(|s| to_px(&s.displays, mouse()))
+    }
+
+    fn open(&mut self, role: Role, r: Rect) -> Result<WinId> {
+        let frame = with(|s| flip(to_points(&s.displays, r)));
+        // Taking the keyboard without making Jie the front program: the window being
+        // captured keeps its active look.
+        let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
+        let win: Retained<Panel> = unsafe {
+            msg_send![
+                super(Panel::alloc(self.mtm).set_ivars(())),
+                initWithContentRect: frame,
+                styleMask: style,
+                backing: NSBackingStoreType::Buffered,
+                defer: false
+            ]
+        };
+        let win: Retained<NSPanel> = Retained::into_super(win);
+        unsafe { win.setReleasedWhenClosed(false) };
+        win.setLevel(match role {
+            Role::Overlay => NSScreenSaverWindowLevel,
+            Role::Menu => NSPopUpMenuWindowLevel + 1,
+            Role::Panel | Role::Mark => NSPopUpMenuWindowLevel,
+            Role::Pin => NSStatusWindowLevel,
+            Role::Window => NSFloatingWindowLevel,
+        });
+        win.setHidesOnDeactivate(false);
+        win.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+        win.setAnimationBehavior(NSWindowAnimationBehavior::None);
+        win.setHasShadow(!matches!(role, Role::Overlay | Role::Mark));
+        win.setAcceptsMouseMovedEvents(true);
+        win.setIgnoresMouseEvents(role == Role::Mark);
+        // The tool window of a long screenshot must not take the keyboard from the page.
+        win.setBecomesKeyOnlyIfNeeded(role == Role::Panel);
+        // Nothing to see until the first picture is in place.
+        win.setOpaque(false);
+        win.setBackgroundColor(Some(&NSColor::clearColor()));
+        win.setColorSpace(Some(&NSColorSpace::sRGBColorSpace()));
+        let view = View::new(self.mtm, NSRect::new(NSPoint::ZERO, frame.size));
+        if matches!(role, Role::Menu | Role::Panel | Role::Window) {
+            view.setWantsLayer(true);
+            if let Some(l) = view.layer() {
+                l.setCornerRadius(10.0);
+                l.setMasksToBounds(true);
+            }
+        }
+        let id = win.windowNumber() as WinId;
+        view.ivars().id.set(id);
+        win.setContentView(Some(&view));
+        with(|s| s.wins.insert(id, Window { role, r, win, view, px: Vec::new(), shown: false }));
+        Ok(id)
+    }
+
+    fn close(&mut self, id: WinId) {
+        let gone = with(|s| {
+            if s.typing.is_some_and(|t| t.0 == id) {
+                s.typing = None;
+            }
+            s.wins.remove(&id)
+        });
+        if let Some(w) = gone {
+            w.win.orderOut(None);
+            w.win.close();
+        }
+    }
+
+    fn place(&mut self, id: WinId, r: Rect) {
+        let Some((win, _)) = self.view(id) else { return };
+        let frame = with(|s| {
+            if let Some(w) = s.wins.get_mut(&id) {
+                if (w.r.w, w.r.h) != (r.w, r.h) {
+                    w.px.clear();
+                }
+                w.r = r;
+            }
+            flip(to_points(&s.displays, r))
+        });
+        win.setFrame_display(frame, false);
+    }
+
+    fn paint(&mut self, id: WinId, areas: &[Rect], f: Paint) {
+        let Some((win, view)) = self.view(id) else { return };
+        let (first, dirty) = with(|s| {
+            let scale = s.wins.get(&id).and_then(|w| display_of(&s.displays, w.r.center())).map_or(1.0, |d| d.scale);
+            let Some(w) = s.wins.get_mut(&id) else { return (None, Vec::new()) };
+            let len = (w.r.w.max(1) * w.r.h.max(1)) as usize;
+            w.px.resize(len, 0);
+            let mut dirty = Vec::new();
+            for a in areas {
+                let a = a.intersect(&w.r);
+                let mut c = Canvas::new(&mut w.px, w.r.w.max(1) as usize, w.r);
+                c.clip = a;
+                f(&mut c);
+                dirty.push(NSRect::new(
+                    NSPoint::new((a.x - w.r.x) as f64 / scale, (a.y - w.r.y) as f64 / scale),
+                    NSSize::new(a.w as f64 / scale, a.h as f64 / scale),
+                ));
+            }
+            ((!std::mem::replace(&mut w.shown, true)).then_some(w.role), dirty)
+        });
+        for d in dirty {
+            view.setNeedsDisplayInRect(d);
+        }
+        view.displayIfNeeded();
+        match first {
+            Some(Role::Overlay | Role::Menu | Role::Window) => {
+                win.makeKeyAndOrderFront(None);
+                win.makeFirstResponder(Some(&view));
+            }
+            Some(_) => win.orderFrontRegardless(),
+            None => {}
+        }
+    }
+
+    fn cursor(&mut self, id: WinId, c: Cursor) {
+        let Some((win, view)) = self.view(id) else { return };
+        if view.ivars().cursor.replace(c) != c {
+            win.invalidateCursorRectsForView(&view);
+            cursor_for(c).set();
+        }
+    }
+
+    fn text_input(&mut self, id: WinId, caret: Option<Rect>) {
+        let was = with(|s| std::mem::replace(&mut s.typing, caret.map(|c| (id, c))));
+        if was.is_some() != caret.is_some()
+            && let Some((_, view)) = self.view(id)
+            && let Some(c) = view.inputContext()
+        {
+            if caret.is_some() {
+                c.activate();
+            } else {
+                view.ivars().marked.borrow_mut().clear();
+                c.discardMarkedText();
+            }
+        }
+    }
+
+    fn opacity(&mut self, id: WinId, a: f32) {
+        if let Some((win, _)) = self.view(id) {
+            win.setAlphaValue(a as f64);
+        }
+    }
+
+    fn click_through(&mut self, id: WinId, on: bool) {
+        if let Some((win, _)) = self.view(id) {
+            win.setIgnoresMouseEvents(on);
+        }
+    }
+
+    fn warp(&mut self, p: Point) {
+        let r = with(|s| to_points(&s.displays, rect(p.x, p.y, 1, 1)));
+        CGWarpMouseCursorPosition(r.origin);
+        // Otherwise the mouse is dead for a quarter of a second.
+        CGAssociateMouseAndMouseCursorPosition(true);
+    }
+
+    fn copy_image(&mut self, img: &Image) -> Result<()> {
+        let png = NSData::with_bytes(&encode_png(img, Effort::Instant)?);
+        let p = NSPasteboard::generalPasteboard();
+        p.clearContents();
+        unsafe {
+            if !p.setData_forType(Some(&png), NSPasteboardTypePNG) {
+                return Err(tr("剪贴板不让写", "the clipboard refused it").into());
+            }
+            // Some older programs only take TIFF.
+            if img.px.len() < 30_000_000
+                && let Some(t) = NSBitmapImageRep::imageRepWithData(&png).and_then(|r| r.TIFFRepresentation())
+            {
+                p.setData_forType(Some(&t), NSPasteboardTypeTIFF);
+            }
+        }
+        Ok(())
+    }
+
+    fn copy_text(&mut self, s: &str) -> Result<()> {
+        let p = NSPasteboard::generalPasteboard();
+        p.clearContents();
+        unsafe { p.setString_forType(&NSString::from_str(s), NSPasteboardTypeString) };
+        Ok(())
+    }
+
+    fn paste_text(&mut self) -> Option<String> {
+        unsafe { NSPasteboard::generalPasteboard().stringForType(NSPasteboardTypeString) }.map(|s| s.to_string())
+    }
+
+    fn paste_image(&mut self) -> Option<Image> {
+        let p = NSPasteboard::generalPasteboard();
+        unsafe {
+            if let Some(d) = p.dataForType(NSPasteboardTypePNG) {
+                return decode_png(&d.to_vec()).ok();
+            }
+            let d = p.dataForType(NSPasteboardTypeTIFF)?;
+            let png = NSBitmapImageRep::imageRepWithData(&d)?.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())?;
+            decode_png(&png.to_vec()).ok()
+        }
+    }
+
+    fn scroll(&mut self, at: Point, steps: i32) -> bool {
+        if !CGPreflightPostEventAccess() {
+            // Shows the system's own question; the answer counts from the next try.
+            CGRequestPostEventAccess();
+            return false;
+        }
+        if self.pointer() != at {
+            self.warp(at);
+        }
+        let Some(e) = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Line, 1, -3 * steps, 0, 0) else { return false };
+        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&e));
+        true
+    }
+
+    fn can_scroll(&mut self) -> bool {
+        true
+    }
+
+    fn ask_path(&mut self, suggested: &Path) -> Option<PathBuf> {
+        let p = NSSavePanel::savePanel(self.mtm);
+        p.setNameFieldStringValue(&NSString::from_str(&suggested.file_name()?.to_string_lossy()));
+        if let Some(d) = suggested.ancestors().skip(1).find(|d| d.is_dir()) {
+            p.setDirectoryURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(&d.to_string_lossy()))));
+        }
+        self.come_forward();
+        let ok = p.runModal() == NSModalResponseOK;
+        ok.then(|| p.URL()).flatten().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string()))
+    }
+
+    fn ask_folder(&mut self, now: &Path) -> Option<PathBuf> {
+        let p = NSOpenPanel::openPanel(self.mtm);
+        p.setCanChooseDirectories(true);
+        p.setCanChooseFiles(false);
+        p.setCanCreateDirectories(true);
+        if let Some(d) = now.ancestors().find(|d| d.is_dir()) {
+            p.setDirectoryURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(&d.to_string_lossy()))));
+        }
+        self.come_forward();
+        let ok = p.runModal() == NSModalResponseOK;
+        ok.then(|| p.URL()).flatten().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string()))
+    }
+
+    fn open_link(&mut self, url: &str) {
+        if let Some(u) = NSURL::URLWithString(&NSString::from_str(url)) {
+            NSWorkspace::sharedWorkspace().openURL(&u);
+        }
+    }
+
+    fn hotkeys(&mut self, keys: &[(u32, Hotkey)]) -> Vec<u32> {
+        for k in self.bound.drain(..) {
+            unsafe { UnregisterEventHotKey(k) };
+        }
+        let mut failed = Vec::new();
+        for (id, h) in keys {
+            let code = match h.key {
+                Key::Char(c) => LETTERS.iter().find(|l| l.0 == c).map(|l| l.1),
+                k => CODES.iter().find(|c| c.1 == k).map(|c| c.0),
+            };
+            let m = (h.mods.ctrl as u32) << 8 | (h.mods.shift as u32) << 9 | (h.mods.alt as u32) << 11 | (h.meta as u32) << 12;
+            let mut out = std::ptr::null_mut();
+            let name = HotKeyId { signature: u32::from_be_bytes(*b"jie "), id: *id };
+            let ok = code.is_some_and(|c| unsafe { RegisterEventHotKey(c as u32, m, name, GetApplicationEventTarget(), 0, &mut out) } == 0);
+            if ok { self.bound.push(out) } else { failed.push(*id) }
+        }
+        failed
+    }
+
+    fn tray(&mut self, on: bool) {
+        let bar = NSStatusBar::systemStatusBar();
+        if let Some((item, _)) = self.tray.take() {
+            bar.removeStatusItem(&item);
+        }
+        if !on {
+            return;
+        }
+        let item = bar.statusItemWithLength(NSSquareStatusItemLength);
+        let target: Retained<TrayTarget> = unsafe { msg_send![super(TrayTarget::alloc(self.mtm).set_ivars(())), init] };
+        if let Some(b) = item.button(self.mtm) {
+            // A template: the menu bar colours it to fit.
+            let art = jie_core::ui::icon_mask(jie_core::ui::Icon::Spotlight, 36);
+            let mut img = Image::new(36, 36);
+            Canvas::on(&mut img, pt(0, 0)).mask(&art, 0, 0, 0xFF000000);
+            if let Some(i) = encode_png(&img, Effort::Small).ok().and_then(|d| NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&d))) {
+                i.setSize(NSSize::new(18.0, 18.0));
+                i.setTemplate(true);
+                b.setImage(Some(&i));
+            }
+            b.setToolTip(Some(&NSString::from_str(tr("截 Jie，单击截图", "Jie, click for a screenshot"))));
+            unsafe {
+                b.setTarget(Some(&target));
+                b.setAction(Some(sel!(clicked:)));
+            }
+            b.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
+        }
+        self.tray = Some((item, target));
+    }
+
+    fn autostart(&mut self, on: bool) -> Result<()> {
+        let file = crate::store::home().join("Library/LaunchAgents/io.github.eggfine.jie.plist");
+        if !on {
+            return match std::fs::remove_file(&file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+                _ => Ok(()),
+            };
+        }
+        std::fs::create_dir_all(file.parent().unwrap())?;
+        let exe = std::env::current_exe()?.display().to_string().replace('&', "&amp;").replace('<', "&lt;");
+        std::fs::write(
+            &file,
+            format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+                 \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key>\
+                 <string>io.github.eggfine.jie</string>\n<key>ProgramArguments</key><array><string>{exe}</string></array>\n\
+                 <key>RunAtLoad</key><true/>\n</dict></plist>\n"
+            ),
+        )?;
+        Ok(())
+    }
+
+    fn after(&mut self, ms: u32, token: u32) {
+        self.timers.retain(|t| t.1 != token);
+        self.timers.push((Instant::now() + Duration::from_millis(ms as u64), token));
+    }
+
+    fn waker(&self) -> Box<dyn Fn() + Send> {
+        Box::new(nudge)
+    }
+
+    fn quit(&mut self) {
+        self.quit = true;
+    }
+}
+
+/// The recognition built into macOS.
+pub mod ocr {
+    use super::super::{Result, slices};
+    use super::*;
+    use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel};
+
+    pub fn read_text(img: &Image) -> Result<Vec<(Rect, String)>> {
+        let mut out = Vec::new();
+        for (top, part) in slices(img, 4000) {
+            let png = NSData::with_bytes(&encode_png(&part, Effort::Instant)?);
+            unsafe {
+                let ask = VNRecognizeTextRequest::new();
+                ask.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
+                ask.setUsesLanguageCorrection(true);
+                let langs = ["zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR"].map(NSString::from_str);
+                ask.setRecognitionLanguages(&NSArray::from_retained_slice(&langs));
+                let handler = VNImageRequestHandler::initWithData_options(VNImageRequestHandler::alloc(), &png, &NSDictionary::new());
+                let asks: Retained<NSArray<VNRequest>> = NSArray::from_slice(&[&***ask]);
+                handler.performRequests_error(&asks).map_err(|e| e.localizedDescription().to_string())?;
+                for o in ask.results().iter().flat_map(|r| r.iter()) {
+                    let Some(t) = o.topCandidates(1).firstObject() else { continue };
+                    // Fractions of the picture, counted from the bottom.
+                    let (b, w, h) = (o.boundingBox(), part.w as f64, part.h as f64);
+                    let r = rect(
+                        (b.origin.x * w) as i32,
+                        ((1.0 - b.origin.y - b.size.height) * h) as i32 + top,
+                        (b.size.width * w) as i32,
+                        (b.size.height * h) as i32,
+                    );
+                    out.push((r, t.string().to_string()));
+                }
+            }
+        }
+        Ok(out)
+    }
+}

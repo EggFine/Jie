@@ -86,16 +86,7 @@ pub fn is_dark() -> bool {
 /// Map a file instead of reading it: fonts are large and little of them is used.
 fn map_file(p: &Path) -> Option<&'static [u8]> {
     unsafe {
-        let f = CreateFileW(
-            &HSTRING::from(p.as_os_str()),
-            GENERIC_READ.0,
-            FILE_SHARE_READ,
-            None,
-            OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL,
-            None,
-        )
-        .ok()?;
+        let f = CreateFileW(&HSTRING::from(p.as_os_str()), GENERIC_READ.0, FILE_SHARE_READ, None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None).ok()?;
         let mut size = 0i64;
         let map = GetFileSizeEx(f, &mut size).ok().and_then(|_| CreateFileMappingW(f, None, PAGE_READONLY, 0, 0, PCWSTR::null()).ok());
         let _ = CloseHandle(f);
@@ -351,8 +342,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     && !w.tracking
                 {
                     w.tracking = true;
-                    let mut t =
-                        TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+                    let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
                     unsafe {
                         let _ = TrackMouseEvent(&mut t);
                     }
@@ -1223,7 +1213,6 @@ impl Backend for Win {
     }
 }
 
-
 /// The recognition built into Windows 10 and 11.
 pub mod ocr {
     use super::super::{Result, glue, slices};
@@ -1233,7 +1222,12 @@ pub mod ocr {
     use windows::Storage::Streams::DataWriter;
 
     pub fn read_text(img: &Image) -> Result<Vec<(Rect, String)>> {
-        let none = || tr("系统里没有装文字识别，可在 Windows 设置的“语言”里添加", "Windows has no text recognition for your languages; add one in Settings, Language");
+        let none = || {
+            tr(
+                "系统里没有装文字识别，可在 Windows 设置的“语言”里添加",
+                "Windows has no text recognition for your languages; add one in Settings, Language",
+            )
+        };
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }

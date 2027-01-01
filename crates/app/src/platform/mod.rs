@@ -12,10 +12,10 @@ use std::path::{Path, PathBuf};
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod mac;
-#[cfg(target_os = "linux")]
-pub mod x11;
 #[cfg(windows)]
 pub mod win;
+#[cfg(target_os = "linux")]
+pub mod x11;
 
 pub type Result<T> = jie_core::codec::Result<T>;
 pub type WinId = u32;
@@ -110,6 +110,7 @@ pub trait Backend {
 }
 
 /// Add a recognised word; no space between Chinese characters.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn glue(t: &mut String, word: &str) {
     let wide = |c: Option<char>| c.is_some_and(|c| c as u32 >= 0x2E80);
     if !t.is_empty() && !(wide(t.chars().last()) && wide(word.chars().next())) {

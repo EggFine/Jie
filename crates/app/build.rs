@@ -18,9 +18,9 @@ fn main() {
     }
     let obj = out.join("jie.o");
     let tool = format!("{}-w64-mingw32-windres", std::env::var("CARGO_CFG_TARGET_ARCH").unwrap());
-    let done = [tool.as_str(), "windres"].iter().any(|t| {
-        std::process::Command::new(t).args(["-J", "res", "-O", "coff"]).arg(&res).arg(&obj).status().is_ok_and(|s| s.success())
-    });
+    let done = [tool.as_str(), "windres"]
+        .iter()
+        .any(|t| std::process::Command::new(t).args(["-J", "res", "-O", "coff"]).arg(&res).arg(&obj).status().is_ok_and(|s| s.success()));
     if done {
         println!("cargo:rustc-link-arg-bins={}", obj.display());
     } else {
