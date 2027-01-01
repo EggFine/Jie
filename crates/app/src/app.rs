@@ -27,6 +27,9 @@ pub fn trace(what: &str, since: std::time::Instant) {
     }
 }
 
+/// Far enough to be off every screen.
+const ASIDE: i32 = -20000;
+
 const T_TOAST: u32 = 1;
 const T_SCROLL: u32 = 2;
 const T_DELAY: u32 = 3;
@@ -632,7 +635,14 @@ impl App {
         };
         let y = area.y.clamp(screen.y + gap, (screen.bottom() - ph - gap).max(screen.y + gap));
         let panel_at = rect(x, y, pw, ph);
-        let Ok(panel) = b.open(Role::Panel, panel_at) else { return };
+        let Ok(panel) = b.open(Role::Panel, panel_at) else {
+            marks.into_iter().for_each(|m| b.close(m));
+            return;
+        };
+        // A pin lying on the page would not move with it.
+        for p in self.pins.iter().filter(|p| p.r.intersects(&area)) {
+            b.place(p.win, p.r.offset(0, ASIDE));
+        }
         self.scrolling = Some(Scrolling { area, marks, panel, panel_at, view, stitch: None, still: 0, idle_steps: 0, step: 0 });
         self.paint_scroll(b);
         self.bind_keys(b);
@@ -740,6 +750,9 @@ impl App {
             b.close(w);
         }
         b.close(s.panel);
+        for p in self.pins.iter().filter(|p| p.r.intersects(&s.area)) {
+            b.place(p.win, p.r);
+        }
         self.bind_keys(b);
         if let (true, Some(st)) = (keep, s.stitch) {
             let img = st.finish();

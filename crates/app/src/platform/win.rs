@@ -27,6 +27,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::*;
 use windows::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT};
 use windows::Win32::System::Registry::*;
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Controls::{Dialogs, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::Ime::*;
@@ -40,6 +41,8 @@ const HELPER: PCWSTR = w!("JieHelper");
 const RESIDENT: PCWSTR = w!("Jie is running");
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_WAKE: u32 = WM_APP + 2;
+/// Timer that watches for clicks beside an open menu; other timers are tokens plus one.
+const WATCH: usize = 0xFFFF;
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 
 // ---- what the system prefers ------------------------------------------------------
@@ -193,6 +196,8 @@ struct State {
     wheel: f32,
     taskbar: u32,
     tray: bool,
+    /// The watch for clicks beside a menu is on.
+    armed: bool,
 }
 
 thread_local! {
@@ -472,8 +477,6 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             input(Input::Preedit(String::new(), 0));
             return LRESULT(0);
         }
-        // Clicked elsewhere while a menu is open.
-        WM_ACTIVATE if role == Some(Role::Menu) && wp.0 as u32 & 0xFFFF == WA_INACTIVE => put(Event::Leave(id)),
         WM_CLOSE => {
             put(Event::Leave(id));
             return LRESULT(0);
@@ -487,6 +490,24 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
 
 unsafe extern "system" fn helper_procedure(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_TIMER if wp.0 == WATCH => {
+            let p = cursor_pos();
+            let keys = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].map(|k| unsafe { GetAsyncKeyState(k.0 as i32) });
+            try_with(|s| {
+                // The click that opened the menu may still be held.
+                let pressed = s.armed && keys.iter().any(|k| *k != 0);
+                s.armed |= keys.iter().all(|k| *k >= 0);
+                let menu = s.wins.iter().find(|w| w.1.role == Role::Menu).map(|(id, w)| (*id, w.r));
+                match menu {
+                    Some((id, r)) if pressed && !r.contains(p) => s.queue.push_back(Event::Leave(id)),
+                    Some(_) => {}
+                    None => unsafe {
+                        let _ = KillTimer(Some(h), WATCH);
+                    },
+                }
+            });
+            return LRESULT(0);
+        }
         WM_TIMER => {
             unsafe {
                 let _ = KillTimer(Some(h), wp.0);
@@ -775,6 +796,16 @@ impl Win {
         r
     }
 
+    /// Dialogs appear over their owner: put it in the middle of the screen in use.
+    fn centre_helper(&self) {
+        let p = cursor_pos();
+        let c = monitors().iter().find(|m| m.1.contains(p)).map_or(p, |m| m.1.center());
+        unsafe {
+            let _ = SetWindowPos(self.helper, None, c.x, c.y, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE);
+        }
+        take_keyboard(self.helper);
+    }
+
     fn show(&self, id: WinId, role: Role) {
         let h = hwnd(id);
         let on: BOOL = true.into();
@@ -786,8 +817,11 @@ impl Win {
             self.put(id, &[]);
             let _ = DwmSetWindowAttribute(h, DWMWA_CLOAK, (&raw const off).cast(), 4);
             if matches!(role, Role::Overlay | Role::Menu | Role::Window) {
-                let _ = SetForegroundWindow(h);
-                let _ = SetFocus(Some(h));
+                take_keyboard(h);
+            }
+            if role == Role::Menu {
+                with(|s| s.armed = false);
+                SetTimer(Some(self.helper), WATCH, 60, None);
             }
         }
     }
@@ -813,6 +847,23 @@ impl Win {
             ReleaseDC(Some(h), dc);
             let _ = GdiFlush();
         }
+    }
+}
+
+fn take_keyboard(h: HWND) {
+    unsafe {
+        let _ = SetForegroundWindow(h);
+        let front = GetForegroundWindow();
+        if front != h {
+            // Windows holds the keyboard back from programs in the background: ask as the
+            // program that has it.
+            let (me, other) = (GetCurrentThreadId(), GetWindowThreadProcessId(front, None));
+            let _ = AttachThreadInput(me, other, true);
+            let _ = BringWindowToTop(h);
+            let _ = SetForegroundWindow(h);
+            let _ = AttachThreadInput(me, other, false);
+        }
+        let _ = SetFocus(Some(h));
     }
 }
 
@@ -1087,7 +1138,7 @@ impl Backend for Win {
             ..Default::default()
         };
         unsafe {
-            let _ = SetForegroundWindow(self.helper);
+            self.centre_helper();
             if !Dialogs::GetSaveFileNameW(&mut o).as_bool() {
                 return None;
             }
@@ -1104,6 +1155,7 @@ impl Backend for Win {
             if let Ok(i) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(at.as_os_str()), None) {
                 let _ = d.SetFolder(&i);
             }
+            self.centre_helper();
             d.Show(Some(self.helper)).ok()?;
             let p = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
             let s = p.to_string().ok();

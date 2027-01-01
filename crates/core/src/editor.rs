@@ -1157,9 +1157,14 @@ impl Editor {
                 };
             }
             Key::Char('v') if m.ctrl => return Some(Action::PasteText),
-            Key::Char('s') if m.ctrl => {
+            // These finish the text first.
+            Key::F(_) => {
                 self.stop_typing();
-                return Some(if m.shift { Action::SaveAs } else { Action::Save });
+                return self.on_key(k, m);
+            }
+            Key::Char('s' | 'c' | 't' | 'e' | 'l') if m.ctrl => {
+                self.stop_typing();
+                return self.on_key(k, m);
             }
             Key::Char('z') if m.ctrl => return self.exec(Cmd::Undo),
             _ => return None,

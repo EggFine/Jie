@@ -118,7 +118,7 @@ pub enum Icon {
 
 impl Icon {
     /// 24 x 24 drawing. Letters: M/L/C/Q/Z as in SVG, `o` circle, `r` rounded
-    /// box, `d` dot, `f` filled box.
+    /// box, `f` filled box.
     const fn art(self) -> &'static str {
         match self {
             Icon::Rect => "r 3.8 5.3 16.4 13.4 2.2",
@@ -187,7 +187,7 @@ impl Icon {
             Icon::Flip => {
                 "M 12 3.6 L 12 6 M 12 9 L 12 11 M 12 13 L 12 15 M 12 18 L 12 20.4 M 8.6 6 L 8.6 18 L 3.4 18 Z M 15.4 6 L 15.4 18 L 20.6 18 Z"
             }
-            Icon::Actual => "M 4.6 8.2 L 7 6.4 L 7 17.6 M 15.6 8.2 L 18 6.4 L 18 17.6 d 12 9.6 1.1 d 12 14.6 1.1",
+            Icon::Actual => "M 4.6 8.2 L 7 6.4 L 7 17.6 M 15.6 8.2 L 18 6.4 L 18 17.6 M 11.9 9.9 L 12.1 9.9 M 11.9 14.6 L 12.1 14.6",
             Icon::Through => "M 9.4 9.4 L 20.2 13.2 L 15.4 15.4 L 13.2 20.2 Z M 4 8.6 L 4 4 L 8.6 4 M 12.4 4 L 15 4 M 4 12.4 L 4 15",
             Icon::Link => {
                 "M 10 14 C 8.5 12.5 8.5 10.5 10 9 L 13 6 C 14.5 4.5 17 4.5 18.3 5.8 C 19.6 7.1 19.6 9.5 18.1 11 L 16.5 12.6 M 14 10 C 15.5 11.5 15.5 13.5 14 15 L 11 18 C 9.5 19.5 7 19.5 5.7 18.2 C 4.4 16.9 4.4 14.5 5.9 13 L 7.5 11.4"
