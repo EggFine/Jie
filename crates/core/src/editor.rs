@@ -436,6 +436,25 @@ impl Editor {
     }
 
     fn handle(&mut self, i: Input) -> Option<Action> {
+        let choosing = matches!(self.drag, Drag::None | Drag::Press(_) | Drag::Region { .. });
+        match i {
+            // With the button held on a drawing only these mean something.
+            Input::Key(k, _) if !choosing && !matches!(k, Key::Esc | Key::Shift | Key::Space) => return None,
+            Input::Wheel { steps, mods, .. } if !matches!(self.drag, Drag::None) => {
+                if self.view.is_some() && !mods.ctrl {
+                    self.scroll(steps, mods);
+                    self.on_move(self.pointer, mods);
+                }
+                return None;
+            }
+            // The release got lost, as when another window took over for a moment.
+            Input::Down { button: Button::Left | Button::Middle, mods, .. } if !matches!(self.drag, Drag::None) => {
+                if let Some(a) = self.on_release(self.pointer, mods) {
+                    return Some(a);
+                }
+            }
+            _ => {}
+        }
         match i {
             Input::Move(p, m) => {
                 self.pointer = p_clamp(p, &self.desk);
@@ -692,6 +711,11 @@ impl Editor {
         None
     }
 
+    fn scroll(&mut self, steps: f32, m: Mods) {
+        let d = (-steps * 110.0 * self.scale()) as i32;
+        if m.shift { self.pan(d, 0) } else { self.pan(0, d) }
+    }
+
     fn on_wheel(&mut self, p: Point, steps: f32, m: Mods) {
         if self.choosing {
             let n = self.offers(p).len();
@@ -701,8 +725,7 @@ impl Editor {
             return;
         }
         if self.view.is_some() && !m.ctrl {
-            let d = (-steps * 110.0 * self.scale()) as i32;
-            return if m.shift { self.pan(d, 0) } else { self.pan(0, d) };
+            return self.scroll(steps, m);
         }
         let tool = self.active.map(|i| tool_of(&self.annots[i].kind)).or(self.tool);
         if let Some(t) = tool
@@ -1562,8 +1585,9 @@ impl Editor {
 
     fn zones_now(&self) -> Vec<Zone> {
         let mut v = Vec::new();
-        let mut z = |key: u32, r: Rect, sig: u64| v.push(Zone { key, r, sig });
         let s = self.scale();
+        // Another scale draws the same things larger or smaller.
+        let mut z = |key: u32, r: Rect, sig: u64| v.push(Zone { key, r, sig: sig ^ (s.to_bits() as u64) << 24 });
         z(K_SEL, self.sel, self.choosing as u64);
         if let Some(v) = self.view {
             z(K_BOARD, v, 0);
@@ -1581,6 +1605,7 @@ impl Editor {
             z(if i == 0 { K_BAR } else { K_PROPS }, panel_bounds(*r, s), h);
         }
         if let Some(r) = self.lens_rect() {
+            let s = self.shot_at(self.pointer).scale;
             z(K_LENS, panel_bounds(r, s), (self.pointer.x as u64) << 32 ^ self.pointer.y as u64 ^ (self.prefs.format as u64) << 60);
         }
         if let Some((t, r)) = self.tip() {
@@ -1609,7 +1634,8 @@ impl Editor {
             z(K_READ + 50, self.sel, h);
         }
         if self.help {
-            z(K_HELP, self.desk, 1);
+            let at = self.screen_at(self.pointer);
+            z(K_HELP, self.desk, (at.x as u64) << 20 ^ at.y as u64);
         }
         if let Some(r) = self.backdrop_rect() {
             z(K_BACK, r, (self.sel.x as u64) << 40 ^ (self.sel.y as u64) << 20 ^ (self.sel.w as u64) << 30 ^ self.sel.h as u64);
@@ -1622,7 +1648,7 @@ impl Editor {
 
     fn refresh(&mut self) {
         let new = self.zones_now();
-        let s = self.scale();
+        let s = self.shots.iter().map(|s| s.scale).fold(1.0, f32::max);
         let band = (8.0 * s) as i32;
         let old = std::mem::take(&mut self.zones);
         for n in &new {
