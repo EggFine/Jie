@@ -144,8 +144,7 @@ impl Path {
 
     pub fn cubic_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
         let (x0, y0) = self.cur;
-        let bend = (x0 - 2.0 * x1 + x2).abs().max((x1 - 2.0 * x2 + x).abs())
-            + (y0 - 2.0 * y1 + y2).abs().max((y1 - 2.0 * y2 + y).abs());
+        let bend = (x0 - 2.0 * x1 + x2).abs().max((x1 - 2.0 * x2 + x).abs()) + (y0 - 2.0 * y1 + y2).abs().max((y1 - 2.0 * y2 + y).abs());
         let n = ((bend * 14.0).sqrt().ceil() as i32).clamp(1, 160);
         for i in 1..=n {
             let t = i as f32 / n as f32;
@@ -230,8 +229,7 @@ impl Path {
         if area.is_empty() {
             return;
         }
-        let mut edges: Vec<[f32; 4]> =
-            self.edges.iter().copied().filter(|e| e[1] != e[3] && e[1].min(e[3]) < area.bottom() as f32).collect();
+        let mut edges: Vec<[f32; 4]> = self.edges.iter().copied().filter(|e| e[1] != e[3] && e[1].min(e[3]) < area.bottom() as f32).collect();
         edges.sort_by(|a, b| a[1].min(a[3]).total_cmp(&b[1].min(b[3])));
         let mut next = 0;
         let mut active: Vec<[f32; 4]> = Vec::new();
@@ -598,10 +596,7 @@ pub fn smooth(raw: &[(f32, f32)]) -> Vec<(f32, f32)> {
         for s in 1..=steps {
             let t = s as f32 / steps as f32;
             let u = 1.0 - t;
-            out.push((
-                u * u * p0.0 + 2.0 * u * t * c.0 + t * t * end.0,
-                u * u * p0.1 + 2.0 * u * t * c.1 + t * t * end.1,
-            ));
+            out.push((u * u * p0.0 + 2.0 * u * t * c.0 + t * t * end.0, u * u * p0.1 + 2.0 * u * t * c.1 + t * t * end.1));
         }
     }
     out

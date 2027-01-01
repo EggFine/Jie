@@ -258,6 +258,10 @@ pub fn run(mut app: App, ask: Ask, resident: bool) -> Result<()> {
             x.hub.wait(&[x.conn.stream().as_raw_fd()]);
         }
     }
+    // X11 asks the owner for the contents at every paste, so somebody has to stay.
+    if let Some(c) = &x.clip.clip {
+        linux::leave_clipboard(c);
+    }
     Ok(())
 }
 
@@ -337,9 +341,8 @@ impl X11 {
 
     fn monitors(&self) -> Vec<Rect> {
         let m = self.conn.randr_get_monitors(self.root, true).ok().and_then(|c| c.reply().ok());
-        let mut v: Vec<Rect> = m
-            .map(|m| m.monitors.iter().map(|m| rect(m.x as i32, m.y as i32, m.width as i32, m.height as i32)).collect())
-            .unwrap_or_default();
+        let mut v: Vec<Rect> =
+            m.map(|m| m.monitors.iter().map(|m| rect(m.x as i32, m.y as i32, m.width as i32, m.height as i32)).collect()).unwrap_or_default();
         // Mirrored outputs report the same area twice.
         let all = v.clone();
         let mut i = 0;
@@ -444,8 +447,21 @@ impl X11 {
             let (x, y) = (a.x - w.r.x, a.y - w.r.y);
             if let Some(seg) = buf.seg {
                 let _ = self.conn.shm_put_image(
-                    id, self.gc, w.r.w as u16, w.r.h as u16, x as u16, y as u16, a.w as u16, a.h as u16, x as i16, y as i16, self.depth,
-                    ImageFormat::Z_PIXMAP.into(), false, seg, 0,
+                    id,
+                    self.gc,
+                    w.r.w as u16,
+                    w.r.h as u16,
+                    x as u16,
+                    y as u16,
+                    a.w as u16,
+                    a.h as u16,
+                    x as i16,
+                    y as i16,
+                    self.depth,
+                    ImageFormat::Z_PIXMAP.into(),
+                    false,
+                    seg,
+                    0,
                 );
             } else {
                 // Without shared memory: rows in packets the server accepts.
@@ -459,7 +475,8 @@ impl X11 {
                         let i = (yy * w.r.w + x) as usize;
                         d.extend(px[i..i + a.w as usize].iter().flat_map(|p| p.to_ne_bytes()));
                     }
-                    let _ = self.conn.put_image(ImageFormat::Z_PIXMAP, id, self.gc, a.w as u16, n as u16, x as i16, (y + row) as i16, 0, self.depth, &d);
+                    let _ =
+                        self.conn.put_image(ImageFormat::Z_PIXMAP, id, self.gc, a.w as u16, n as u16, x as i16, (y + row) as i16, 0, self.depth, &d);
                     row += n;
                 }
             }
@@ -522,11 +539,7 @@ impl X11 {
             0xFFAA..=0xFFB9 | 0xFFBD => char::from_u32(s - 0xFF80),
             _ => None,
         }?;
-        Some(if on(KeyButMask::LOCK) {
-            if shift == 1 { c.to_lowercase().next()? } else { c.to_uppercase().next()? }
-        } else {
-            c
-        })
+        Some(if on(KeyButMask::LOCK) { if shift == 1 { c.to_lowercase().next()? } else { c.to_uppercase().next()? } } else { c })
     }
 
     fn mods(state: impl Into<u16>) -> Mods {
@@ -848,13 +861,19 @@ impl Backend for X11 {
                 | EventMask::KEY_RELEASE
                 | EventMask::LEAVE_WINDOW;
         }
-        let aux = CreateWindowAux::new()
-            .background_pixmap(x11rb::NONE)
-            .border_pixel(0)
-            .override_redirect(role.is_popup() as u32)
-            .event_mask(mask);
+        let aux = CreateWindowAux::new().background_pixmap(x11rb::NONE).border_pixel(0).override_redirect(role.is_popup() as u32).event_mask(mask);
         c.create_window(
-            self.depth, id, self.root, r.x as i16, r.y as i16, r.w.max(1) as u16, r.h.max(1) as u16, 0, WindowClass::INPUT_OUTPUT, self.visual, &aux,
+            self.depth,
+            id,
+            self.root,
+            r.x as i16,
+            r.y as i16,
+            r.w.max(1) as u16,
+            r.h.max(1) as u16,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            self.visual,
+            &aux,
         )?;
         c.change_property8(PropMode::REPLACE, id, AtomEnum::WM_CLASS, AtomEnum::STRING, b"jie\0Jie\0")?;
         let name = if role == Role::Window { "Jie" } else { "Jie pin" };
@@ -1082,10 +1101,8 @@ impl Backend for X11 {
                 continue;
             };
             let m = (h.mods.shift as u16) | (h.mods.ctrl as u16) << 2 | (h.mods.alt as u16) << 3 | (h.meta as u16) << 6;
-            let cookies: Vec<_> = LOCKS
-                .iter()
-                .map(|l| self.conn.grab_key(true, self.root, ModMask::from(m | l), code, GrabMode::ASYNC, GrabMode::ASYNC))
-                .collect();
+            let cookies: Vec<_> =
+                LOCKS.iter().map(|l| self.conn.grab_key(true, self.root, ModMask::from(m | l), code, GrabMode::ASYNC, GrabMode::ASYNC)).collect();
             let ok = cookies.into_iter().fold(true, |ok, c| c.ok().and_then(|c| c.check().ok()).is_some() && ok);
             if !ok {
                 failed.push(*id);
@@ -1107,12 +1124,6 @@ impl Backend for X11 {
 
     fn waker(&self) -> Box<dyn Fn() + Send> {
         self.hub.waker()
-    }
-
-    fn hand_off_clipboard(&mut self) {
-        if let Some(c) = &self.clip.clip {
-            linux::leave_clipboard(c);
-        }
     }
 
     fn quit(&mut self) {
@@ -1194,7 +1205,14 @@ impl ClientHandler<XimClient> for Ime {
         Ok(())
     }
 
-    fn handle_forward_event(&mut self, _: &mut XimClient, _: u16, _: u16, _: xim::ForwardEventFlag, e: KeyPressEvent) -> std::result::Result<(), ClientError> {
+    fn handle_forward_event(
+        &mut self,
+        _: &mut XimClient,
+        _: u16,
+        _: u16,
+        _: xim::ForwardEventFlag,
+        e: KeyPressEvent,
+    ) -> std::result::Result<(), ClientError> {
         self.back.push(e);
         Ok(())
     }

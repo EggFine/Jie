@@ -239,9 +239,7 @@ impl Fonts {
             let sub = ((gx - whole) * 4.0) as u8;
             match self.drawn(g, px, sub) {
                 Drawn::Mask(m) => c.mask(&m, whole as i32, y, color),
-                Drawn::Color(img, dx, dy) => {
-                    c.blend(&img, crate::geom::pt(whole as i32 + dx, y + dy), color >> 24)
-                }
+                Drawn::Color(img, dx, dy) => c.blend(&img, crate::geom::pt(whole as i32 + dx, y + dy), color >> 24),
                 Drawn::Blank => {}
             }
         }

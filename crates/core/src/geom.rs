@@ -100,12 +100,7 @@ impl Rect {
         if o.is_empty() {
             return *self;
         }
-        Rect::from_edges(
-            self.x.min(o.x),
-            self.y.min(o.y),
-            self.right().max(o.right()),
-            self.bottom().max(o.bottom()),
-        )
+        Rect::from_edges(self.x.min(o.x), self.y.min(o.y), self.right().max(o.right()), self.bottom().max(o.bottom()))
     }
 
     pub const fn offset(&self, dx: i32, dy: i32) -> Rect {
@@ -121,12 +116,7 @@ impl Rect {
     pub fn clamp_into(&self, bounds: &Rect) -> Rect {
         let w = self.w.min(bounds.w);
         let h = self.h.min(bounds.h);
-        rect(
-            self.x.clamp(bounds.x, bounds.right() - w),
-            self.y.clamp(bounds.y, bounds.bottom() - h),
-            w,
-            h,
-        )
+        rect(self.x.clamp(bounds.x, bounds.right() - w), self.y.clamp(bounds.y, bounds.bottom() - h), w, h)
     }
 
     /// `self` minus `o`, as up to four non-overlapping rectangles.

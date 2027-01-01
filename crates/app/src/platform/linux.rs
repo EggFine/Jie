@@ -32,9 +32,7 @@ pub fn fonts() -> Fonts {
     };
     let children: Vec<_> = ["sans-serif", "sans-serif:lang=zh-cn", "sans-serif:lang=ja", "sans-serif:lang=ko", "emoji"]
         .iter()
-        .filter_map(|q| {
-            Command::new("fc-match").args(["-f", "%{file}\n%{index}", q]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()
-        })
+        .filter_map(|q| Command::new("fc-match").args(["-f", "%{file}\n%{index}", q]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok())
         .collect();
     for c in children {
         if let Ok(o) = c.wait_with_output()
@@ -92,7 +90,8 @@ pub fn ask_path(now: &Path, folder: bool) -> Option<PathBuf> {
     } else {
         vec!["--file-selection".into(), "--save".into(), "--confirm-overwrite".into(), format!("--filename={now}"), format!("--title={title}")]
     };
-    let k: Vec<String> = vec![if folder { "--getexistingdirectory" } else { "--getsavefilename" }.into(), now.clone(), "--title".into(), title.into()];
+    let k: Vec<String> =
+        vec![if folder { "--getexistingdirectory" } else { "--getsavefilename" }.into(), now.clone(), "--title".into(), title.into()];
     let kde = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("KDE"));
     let order = if kde { [("kdialog", &k), ("zenity", &z)] } else { [("zenity", &z), ("kdialog", &k)] };
     for (prog, args) in order {
@@ -133,7 +132,7 @@ pub fn read_text(img: &Image) -> Result<Vec<(Rect, String)>> {
     let want: Vec<&str> = ["chi_sim", "eng", "jpn", "chi_tra"].into_iter().filter(|l| have.lines().any(|h| h == *l)).take(2).collect();
     let lang = if want.is_empty() { "eng".into() } else { want.join("+") };
     let mut p = Command::new("tesseract")
-        .args(["-", "-", "-l", &lang, "--psm", "11", "tsv"])
+        .args(["-", "-", "-l", &lang, "--psm", "3", "tsv"])
         .env("OMP_THREAD_LIMIT", "2")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -171,22 +170,32 @@ fn parse_tsv(tsv: &str, k: i32) -> Vec<(Rect, String)> {
             _ => lines.push((key, r, c[11].trim().to_string())),
         }
     }
-    // Words of one visual row come as separate blocks in sparse text: join them.
-    lines.sort_by_key(|l| (l.1.y + l.1.h / 2, l.1.x));
-    let mut out: Vec<(Rect, String)> = Vec::new();
+    // Words of one visual row can come as separate blocks: put them together again.
+    lines.sort_by_key(|l| l.1.center().y);
+    let mut rows: Vec<Vec<(Rect, String)>> = Vec::new();
     for (_, r, t) in lines {
-        if let Some((b, s)) = out.last_mut()
-            && (b.center().y - r.center().y).abs() < b.h.min(r.h) / 2
-            && r.x >= b.right()
-            && r.x - b.right() < r.h * 2
-        {
-            *b = b.union(&r);
-            s.push(' ');
-            s.push_str(&t);
-            continue;
+        match rows.last_mut() {
+            Some(row) if (row[0].0.center().y - r.center().y).abs() < row[0].0.h.min(r.h) / 2 => row.push((r, t)),
+            _ => rows.push(vec![(r, t)]),
         }
-        out.push((r, t));
     }
+    let mut out: Vec<(Rect, String)> = Vec::new();
+    for mut row in rows {
+        row.sort_by_key(|l| l.0.x);
+        let first = out.len();
+        for (r, t) in row {
+            match out.get_mut(first..).and_then(|o| o.last_mut()) {
+                Some((b, s)) if r.x - b.right() < r.h * 2 => {
+                    *b = b.union(&r);
+                    s.push(' ');
+                    s.push_str(&t);
+                }
+                _ => out.push((r, t)),
+            }
+        }
+    }
+    // Icons and lines read as stray dashes.
+    out.retain(|l| l.1.chars().any(char::is_alphanumeric));
     out
 }
 
@@ -232,10 +241,22 @@ pub struct Hub {
     pub quit: bool,
 }
 
+static BYE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// Asked to end from outside: leave the loop in an orderly way, so that what was copied
+/// stays on the clipboard.
+extern "C" fn bye(_: libc::c_int) {
+    unsafe { libc::write(BYE.load(std::sync::atomic::Ordering::Relaxed), b"q".as_ptr().cast(), 1) };
+}
+
 impl Hub {
     pub fn new(resident: bool) -> Hub {
         let mut p = [0; 2];
         unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) };
+        BYE.store(p[1], std::sync::atomic::Ordering::Relaxed);
+        for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            unsafe { libc::signal(s, bye as *const () as libc::sighandler_t) };
+        }
         let wake = unsafe { (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1])) };
         let listener = resident.then(|| {
             let path = socket_path();
@@ -273,7 +294,10 @@ impl Hub {
         let n = fds.len();
         if p[n].revents != 0 {
             let mut b = [0u8; 64];
-            unsafe { libc::read(p[n].fd, b.as_mut_ptr().cast(), b.len()) };
+            let got = unsafe { libc::read(p[n].fd, b.as_mut_ptr().cast(), b.len()) }.max(0) as usize;
+            if b[..got].contains(&b'q') {
+                self.quit = true;
+            }
             self.queue.push_back(Event::Wake);
         }
         if p[n + 1].revents != 0

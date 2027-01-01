@@ -245,9 +245,6 @@ impl App {
             || self.pending.is_some();
         if !self.resident && !busy && !self.quitting {
             self.quitting = true;
-            if self.copied {
-                b.hand_off_clipboard();
-            }
             b.quit();
         }
     }
@@ -289,6 +286,16 @@ impl App {
                     Job::Ocr => Some(Action::Ocr),
                     _ => None,
                 };
+                if let Some(s) = &mut self.session {
+                    // Already choosing: the key says what it is for.
+                    let Some(q) = self.quick.take() else { return };
+                    if s.editor.is_choosing() {
+                        s.editor.quick = Some(q);
+                    } else {
+                        self.carry_out(b, q);
+                    }
+                    return;
+                }
                 self.open_overlay(b);
             }
             None => {}
@@ -318,32 +325,42 @@ impl App {
         editor.quick = self.quick.take();
         editor.last_area = self.config.last_area;
         if !self.config.seen_help {
-            editor.say(tr("拖动框选，单击选中高亮的区块，按 F1 看全部用法", "Drag to choose, click to take the highlighted block, F1 shows everything"));
+            editor.say(tr(
+                "拖动框选，单击选中高亮的区块，按 F1 看全部用法",
+                "Drag to choose, click to take the highlighted block, F1 shows everything",
+            ));
         }
-        let mut wins = Vec::new();
+        self.session = Some(Session { editor, wins: Vec::new() });
+        self.show_session(b, areas);
+        trace("overlay visible", t);
+    }
+
+    fn show_session(&mut self, b: &mut dyn Backend, areas: Vec<Rect>) {
+        let Some(s) = &mut self.session else { return };
         for r in areas {
             match b.open(Role::Overlay, r) {
-                Ok(w) => wins.push((w, r)),
+                Ok(w) => {
+                    b.cursor(w, s.editor.cursor());
+                    s.wins.push((w, r));
+                }
                 Err(e) => eprintln!("jie: {e}"),
             }
         }
-        for (w, _) in &wins {
-            b.cursor(*w, Cursor::Cross);
+        if s.wins.is_empty() {
+            self.session = None;
+            return;
         }
-        trace("windows open", t);
-        self.session = Some(Session { editor, wins });
+        s.editor.repaint_all();
         self.repaint(b);
-        trace("overlay visible", t);
     }
 
     pub fn open_board(&mut self, b: &mut dyn Backend, img: Image) {
         self.close_session(b);
         let p = b.pointer();
         let (screen, scale) = b.screen_at(p);
-        let Ok(w) = b.open(Role::Overlay, screen) else { return };
         let editor = Editor::board(img, screen, scale, self.fonts.clone(), self.config.prefs.clone());
-        self.session = Some(Session { editor, wins: vec![(w, screen)] });
-        self.repaint(b);
+        self.session = Some(Session { editor, wins: Vec::new() });
+        self.show_session(b, vec![screen]);
     }
 
     fn repaint(&mut self, b: &mut dyn Backend) {
@@ -356,8 +373,7 @@ impl App {
         let e = &s.editor;
         for (w, r) in &s.wins {
             let d = e.origin().map_or(pt(0, 0), |o| o - pt(r.x, r.y));
-            let here: Vec<Rect> =
-                dmg.iter().map(|x| x.offset(-d.x, -d.y).intersect(r)).filter(|x| !x.is_empty()).collect();
+            let here: Vec<Rect> = dmg.iter().map(|x| x.offset(-d.x, -d.y).intersect(r)).filter(|x| !x.is_empty()).collect();
             if !here.is_empty() {
                 b.paint(*w, &here, &mut |c| {
                     c.bounds = c.bounds.offset(d.x, d.y);
@@ -432,11 +448,22 @@ impl App {
                 self.close_session(b);
                 self.deliver(b, img);
             }
-            Action::Save | Action::SaveAs => {
+            Action::Save => {
                 let img = s.editor.render();
-                let to = if a == Action::SaveAs { None } else { Some(()) };
                 self.close_session(b);
-                self.save(b, &img, to.is_none());
+                self.save(b, &img, None);
+            }
+            Action::SaveAs => {
+                let img = s.editor.render();
+                // The dialog would open underneath. Cancel there comes back to the drawing.
+                let at: Vec<Rect> = s.wins.drain(..).map(|(w, r)| (b.close(w), r).1).collect();
+                match b.ask_path(&store::new_file(&self.config)) {
+                    Some(to) => {
+                        self.close_session(b);
+                        self.save(b, &img, Some(to));
+                    }
+                    None => self.show_session(b, at),
+                }
             }
             Action::Pin => {
                 let img = s.editor.render();
@@ -465,7 +492,8 @@ impl App {
                 if s.editor.is_choosing() || t.lines().count() > 1 {
                     self.close_session(b);
                     let short: String = t.chars().take(24).collect();
-                    let text = if t.contains('\n') { tr("文字已复制", "Text copied").into() } else { format!("{} {short}", tr("已复制", "Copied")) };
+                    let text =
+                        if t.contains('\n') { tr("文字已复制", "Text copied").into() } else { format!("{} {short}", tr("已复制", "Copied")) };
                     self.tell(b, Icon::Check, &text);
                 } else {
                     s.editor.say(tr("已复制这一行", "Line copied"));
@@ -491,27 +519,21 @@ impl App {
     /// Finished picture: to the clipboard, and to a file when asked.
     fn deliver(&mut self, b: &mut dyn Backend, img: Image) {
         if self.out.is_some() {
-            return self.save(b, &img, false);
+            return self.save(b, &img, None);
         }
         match b.copy_image(&img) {
             Ok(()) => {
                 self.copied = true;
                 if self.config.save_copies {
-                    self.save(b, &img, false);
+                    self.save(b, &img, None);
                 }
             }
             Err(e) => self.tell(b, Icon::Close, &format!("{} {e}", tr("复制失败：", "Copy failed:"))),
         }
     }
 
-    fn save(&mut self, b: &mut dyn Backend, img: &Image, ask: bool) {
-        let mut path = self.out.take().unwrap_or_else(|| store::new_file(&self.config));
-        if ask {
-            match b.ask_path(&path) {
-                Some(p) => path = p,
-                None => return,
-            }
-        }
+    fn save(&mut self, b: &mut dyn Backend, img: &Image, to: Option<PathBuf>) {
+        let path = to.or(self.out.take()).unwrap_or_else(|| store::new_file(&self.config));
         match write_image(&path, img) {
             Ok(()) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -545,16 +567,22 @@ impl App {
     fn read_later(&mut self, b: &mut dyn Backend, img: Image, at: Point, ticket: u64) {
         let (tx, wake) = (self.found.0.clone(), b.waker());
         std::thread::spawn(move || {
-            let codes = read_qr(&img);
-            let (mut lines, err) = match read_text(&img) {
-                Ok(l) => (l, None),
-                Err(e) => (Vec::new(), Some(e.to_string())),
-            };
+            let mut lines = read_qr(&img);
+            let n = lines.len();
+            let mut err = None;
+            match read_text(&img) {
+                // The squares of a code also read as letters.
+                Ok(t) => t
+                    .into_iter()
+                    .filter(|t| !lines[..n].iter().any(|c| c.0.contains(t.0.center())))
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .for_each(|t| lines.push(t)),
+                Err(e) => err = Some(e.to_string()),
+            }
             for l in &mut lines {
                 l.0 = l.0.offset(at.x, at.y);
             }
-            let n = codes.len();
-            lines.extend(codes.into_iter().map(|c| (Rect::EMPTY, c)));
             let _ = tx.send(Found::Text(ticket, lines, n, err));
             wake();
         });
@@ -585,12 +613,7 @@ impl App {
         let w = (3.0 * scale) as i32;
         let o = area.grow(w);
         let mut marks = Vec::new();
-        for r in [
-            rect(o.x, o.y, o.w, w),
-            rect(o.x, area.bottom(), o.w, w),
-            rect(o.x, area.y, w, area.h),
-            rect(area.right(), area.y, w, area.h),
-        ] {
+        for r in [rect(o.x, o.y, o.w, w), rect(o.x, area.bottom(), o.w, w), rect(o.x, area.y, w, area.h), rect(area.right(), area.y, w, area.h)] {
             if let Ok(id) = b.open(Role::Mark, r) {
                 b.paint(id, &[r], &mut |c| c.fill_rect(r, ACCENT));
                 marks.push(id);
@@ -721,7 +744,7 @@ impl App {
         if let (true, Some(st)) = (keep, s.stitch) {
             let img = st.finish();
             if self.out.is_some() {
-                return self.save(b, &img, false);
+                return self.save(b, &img, None);
             }
             self.open_board(b, img);
         }
@@ -747,7 +770,7 @@ impl App {
         match b.open(Role::Pin, r) {
             Ok(win) => {
                 b.cursor(win, Cursor::Move);
-                self.pins.push(Pin { win, img, r, zoom, opacity: 1.0, through: false, hover: false, grab: None, shown });
+                self.pins.push(Pin { win, img, r, zoom, opacity: 1.0, through: false, hover: r.contains(b.pointer()), grab: None, shown });
                 self.paint_pin(b, self.pins.len() - 1);
             }
             Err(e) => self.tell(b, Icon::Close, &format!("{} {e}", tr("贴图失败：", "Could not pin:"))),
@@ -877,7 +900,7 @@ impl App {
             }
             Do::PinSave => {
                 let img = p.img.clone();
-                self.save(b, &img, false);
+                self.save(b, &img, None);
             }
             Do::PinEdit => {
                 let p = self.pins.remove(n);
@@ -906,7 +929,11 @@ impl App {
                 p.through = true;
                 let w = p.win;
                 b.click_through(w, true);
-                let way = if self.resident { tr("要再点它，从托盘菜单里恢复", "Use the tray menu to click it again") } else { tr("要再点它，运行 jie solid", "Run jie solid to click it again") };
+                let way = if self.resident {
+                    tr("要再点它，从托盘菜单里恢复", "Use the tray menu to click it again")
+                } else {
+                    tr("要再点它，运行 jie solid", "Run jie solid to click it again")
+                };
                 self.tell(b, Icon::Pin, way);
             }
             _ => {}
@@ -930,11 +957,11 @@ impl App {
         m.add(Icon::Save, tr("保存", "Save"), "S", Do::PinSave);
         m.add(Icon::Pen, tr("标注", "Draw on it"), "E", Do::PinEdit);
         m.add(Icon::Ocr, tr("识别文字和二维码", "Read text and QR codes"), "", Do::PinRead);
-        m.add(Icon::Redo, tr("右转 90 度", "Turn right"), "1", Do::PinTurn).split = true;
-        m.add(Icon::Backdrop, tr("左右翻转", "Mirror"), "2", Do::PinFlip);
+        m.add(Icon::Turn, tr("右转 90 度", "Turn right"), "1", Do::PinTurn).split = true;
+        m.add(Icon::Flip, tr("左右翻转", "Mirror"), "2", Do::PinFlip);
         let zoom = format!("{} {}%", tr("恢复原大小，现在", "Actual size, now"), (p.zoom * 100.0).round());
-        m.add(Icon::Camera, &zoom, "0", Do::PinSize);
-        m.add(Icon::Spotlight, tr("鼠标穿透", "Let clicks through"), "", Do::PinThrough);
+        m.add(Icon::Actual, &zoom, "0", Do::PinSize);
+        m.add(Icon::Through, tr("鼠标穿透", "Let clicks through"), "", Do::PinThrough);
         m.add(Icon::Close, tr("关闭", "Close"), "Esc", Do::PinClose).split = true;
         let win = p.win;
         self.open_popup(b, m, at, Some(win));
@@ -950,7 +977,7 @@ impl App {
         m.add(Icon::Pin, tr("贴剪贴板", "Pin the clipboard"), &key(1), Do::PinClipboard);
         let mut split = true;
         if self.pins.iter().any(|p| p.through) {
-            m.add(Icon::Spotlight, tr("让贴图能点", "Make pins clickable"), "", Do::SolidPins).split = split;
+            m.add(Icon::Through, tr("让贴图能点", "Make pins clickable"), "", Do::SolidPins).split = split;
             split = false;
         }
         if !self.pins.is_empty() {
@@ -1247,11 +1274,7 @@ fn text_card(f: &Fonts, text: &str, s: f32) -> Image {
     let px = 15.0 * s;
     let pad = (16.0 * s) as i32;
     let one = text.trim();
-    let color = one
-        .strip_prefix('#')
-        .filter(|h| h.len() == 6)
-        .and_then(|h| u32::from_str_radix(h, 16).ok())
-        .map(|c| c | 0xFF000000);
+    let color = one.strip_prefix('#').filter(|h| h.len() == 6).and_then(|h| u32::from_str_radix(h, 16).ok()).map(|c| c | 0xFF000000);
     if let Some(c) = color {
         let (w, h) = ((150.0 * s) as i32, (120.0 * s) as i32);
         let mut img = Image::filled(w, h, c);

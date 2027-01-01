@@ -144,9 +144,9 @@ fn main() {
     let r = s.e.selection();
     s.e.show_reading(Reading {
         lines: vec![
+            (Default::default(), "https://example.com/some/page".into()),
             (rect(r.x + 20, r.y + 20, 200, 22), "第一行识别出来的文字".into()),
             (rect(r.x + 20, r.y + 50, 260, 22), "The second recognised line is a good deal longer than the card".into()),
-            (Default::default(), "https://example.com/some/page".into()),
         ],
         codes: 1,
     });

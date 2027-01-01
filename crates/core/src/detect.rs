@@ -120,7 +120,9 @@ impl Edges {
                     (Some(l), Some(r)) => Rect::from_edges(l.0, t, r.0, b),
                     // Table rows often have lines above and below but no sides:
                     // two lines of the same length are evidence enough.
-                    _ if (tx0 - bx0).abs() <= 2 && (tx1 - bx1).abs() <= 2 && (tx1 - tx0) as f32 >= 150.0 * self.scale => Rect::from_edges(tx0.min(bx0), t, tx1.max(bx1), b),
+                    _ if (tx0 - bx0).abs() <= 2 && (tx1 - bx1).abs() <= 2 && (tx1 - tx0) as f32 >= 150.0 * self.scale => {
+                        Rect::from_edges(tx0.min(bx0), t, tx1.max(bx1), b)
+                    }
                     _ => continue,
                 };
                 let min = (10.0 * self.scale) as i32;
@@ -145,10 +147,7 @@ impl Edges {
 }
 
 pub fn nearly(a: &Rect, b: &Rect, by: i32) -> bool {
-    (a.x - b.x).abs() <= by
-        && (a.y - b.y).abs() <= by
-        && (a.right() - b.right()).abs() <= by
-        && (a.bottom() - b.bottom()).abs() <= by
+    (a.x - b.x).abs() <= by && (a.y - b.y).abs() <= by && (a.right() - b.right()).abs() <= by && (a.bottom() - b.bottom()).abs() <= by
 }
 
 #[cfg(test)]

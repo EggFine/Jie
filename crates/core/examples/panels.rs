@@ -26,9 +26,25 @@ fn main() {
         paint(&mut Canvas::on(&mut img, pt(0, 0)));
         std::fs::write(format!("{}/{name}.png", a[1]), encode_png(&img, Effort::Small).unwrap()).unwrap();
     };
-    let st = Settings { scale, config: Config { save_copies: true, ..Config::default() }, folder: "/home/me/图片/截图".into(), listening: Some(2), hover: None, taken: [false, true, false, false, false], note: String::new() };
+    let st = Settings {
+        scale,
+        config: Config { save_copies: true, ..Config::default() },
+        folder: "/home/me/图片/截图".into(),
+        listening: Some(2),
+        hover: None,
+        taken: [false, true, false, false, false],
+        note: String::new(),
+    };
     save("settings", st.size(), &|c| st.paint(c, &f));
-    let sp = ScrollPanel { scale, preview: Image::filled((120.0 * scale) as i32, (300.0 * scale) as i32, 0xFFCCDDEE), height: 4210, auto: false, lost: false, can_auto: true, hover: None };
+    let sp = ScrollPanel {
+        scale,
+        preview: Image::filled((120.0 * scale) as i32, (300.0 * scale) as i32, 0xFFCCDDEE),
+        height: 4210,
+        auto: false,
+        lost: false,
+        can_auto: true,
+        hover: None,
+    };
     save("scroll", sp.size(), &|c| sp.paint(c, &f));
     let mut m = Menu::new(scale);
     m.add(Icon::Camera, "截图", "Ctrl+Shift+1", 0);

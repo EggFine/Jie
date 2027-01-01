@@ -45,10 +45,23 @@ pub enum Key {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Input {
     Move(Point, Mods),
-    Down { at: Point, button: Button, clicks: u8, mods: Mods },
-    Up { at: Point, button: Button, mods: Mods },
+    Down {
+        at: Point,
+        button: Button,
+        clicks: u8,
+        mods: Mods,
+    },
+    Up {
+        at: Point,
+        button: Button,
+        mods: Mods,
+    },
     /// Positive is away from the user.
-    Wheel { at: Point, steps: f32, mods: Mods },
+    Wheel {
+        at: Point,
+        steps: f32,
+        mods: Mods,
+    },
     Key(Key, Mods),
     /// Typed or composed text, ready to insert.
     Text(String),

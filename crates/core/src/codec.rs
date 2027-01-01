@@ -1,5 +1,6 @@
 //! Files and clipboard formats.
 
+use crate::geom::{Rect, rect};
 use crate::image::{Image, luma};
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -232,7 +233,8 @@ pub fn decode_dib(d: &[u8]) -> Result<Image> {
 }
 
 /// Every QR code in the picture.
-pub fn read_qr(img: &Image) -> Vec<String> {
+pub fn read_qr(img: &Image) -> Vec<(Rect, String)> {
+    let full = img.w;
     // Small codes read better enlarged, huge pictures faster reduced.
     let side = img.w.max(img.h).max(1);
     let scaled;
@@ -247,14 +249,15 @@ pub fn read_qr(img: &Image) -> Vec<String> {
     };
     let mut found = Vec::new();
     for invert in [0, 255] {
-        let mut p = rqrr::PreparedImage::prepare_from_greyscale(img.w as usize, img.h as usize, |x, y| {
-            luma(img.get(x as i32, y as i32)) as u8 ^ invert
-        });
+        let mut p =
+            rqrr::PreparedImage::prepare_from_greyscale(img.w as usize, img.h as usize, |x, y| luma(img.get(x as i32, y as i32)) as u8 ^ invert);
         for g in p.detect_grids() {
             if let Ok((_, s)) = g.decode()
-                && !found.contains(&s)
+                && !found.iter().any(|f: &(Rect, String)| f.1 == s)
             {
-                found.push(s);
+                let at = |v: i32| (v as i64 * full as i64 / img.w as i64) as i32;
+                let r = g.bounds.iter().fold(Rect::EMPTY, |r, p| r.union(&rect(at(p.x), at(p.y), 1, 1)));
+                found.push((r, s));
             }
         }
         if !found.is_empty() {

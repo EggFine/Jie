@@ -94,22 +94,14 @@ impl Stroke {
         for i in 1..=n {
             let t = i as f32 / n as f32;
             let u = 1.0 - t;
-            let q = (
-                u * u * a.0 + 2.0 * u * t * c.0 + t * t * end.0,
-                u * u * a.1 + 2.0 * u * t * c.1 + t * t * end.1,
-            );
+            let q = (u * u * a.0 + 2.0 * u * t * c.0 + t * t * end.0, u * u * a.1 + 2.0 * u * t * c.1 + t * t * end.1);
             self.mask.capsule(from.0, from.1, q.0, q.1, radius);
             self.pts.push(q);
             from = q;
         }
         self.mid = end;
         let m = radius + 2.0;
-        rect_around(
-            a.0.min(c.0).min(end.0) - m,
-            a.1.min(c.1).min(end.1) - m,
-            a.0.max(c.0).max(end.0) + m,
-            a.1.max(c.1).max(end.1) + m,
-        )
+        rect_around(a.0.min(c.0).min(end.0) - m, a.1.min(c.1).min(end.1) - m, a.0.max(c.0).max(end.0) + m, a.1.max(c.1).max(end.1) + m)
     }
 
     /// Run the line out to where the pointer really stopped.
@@ -243,29 +235,27 @@ impl Annot {
 
     fn span(&self) -> Option<(P, P)> {
         match &self.kind {
-            Kind::Rect { a, b, .. }
-            | Kind::Ellipse { a, b, .. }
-            | Kind::Arrow { a, b, .. }
-            | Kind::Hide { a, b, .. }
-            | Kind::Spotlight { a, b } => Some((*a, *b)),
+            Kind::Rect { a, b, .. } | Kind::Ellipse { a, b, .. } | Kind::Arrow { a, b, .. } | Kind::Hide { a, b, .. } | Kind::Spotlight { a, b } => {
+                Some((*a, *b))
+            }
             _ => None,
         }
     }
 
     fn span_mut(&mut self) -> Option<(&mut P, &mut P)> {
         match &mut self.kind {
-            Kind::Rect { a, b, .. }
-            | Kind::Ellipse { a, b, .. }
-            | Kind::Arrow { a, b, .. }
-            | Kind::Hide { a, b, .. }
-            | Kind::Spotlight { a, b } => Some((a, b)),
+            Kind::Rect { a, b, .. } | Kind::Ellipse { a, b, .. } | Kind::Arrow { a, b, .. } | Kind::Hide { a, b, .. } | Kind::Spotlight { a, b } => {
+                Some((a, b))
+            }
             _ => None,
         }
     }
 
     /// Whole-pixel box of a two-point shape.
     pub fn box_of(&self) -> Rect {
-        let Some((a, b)) = self.span() else { return self.bounds(None) };
+        let Some((a, b)) = self.span() else {
+            return self.bounds(None);
+        };
         Rect::from_corners(pt(a.0.floor() as i32, a.1.floor() as i32), pt(b.0.floor() as i32, b.1.floor() as i32))
     }
 
@@ -305,13 +295,9 @@ impl Annot {
         match &self.kind {
             Kind::Rect { .. } | Kind::Ellipse { .. } => self.box_of().grow((w / 2.0).ceil() as i32 + 1),
             Kind::Hide { .. } | Kind::Spotlight { .. } => self.box_of(),
-            Kind::Arrow { a, b, .. } => {
-                rect_around(a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)).grow((w * 3.4 + 6.0) as i32)
-            }
+            Kind::Arrow { a, b, .. } => rect_around(a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)).grow((w * 3.4 + 6.0) as i32),
             Kind::Pen { stroke } | Kind::Marker { stroke } | Kind::HideBrush { stroke, .. } => stroke.mask.r,
-            Kind::Text { at, .. } => {
-                fonts.map_or(Rect::EMPTY, |f| self.text_box(*at, f).grow((w * 0.4) as i32 + 3))
-            }
+            Kind::Text { at, .. } => fonts.map_or(Rect::EMPTY, |f| self.text_box(*at, f).grow((w * 0.4) as i32 + 3)),
             Kind::Number { at, tip, .. } => {
                 let r = self.number_radius() + 2.0;
                 let c = rect_around(at.0 - r, at.1 - r, at.0 + r, at.1 + r);
@@ -353,7 +339,11 @@ impl Annot {
             }
             Kind::Arrow { a, b, head } => {
                 let mut p = Path::new();
-                if *head { arrow_path(&mut p, *a, *b, w) } else { capsule_path(&mut p, a.0, a.1, b.0, b.1, w / 2.0) }
+                if *head {
+                    arrow_path(&mut p, *a, *b, w)
+                } else {
+                    capsule_path(&mut p, a.0, a.1, b.0, b.1, w / 2.0)
+                }
                 c.fill(&p, self.color);
             }
             Kind::Pen { stroke } => c.mask(&stroke.mask, 0, 0, self.color),
@@ -600,7 +590,11 @@ pub fn pull_box(r: Rect, side: u8, to: Point, square: bool) -> Rect {
         let (w, h) = ((rr - l).abs() + 1, (b - t).abs() + 1);
         let k = (w as f32 / r.w as f32).max(h as f32 / r.h as f32);
         let (w, h) = ((r.w as f32 * k) as i32 - 1, (r.h as f32 * k) as i32 - 1);
-        if side & 1 != 0 { l = rr - w } else { rr = l + w }
+        if side & 1 != 0 {
+            l = rr - w
+        } else {
+            rr = l + w
+        }
         if side & 2 != 0 { t = b - h } else { b = t + h }
     }
     Rect::from_corners(pt(l, t), pt(rr, b))
@@ -638,24 +632,18 @@ fn arrow_path(p: &mut Path, a: P, b: P, w: f32) {
     let (tail, neck) = (w * 0.3, (w * 0.62 + 0.4).min(wing * 0.7));
     let at = |along: f32, side: f32| (a.0 + ux * along - uy * side, a.1 + uy * along + ux * side);
     let notch = len - head * 0.8;
-    let pts = [
-        at(0.0, -tail),
-        at(notch, -neck),
-        at(len - head, -wing),
-        b,
-        at(len - head, wing),
-        at(notch, neck),
-        at(0.0, tail),
-    ];
+    let pts = [at(0.0, -tail), at(notch, -neck), at(len - head, -wing), b, at(len - head, wing), at(notch, neck), at(0.0, tail)];
     p.polygon(&pts);
     p.ellipse(a.0, a.1, tail, tail, polygon_sign(&pts) < 0.0);
 }
 
 fn polygon_sign(p: &[P]) -> f32 {
-    (0..p.len()).map(|i| {
-        let (a, b) = (p[i], p[(i + 1) % p.len()]);
-        a.0 * b.1 - b.0 * a.1
-    }).sum()
+    (0..p.len())
+        .map(|i| {
+            let (a, b) = (p[i], p[(i + 1) % p.len()]);
+            a.0 * b.1 - b.0 * a.1
+        })
+        .sum()
 }
 
 pub fn highlight_preview(c: Color) -> Color {

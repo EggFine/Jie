@@ -164,7 +164,9 @@ impl Config {
     pub fn parse(text: &str) -> Config {
         let mut c = Config::default();
         for line in text.lines() {
-            let Some((k, v)) = line.split_once('=') else { continue };
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
             let (k, v) = (k.trim(), v.trim());
             if let Some(job) = k.strip_prefix("key.") {
                 if let Some(i) = JOBS.iter().position(|j| j.word() == job) {

@@ -75,7 +75,7 @@ impl<T: Clone> Menu<T> {
         let px = 13.5 * self.scale;
         for (i, it) in self.items.iter().enumerate() {
             let r = self.row(i);
-            let r = rect(r.x, r.y, all.w - 2 * r.x, r.h);
+            let r = rect(all.x + r.x, all.y + r.y, all.w - 2 * r.x, r.h);
             if it.split {
                 c.fill_rect(rect(r.x + self.u(4.0), r.y - self.u(5.0), r.w - self.u(8.0), 1), t.line);
             }
@@ -160,7 +160,11 @@ impl ScrollPanel {
             (format!("{} {} px", tr("已截", "Captured"), self.height), t.text)
         };
         f.put(c, &text, well.x as f32, well.bottom() + self.u(8.0), 13.0 * s, ink);
-        let hint = if self.can_auto { tr("自己滚，或点“自动”", "Scroll, or press Auto") } else { tr("在画面里滚动即可", "Just scroll the page") };
+        let hint = if self.can_auto {
+            tr("自己滚，或点“自动”", "Scroll, or press Auto")
+        } else {
+            tr("在画面里滚动即可", "Just scroll the page")
+        };
         f.put(c, hint, well.x as f32, well.bottom() + self.u(27.0), 11.5 * s, t.faint);
         for (cmd, r) in self.buttons() {
             let r = r.offset(o.x, o.y);
@@ -174,7 +178,17 @@ impl ScrollPanel {
                     if !self.can_auto {
                         continue;
                     }
-                    c.fill_rrect(r, 8.0 * s, if self.auto { t.soft_accent } else if hot { t.line } else { t.hover });
+                    c.fill_rrect(
+                        r,
+                        8.0 * s,
+                        if self.auto {
+                            t.soft_accent
+                        } else if hot {
+                            t.line
+                        } else {
+                            t.hover
+                        },
+                    );
                     let ink = if self.auto { t.accent } else { t.text };
                     f.put_centered(c, if self.auto { tr("停", "Stop") } else { tr("自动", "Auto") }, r, 13.5 * s, ink);
                 }
@@ -233,7 +247,13 @@ impl Settings {
 
     fn row(&self, i: usize) -> Rect {
         // A little air between shortcuts, saving and appearance.
-        let gap = if i >= 9 { 24.0 } else if i >= 5 { 12.0 } else { 0.0 };
+        let gap = if i >= 9 {
+            24.0
+        } else if i >= 5 {
+            12.0
+        } else {
+            0.0
+        };
         rect(self.u(26.0), self.u(TOP + i as f32 * ROW + gap), self.u(WIDE - 52.0), self.u(ROW))
     }
 
@@ -292,7 +312,9 @@ impl Settings {
 
     /// Feed a key press while recording; true once a shortcut was taken.
     pub fn record(&mut self, k: Key, m: Mods, meta: bool) -> bool {
-        let Some(i) = self.listening else { return false };
+        let Some(i) = self.listening else {
+            return false;
+        };
         match k {
             Key::Esc => self.listening = None,
             Key::Char(_) | Key::F(_) | Key::Print | Key::Space => {
@@ -343,7 +365,16 @@ impl Settings {
             label(c, i, text, if self.taken[i] { tr("这个快捷键被别的软件占了，换一个", "Taken by another program, choose another") } else { "" });
         }
         label(c, 5, tr("保存到", "Save to"), &self.folder);
-        label(c, 6, tr("图片格式", "Format"), if self.config.jpeg { tr("更小，略有损失", "Smaller, slightly lossy") } else { tr("原样保存，一个像素不差", "Exact, pixel for pixel") });
+        label(
+            c,
+            6,
+            tr("图片格式", "Format"),
+            if self.config.jpeg {
+                tr("更小，略有损失", "Smaller, slightly lossy")
+            } else {
+                tr("原样保存，一个像素不差", "Exact, pixel for pixel")
+            },
+        );
         label(c, 7, tr("复制的同时也存一份", "Also save what I copy"), "");
         label(c, 8, tr("开机自动启动", "Start with the computer"), "");
         label(c, 9, tr("语言", "Language"), "");
@@ -381,7 +412,15 @@ impl Settings {
                         c.stroke_rrect(r, 7.0 * s, 1.0, if on { t.accent } else { mix(t.panel, t.text, 70) });
                     }
                     let set = self.config.keys[i].is_some();
-                    let ink = if self.taken[i] { 0xFFE5484D } else if on { t.accent } else if set { t.text } else { t.faint };
+                    let ink = if self.taken[i] {
+                        0xFFE5484D
+                    } else if on {
+                        t.accent
+                    } else if set {
+                        t.text
+                    } else {
+                        t.faint
+                    };
                     f.put_centered(c, &text, r, 13.5 * s, ink);
                 }
                 Set::Folder => {
@@ -392,7 +431,19 @@ impl Settings {
                     if on {
                         c.fill_rrect(r.grow(-self.u(2.0)), 6.0 * s, t.soft_accent);
                     }
-                    f.put_centered(c, &text, r, 13.5 * s, if on { t.accent } else if hot { t.text } else { t.faint });
+                    f.put_centered(
+                        c,
+                        &text,
+                        r,
+                        13.5 * s,
+                        if on {
+                            t.accent
+                        } else if hot {
+                            t.text
+                        } else {
+                            t.faint
+                        },
+                    );
                 }
             }
         }

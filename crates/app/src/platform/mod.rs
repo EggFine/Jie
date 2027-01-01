@@ -106,8 +106,6 @@ pub trait Backend {
     fn after(&mut self, ms: u32, token: u32);
     /// Lets another thread wake the event loop.
     fn waker(&self) -> Box<dyn Fn() + Send>;
-    /// Keep the clipboard served after this program ends, if that needs help.
-    fn hand_off_clipboard(&mut self) {}
     fn quit(&mut self);
 }
 

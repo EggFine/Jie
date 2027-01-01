@@ -56,17 +56,7 @@ pub enum Tool {
     Spotlight,
 }
 
-const TOOLS: [Tool; 9] = [
-    Tool::Rect,
-    Tool::Ellipse,
-    Tool::Arrow,
-    Tool::Pen,
-    Tool::Marker,
-    Tool::Text,
-    Tool::Number,
-    Tool::Hide,
-    Tool::Spotlight,
-];
+const TOOLS: [Tool; 9] = [Tool::Rect, Tool::Ellipse, Tool::Arrow, Tool::Pen, Tool::Marker, Tool::Text, Tool::Number, Tool::Hide, Tool::Spotlight];
 
 impl Tool {
     fn icon(self) -> Icon {
@@ -159,13 +149,30 @@ enum Drag {
     None,
     /// Pressed while choosing; not yet clear whether it is a click.
     Press(Point),
-    Region { from: Point, r: Rect },
+    Region {
+        from: Point,
+        r: Rect,
+    },
     /// Space held: the area being drawn moves as a whole.
-    SelMove { grab: Point, start: Rect },
-    SelEdge { side: u8, start: Rect },
-    Draw { from: P },
-    Move { last: Point, moved: bool },
-    Pull { grip: Grip, start: Rect },
+    SelMove {
+        grab: Point,
+        start: Rect,
+    },
+    SelEdge {
+        side: u8,
+        start: Rect,
+    },
+    Draw {
+        from: P,
+    },
+    Move {
+        last: Point,
+        moved: bool,
+    },
+    Pull {
+        grip: Grip,
+        start: Rect,
+    },
 }
 
 struct Typing {
@@ -179,7 +186,7 @@ struct Typing {
 /// Recognised text shown over the picture.
 pub struct Reading {
     pub lines: Vec<(Rect, String)>,
-    /// How many of the last lines came from QR codes.
+    /// How many of the first lines came from QR codes.
     pub codes: usize,
 }
 
@@ -359,10 +366,7 @@ impl Editor {
     }
 
     pub fn base_at(&self, p: Point) -> u32 {
-        self.shots
-            .iter()
-            .find(|s| s.rect.contains(p))
-            .map_or(0xFF000000, |s| s.img.get(p.x - s.rect.x, p.y - s.rect.y))
+        self.shots.iter().find(|s| s.rect.contains(p)).map_or(0xFF000000, |s| s.img.get(p.x - s.rect.x, p.y - s.rect.y))
     }
 
     fn base_clamped(&self, p: Point) -> u32 {
@@ -435,7 +439,7 @@ impl Editor {
                 self.pointer = at;
                 match button {
                     Button::Left => self.on_press(at, clicks, mods),
-                    Button::Right => self.back_out(),
+                    Button::Right => self.back_out(false),
                     Button::Middle => (!self.choosing).then_some(Action::Pin),
                 }
             }
@@ -463,8 +467,9 @@ impl Editor {
         }
     }
 
-    /// Right button or Esc: undo one step of commitment.
-    fn back_out(&mut self) -> Option<Action> {
+    /// Undo one step of commitment. With nothing left to undo Esc leaves, and the right
+    /// button goes back to choosing an area.
+    fn back_out(&mut self, leave: bool) -> Option<Action> {
         if self.help {
             self.help = false;
         } else if self.reading.is_some() {
@@ -486,7 +491,7 @@ impl Editor {
             self.active = None;
         } else if self.tool.is_some() {
             self.tool = None;
-        } else if self.choosing || self.quick.is_some() || self.view.is_some() {
+        } else if leave || self.choosing || self.quick.is_some() || self.view.is_some() {
             return Some(Action::Close);
         } else if self.annots.is_empty() {
             self.choosing = true;
@@ -739,7 +744,7 @@ impl Editor {
             };
         }
         match k {
-            Key::Esc => self.back_out(),
+            Key::Esc => self.back_out(true),
             Key::Enter if self.reading.is_some() => self.exec(Cmd::OcrAll),
             Key::Enter | Key::Space if self.choosing => {
                 let r = self.target(self.pointer);
@@ -756,8 +761,12 @@ impl Editor {
                 self.level = 0;
                 self.sel = self.target(self.pointer);
                 self.toast = Some(
-                    if self.prefs.window_only { tr("只选窗口", "Windows only") } else { tr("窗口和里面的区块都能选", "Windows and what's inside") }
-                        .into(),
+                    if self.prefs.window_only {
+                        tr("只选窗口", "Windows only")
+                    } else {
+                        tr("窗口和里面的区块都能选", "Windows and what's inside")
+                    }
+                    .into(),
                 );
                 None
             }
@@ -777,12 +786,15 @@ impl Editor {
             Key::Delete | Key::Back => self.exec(Cmd::Delete),
             Key::Home | Key::End | Key::PageUp | Key::PageDown if self.view.is_some() => {
                 let h = self.view.map_or(0, |v| v.h) * 9 / 10;
-                self.pan(0, match k {
-                    Key::Home => -1_000_000,
-                    Key::End => 1_000_000,
-                    Key::PageUp => -h,
-                    _ => h,
-                });
+                self.pan(
+                    0,
+                    match k {
+                        Key::Home => -1_000_000,
+                        Key::End => 1_000_000,
+                        Key::PageUp => -h,
+                        _ => h,
+                    },
+                );
                 None
             }
             Key::Char(d @ '1'..='9') if !self.choosing => self.exec(Cmd::Tool(TOOLS[d as usize - '1' as usize])),
@@ -835,8 +847,7 @@ impl Editor {
             }
             Cmd::Undo | Cmd::Redo => {
                 self.stop_typing();
-                let (from, to) =
-                    if c == Cmd::Undo { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
+                let (from, to) = if c == Cmd::Undo { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
                 if let Some(state) = from.pop() {
                     to.push(std::mem::replace(&mut self.annots, state));
                 }
@@ -906,12 +917,15 @@ impl Editor {
             }
             Cmd::OcrAll => {
                 let r = self.reading.take()?;
-                let keep = r.lines.len() - if r.codes < r.lines.len() { r.codes } else { 0 };
-                let text: Vec<&str> = r.lines[..keep].iter().map(|l| l.1.as_str()).collect();
+                let text: Vec<&str> = r.lines.iter().map(|l| l.1.as_str()).collect();
                 return Some(Action::CopyText(text.join("\n")));
             }
-            Cmd::OcrLine(i) => return self.reading.as_ref()?.lines.get(i).map(|l| Action::CopyText(l.1.clone())),
-            Cmd::OcrOpen(i) => return self.reading.as_ref()?.lines.get(i).map(|l| Action::OpenLink(l.1.clone())),
+            Cmd::OcrLine(i) => {
+                return self.reading.as_ref()?.lines.get(i).map(|l| Action::CopyText(l.1.clone()));
+            }
+            Cmd::OcrOpen(i) => {
+                return self.reading.as_ref()?.lines.get(i).map(|l| Action::OpenLink(l.1.clone()));
+            }
             Cmd::OcrClose => self.reading = None,
         }
         None
@@ -1009,11 +1023,7 @@ impl Editor {
                 let lh = self.fonts.metrics(size).1;
                 let at = (q.0, (q.1 - lh / 2.0).round());
                 self.remember();
-                self.annots.push(Rc::new(Annot::new(
-                    Kind::Text { at, text: String::new(), look: self.prefs.look },
-                    self.prefs.color,
-                    size,
-                )));
+                self.annots.push(Rc::new(Annot::new(Kind::Text { at, text: String::new(), look: self.prefs.look }, self.prefs.color, size)));
                 self.start_typing(self.annots.len() - 1, true);
                 return;
             }
@@ -1026,7 +1036,9 @@ impl Editor {
 
     fn draw_to(&mut self, from: P, p: Point, m: Mods) {
         let sel = self.sel;
-        let Some(a) = self.annots.last_mut() else { return };
+        let Some(a) = self.annots.last_mut() else {
+            return;
+        };
         let a = Rc::make_mut(a);
         let q = fp(p);
         let radius = a.size / 2.0;
@@ -1078,7 +1090,9 @@ impl Editor {
 
     /// Returns true when an empty text was thrown away.
     fn stop_typing(&mut self) -> bool {
-        let Some(t) = self.typing.take() else { return false };
+        let Some(t) = self.typing.take() else {
+            return false;
+        };
         self.active = None;
         if self.typed(t.index).trim().is_empty() {
             self.annots.remove(t.index);
@@ -1168,7 +1182,9 @@ impl Editor {
     fn place_caret(&mut self, p: Point) {
         let Some(t) = &self.typing else { return };
         let a = &self.annots[t.index];
-        let Kind::Text { at, .. } = &a.kind else { return };
+        let Kind::Text { at, .. } = &a.kind else {
+            return;
+        };
         let lines = a.text_lines(&self.fonts);
         let lh = self.fonts.metrics(a.size).1;
         let row = (((p.y as f32 - at.1) / lh) as i32).clamp(0, lines.len() as i32 - 1) as usize;
@@ -1191,7 +1207,9 @@ impl Editor {
     /// Where the caret is, for the input method's candidate window.
     pub fn caret(&self) -> Option<Rect> {
         let (a, caret) = self.typing_view()?;
-        let Kind::Text { at, .. } = &a.kind else { return None };
+        let Kind::Text { at, .. } = &a.kind else {
+            return None;
+        };
         let lines = a.text_lines(&self.fonts);
         let lh = self.fonts.metrics(a.size).1 as i32;
         let row = lines.iter().rposition(|l| l.start <= caret).unwrap_or(0);
@@ -1206,6 +1224,7 @@ impl Editor {
     // ---- results from outside ------------------------------------------------------
 
     pub fn show_reading(&mut self, r: Reading) {
+        self.toast = None;
         if r.lines.is_empty() {
             self.toast = Some(tr("没认出文字", "No text found").into());
         } else {
@@ -1295,10 +1314,7 @@ impl Editor {
             0
         } else {
             pad * 2
-                + props
-                    .iter()
-                    .map(|g| g.iter().map(|b| if matches!(b.1, Face::Swatch(_)) { u(24.0) } else { u(30.0) }).sum::<i32>())
-                    .sum::<i32>()
+                + props.iter().map(|g| g.iter().map(|b| if matches!(b.1, Face::Swatch(_)) { u(24.0) } else { u(30.0) }).sum::<i32>()).sum::<i32>()
                 + (props.len() as i32 - 1) * sep
         };
 
@@ -1313,9 +1329,7 @@ impl Editor {
             let y = self.sel.bottom().min(mon.bottom()) - m - bar_h;
             (y, y - u(6.0) - props_h)
         };
-        let place = |w: i32, y: i32, h: i32| {
-            rect((self.sel.right() - w).clamp(mon.x + m, (mon.right() - m - w).max(mon.x + m)), y, w, h)
-        };
+        let place = |w: i32, y: i32, h: i32| rect((self.sel.right() - w).clamp(mon.x + m, (mon.right() - m - w).max(mon.x + m)), y, w, h);
         let bar = place(bar_w, bar_y, bar_h);
         let mut rects = vec![bar];
         let mut btns = Vec::new();
@@ -1349,7 +1363,9 @@ impl Editor {
 
     /// Groups of property buttons for the current tool.
     fn props(&self) -> Vec<Vec<(Cmd, Face, bool, String)>> {
-        let Some(t) = self.current_tool() else { return Vec::new() };
+        let Some(t) = self.current_tool() else {
+            return Vec::new();
+        };
         let mut v = Vec::new();
         let p = &self.prefs;
         if let Some(sizes) = t.sizes() {
@@ -1374,10 +1390,9 @@ impl Editor {
                 (Cmd::Fill(false), Icon::Outline, !p.filled, tr("空心", "Outline")),
                 (Cmd::Fill(true), Icon::Solid, p.filled, tr("实心", "Filled")),
             )),
-            Tool::Arrow => v.push(pair(
-                (Cmd::Head(true), Icon::Arrow, p.head, tr("箭头", "Arrow")),
-                (Cmd::Head(false), Icon::Line, !p.head, tr("直线", "Line")),
-            )),
+            Tool::Arrow => {
+                v.push(pair((Cmd::Head(true), Icon::Arrow, p.head, tr("箭头", "Arrow")), (Cmd::Head(false), Icon::Line, !p.head, tr("直线", "Line"))))
+            }
             Tool::Text => v.push(vec![
                 (Cmd::Look(TextLook::Plain), Face::Icon(Icon::TextPlain), p.look == TextLook::Plain, tr("普通", "Plain").into()),
                 (Cmd::Look(TextLook::Outlined), Face::Icon(Icon::TextOutline), p.look == TextLook::Outlined, tr("描边", "Outlined").into()),
@@ -1389,8 +1404,18 @@ impl Editor {
                     (Cmd::Brush(true), Icon::Brush, p.brush, tr("涂抹", "Brush")),
                 ));
                 v.push(vec![
-                    (Cmd::How(Hide::Pixels), Face::Icon(Icon::Mosaic), p.how == Hide::Pixels, tr("马赛克，还原不了", "Mosaic, cannot be undone by others").into()),
-                    (Cmd::How(Hide::Blur), Face::Icon(Icon::Blur), p.how == Hide::Blur, tr("模糊，还原不了", "Blur, cannot be undone by others").into()),
+                    (
+                        Cmd::How(Hide::Pixels),
+                        Face::Icon(Icon::Mosaic),
+                        p.how == Hide::Pixels,
+                        tr("马赛克，还原不了", "Mosaic, cannot be undone by others").into(),
+                    ),
+                    (
+                        Cmd::How(Hide::Blur),
+                        Face::Icon(Icon::Blur),
+                        p.how == Hide::Blur,
+                        tr("模糊，还原不了", "Blur, cannot be undone by others").into(),
+                    ),
                     (Cmd::How(Hide::Solid), Face::Icon(Icon::Solid), p.how == Hide::Solid, tr("纯色盖住", "Solid cover").into()),
                 ]);
             }
@@ -1500,7 +1525,9 @@ impl Editor {
     }
 
     fn reading_buttons(&self) -> Vec<Btn> {
-        let (Some(card), Some(r)) = (self.reading_card(), self.reading.as_ref()) else { return Vec::new() };
+        let (Some(card), Some(r)) = (self.reading_card(), self.reading.as_ref()) else {
+            return Vec::new();
+        };
         let s = self.scale();
         let u = |v: f32| (v * s).round() as i32;
         let b = |r: Rect, cmd: Cmd, ic: Icon| Btn { r, cmd, face: Face::Icon(ic), on: false, off: false, tip: String::new() };
@@ -1508,13 +1535,12 @@ impl Editor {
             b(rect(card.right() - u(40.0), card.y + u(9.0), u(32.0), u(32.0)), Cmd::OcrClose, Icon::Close),
             b(rect(card.right() - u(146.0), card.y + u(9.0), u(104.0), u(32.0)), Cmd::OcrAll, Icon::Copy),
         ];
-        let first_code = r.lines.len() - r.codes;
         for i in 0..r.lines.len() {
             let row = rect(card.x + u(8.0), card.y + u(50.0) + i as i32 * u(28.0), card.w - u(16.0), u(28.0));
             if row.bottom() > card.bottom() {
                 break;
             }
-            if i >= first_code && is_link(&r.lines[i].1) {
+            if i < r.codes && is_link(&r.lines[i].1) {
                 v.push(b(rect(row.right() - u(32.0), row.y, u(32.0), row.h), Cmd::OcrOpen(i), Icon::Link));
             }
             v.push(b(row, Cmd::OcrLine(i), Icon::Copy));
@@ -1610,6 +1636,11 @@ impl Editor {
             }
         }
         self.zones = new;
+    }
+
+    /// Everything needs painting again, for windows that are new.
+    pub fn repaint_all(&mut self) {
+        self.damage.add(self.desk);
     }
 
     pub fn take_damage(&mut self) -> Vec<Rect> {
@@ -1749,8 +1780,7 @@ impl Editor {
             }
         }
         // Everything outside the spotlights steps back.
-        let spots: Vec<Rect> =
-            self.annots.iter().filter(|a| matches!(a.kind, Kind::Spotlight { .. })).map(|a| a.box_of()).collect();
+        let spots: Vec<Rect> = self.annots.iter().filter(|a| matches!(a.kind, Kind::Spotlight { .. })).map(|a| a.box_of()).collect();
         if !spots.is_empty() {
             let mut rest = vec![c.clip];
             for s in &spots {
@@ -1788,7 +1818,9 @@ impl Editor {
             }
             return;
         }
-        let Some(a) = self.active.and_then(|i| self.annots.get(i)) else { return };
+        let Some(a) = self.active.and_then(|i| self.annots.get(i)) else {
+            return;
+        };
         let grips = a.grips();
         if grips.is_empty() {
             let b = a.bounds(Some(&self.fonts)).grow((3.0 * s) as i32);
@@ -1840,7 +1872,13 @@ impl Editor {
                         if hot {
                             c.fill_rrect(inner, 8.0 * s, t.hover);
                         }
-                        if b.off { with_alpha(t.faint, 110) } else if b.cmd == Cmd::Close { 0xFFE5484D } else { t.text }
+                        if b.off {
+                            with_alpha(t.faint, 110)
+                        } else if b.cmd == Cmd::Close {
+                            0xFFE5484D
+                        } else {
+                            t.text
+                        }
                     };
                     icon(c, ic, box_, size, ink);
                 }
@@ -1868,7 +1906,9 @@ impl Editor {
     }
 
     fn paint_reading(&self, c: &mut Canvas, s: f32) {
-        let (Some(card), Some(r)) = (self.reading_card(), self.reading.as_ref()) else { return };
+        let (Some(card), Some(r)) = (self.reading_card(), self.reading.as_ref()) else {
+            return;
+        };
         if !c.sees(panel_bounds(card, s)) {
             return;
         }
@@ -1878,6 +1918,7 @@ impl Editor {
         let texts = r.lines.len() - r.codes;
         let title = match (texts, r.codes) {
             (0, _) => tr("二维码", "QR code").to_string(),
+            (n, 1..) => format!("{} + {n} {}", tr("二维码", "QR code"), tr("行文字", "lines")),
             (n, _) => format!("{n} {}", tr("行文字", "lines")),
         };
         self.fonts.put(c, &title, (card.x + u(16.0)) as f32, card.y + u(15.0), 14.5 * s, t.text);
@@ -1901,7 +1942,7 @@ impl Editor {
                         c.fill_rrect(b.r, 6.0 * s, t.hover);
                     }
                     let room = b.r.grow(-u(8.0));
-                    let code = i >= texts;
+                    let code = i < r.codes;
                     let right = if code { u(34.0) } else { 0 };
                     let text = self.fit(&r.lines[i].1, (b.r.w - u(16.0) - right) as f32, px);
                     let y = b.r.y + (b.r.h - self.fonts.metrics(px).1 as i32) / 2;
@@ -2009,7 +2050,7 @@ impl Editor {
             ("R", tr("用上一次的区域", "Use the last area again")),
             ("F", tr("整个屏幕", "Whole screen")),
         ];
-        let right: [(&str, &str); 9] = [
+        let right: [(&str, &str); 10] = [
             ("1 - 9", tr("选标注工具", "Pick a tool")),
             (tr("滚轮", "Wheel"), tr("调粗细和字号", "Line and text size")),
             (tr("按住 Shift", "Hold Shift"), tr("画正方形、正圆和直线", "Squares, circles, straight lines")),
@@ -2018,16 +2059,17 @@ impl Editor {
             (tr("Enter 或双击", "Enter, double click"), tr("复制并完成", "Copy and finish")),
             (if cfg!(target_os = "macos") { "⌘S" } else { "Ctrl+S" }, tr("保存，加 Shift 是另存为", "Save; with Shift, save as")),
             (tr("F3 或中键", "F3, middle click"), tr("贴在屏幕上", "Pin to screen")),
-            (tr("右键或 Esc", "Right click, Esc"), tr("退一步", "One step back")),
+            (tr("右键", "Right click"), tr("退一步，重新框选", "One step back, choose again")),
+            ("Esc", tr("退一步，没东西可退就退出", "One step back, then leave")),
         ];
-        let (w, h) = (u(700.0).min(mon.w - 20), u(400.0));
+        let (w, h) = (u(700.0).min(mon.w - 20), u(434.0));
         let r = rect(mon.center().x - w / 2, mon.center().y - h / 2, w, h);
         panel(c, r, 16.0 * s, s);
         self.fonts.put(c, tr("怎么用", "How it works"), (r.x + u(28.0)) as f32, r.y + u(22.0), 19.0 * s, t.text);
         let close = tr("按 F1 或点一下关闭", "F1 or a click closes this");
         let cw = self.fonts.width(close, 12.0 * s);
         self.fonts.put(c, close, r.right() as f32 - 28.0 * s - cw, r.y + u(28.0), 12.0 * s, t.faint);
-        for (k, rows) in [&left, &right].into_iter().enumerate() {
+        for (k, rows) in [&left[..], &right[..]].into_iter().enumerate() {
             let x = r.x + u(28.0) + k as i32 * (w / 2);
             for (i, (key, what)) in rows.iter().enumerate() {
                 let y = r.y + u(72.0) + i as i32 * u(34.0);
@@ -2056,18 +2098,16 @@ impl Editor {
     }
 
     fn paint_backdrop(&self, c: &mut Canvas) {
-        let Some(r) = self.backdrop_rect() else { return };
+        let Some(r) = self.backdrop_rect() else {
+            return;
+        };
         if c.sees(r) {
             let s = self.scale();
             let (rad, tone) = (10.0 * s, self.dominant());
             let n = rad.ceil() as i32;
             let q = self.sel;
-            let squares = [
-                rect(q.x, q.y, n, n),
-                rect(q.right() - n, q.y, n, n),
-                rect(q.x, q.bottom() - n, n, n),
-                rect(q.right() - n, q.bottom() - n, n, n),
-            ];
+            let squares =
+                [rect(q.x, q.y, n, n), rect(q.right() - n, q.y, n, n), rect(q.x, q.bottom() - n, n, n), rect(q.right() - n, q.bottom() - n, n, n)];
             // The corners are lifted off, the backdrop laid, then rounded back on.
             let kept: Vec<Image> = squares.iter().map(|k| copy_of(c, *k)).collect();
             let mut area = Vec::new();
@@ -2256,12 +2296,7 @@ fn corners(c: &mut Canvas, r: Rect, rad: f32, _fill: Color, behind: impl Fn(Poin
     let n = rad.ceil() as i32;
     let mut p = Path::new();
     p.rrect(r.x as f32, r.y as f32, r.right() as f32, r.bottom() as f32, rad, false);
-    for q in [
-        rect(r.x, r.y, n, n),
-        rect(r.right() - n, r.y, n, n),
-        rect(r.x, r.bottom() - n, n, n),
-        rect(r.right() - n, r.bottom() - n, n, n),
-    ] {
+    for q in [rect(r.x, r.y, n, n), rect(r.right() - n, r.y, n, n), rect(r.x, r.bottom() - n, n, n), rect(r.right() - n, r.bottom() - n, n, n)] {
         if !c.sees(q) {
             continue;
         }
