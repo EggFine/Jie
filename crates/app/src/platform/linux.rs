@@ -166,33 +166,7 @@ fn parse_tsv(tsv: &str, k: i32) -> Vec<(Rect, String)> {
             _ => lines.push((key, r, c[11].trim().to_string())),
         }
     }
-    // Words of one visual row can come as separate blocks: put them together again.
-    lines.sort_by_key(|l| l.1.center().y);
-    let mut rows: Vec<Vec<(Rect, String)>> = Vec::new();
-    for (_, r, t) in lines {
-        match rows.last_mut() {
-            Some(row) if (row[0].0.center().y - r.center().y).abs() < row[0].0.h.min(r.h) / 2 => row.push((r, t)),
-            _ => rows.push(vec![(r, t)]),
-        }
-    }
-    let mut out: Vec<(Rect, String)> = Vec::new();
-    for mut row in rows {
-        row.sort_by_key(|l| l.0.x);
-        let first = out.len();
-        for (r, t) in row {
-            match out.get_mut(first..).and_then(|o| o.last_mut()) {
-                Some((b, s)) if r.x - b.right() < r.h * 2 => {
-                    *b = b.union(&r);
-                    s.push(' ');
-                    s.push_str(&t);
-                }
-                _ => out.push((r, t)),
-            }
-        }
-    }
-    // Icons and lines read as stray dashes.
-    out.retain(|l| l.1.chars().any(char::is_alphanumeric));
-    out
+    lines.into_iter().map(|l| (l.1, l.2)).collect()
 }
 
 /// One Jie per session: the socket of the running one, if any.
@@ -465,7 +439,7 @@ mod tests {
         let head = "level\tpage\tblock\tpar\tline\tword\tleft\ttop\twidth\theight\tconf\ttext\n";
         let row = |b: i32, w: i32, x: i32, y: i32, t: &str| format!("5\t1\t{b}\t1\t1\t{w}\t{x}\t{y}\t40\t20\t90\t{t}\n");
         let tsv = [head.to_string(), row(1, 1, 0, 0, "你"), row(1, 2, 44, 0, "好"), row(1, 3, 88, 0, "ok"), row(2, 1, 0, 50, "next")].concat();
-        let l = parse_tsv(&tsv, 2);
+        let l = super::super::in_rows(parse_tsv(&tsv, 2));
         assert_eq!(l.len(), 2);
         assert_eq!(l[0].1, "你好 ok");
         assert_eq!(l[0].0, rect(0, 0, 64, 10));

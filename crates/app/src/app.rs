@@ -195,10 +195,10 @@ impl App {
     }
 
     fn bind_keys(&mut self, b: &mut dyn Backend) -> Vec<u32> {
-        if !self.resident {
-            return Vec::new();
-        }
-        let mut keys: Vec<_> = self.config.keys.iter().enumerate().filter_map(|(i, k)| k.map(|k| (i as u32, k))).collect();
+        // One that is run for a single task leaves the shortcuts alone, save for the two that
+        // end a long screenshot.
+        let own = self.config.keys.iter().filter(|_| self.resident);
+        let mut keys: Vec<_> = own.enumerate().filter_map(|(i, k)| k.map(|k| (i as u32, k))).collect();
         if self.scrolling.is_some() {
             for (id, s) in [(HK_SCROLL_DONE, Key::Enter), (HK_SCROLL_CANCEL, Key::Esc)] {
                 keys.push((id, jie_core::config::Hotkey { mods: Mods::default(), meta: false, key: s }));

@@ -26,6 +26,9 @@ pub fn tr(zh: &'static str, en: &'static str) -> &'static str {
 /// Key names as this desktop writes them.
 pub const CTRL: &str = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
 
+/// On a Mac the F keys belong to the system.
+pub const PIN: &str = if cfg!(target_os = "macos") { "⌘T" } else { "F3" };
+
 pub const ACCENT: Color = 0xFF00A389;
 
 #[derive(Clone, Copy)]

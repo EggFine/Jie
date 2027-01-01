@@ -37,7 +37,7 @@ function Look($name) {
   $g = [Drawing.Graphics]::FromImage($i); $g.CopyFromScreen(0, 0, 0, 0, $i.Size)
   Show-Picture $i $name
 }
-function Jie { Start-Process $exe $args -PassThru -RedirectStandardError "$PWD\err.txt" }
+function Jie($what = "") { if ($what) { Start-Process $exe $what -PassThru -RedirectStandardError "$PWD\err.txt" } else { Start-Process $exe -PassThru -RedirectStandardError "$PWD\err.txt" } }
 function Tell($what) { $q = Start-Process $exe $what -PassThru; if (!$q.WaitForExit(3000)) { "'$what' found nobody to tell"; Stop-Process $q } }
 $env:JIE_TRACE = 1; $env:JIE_EVENTS = 1
 "screen $([Windows.Forms.Screen]::PrimaryScreen.Bounds)  system $([Environment]::OSVersion.Version)"
@@ -81,8 +81,8 @@ Tell settings; Wait-Ms 300; Tap 0x1B; Wait-Ms 300
 
 "== long screenshot by itself"
 Tell shot; Wait-Ms 900; Drag 110 130 700 560; Tell scroll; Wait-Ms 900; Look 'long-start'
-Tap 0x20; Wait-Ms 14000; Look 'long-end'
-Tap 0x0D; Wait-Ms 1500; Look 'long-board'; Tap 0x11, 0x43; Wait-Ms 1200
+Click 790 440; Wait-Ms 2500; Look 'long-half'; Wait-Ms 14000; Look 'long-end'
+Look 'long-board'; Tap 0x11, 0x43; Wait-Ms 1200
 if ([Windows.Forms.Clipboard]::ContainsImage()) { $c = [Windows.Forms.Clipboard]::GetImage(); "long $($c.Width) x $($c.Height)" }
 $p.Refresh(); "memory after use $([int]($p.WorkingSet64/1KB)) KB, private $([int]($p.PrivateMemorySize64/1KB)) KB"
 Get-Content err.txt | Select-String 'overlay|capture' | Select-Object -First 8

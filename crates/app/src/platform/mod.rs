@@ -137,7 +137,6 @@ pub trait Backend {
 }
 
 /// Add a recognised word; no space between Chinese characters.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn glue(t: &mut String, word: &str) {
     let wide = |c: Option<char>| c.is_some_and(|c| c as u32 >= 0x2E80);
     if !t.is_empty() && !(wide(t.chars().last()) && wide(word.chars().next())) {
@@ -171,11 +170,41 @@ fn slices(img: &Image, max: i32) -> Vec<(i32, Image)> {
 /// Recognise text. Runs on a worker thread.
 pub fn read_text(img: &Image) -> Result<Vec<(Rect, String)>> {
     #[cfg(target_os = "linux")]
-    return linux::read_text(img);
+    let found = linux::read_text(img);
     #[cfg(windows)]
-    return win::ocr::read_text(img);
+    let found = win::ocr::read_text(img);
     #[cfg(target_os = "macos")]
-    return mac::ocr::read_text(img);
+    let found = mac::ocr::read_text(img);
+    found.map(in_rows)
+}
+
+/// Recognisers hand out one visual row in several pieces: put them together again.
+fn in_rows(mut pieces: Vec<(Rect, String)>) -> Vec<(Rect, String)> {
+    pieces.sort_by_key(|l| l.0.center().y);
+    let mut rows: Vec<Vec<(Rect, String)>> = Vec::new();
+    for (r, t) in pieces {
+        match rows.last_mut() {
+            Some(row) if (row[0].0.center().y - r.center().y).abs() < row[0].0.h.min(r.h) / 2 => row.push((r, t)),
+            _ => rows.push(vec![(r, t)]),
+        }
+    }
+    let mut out: Vec<(Rect, String)> = Vec::new();
+    for mut row in rows {
+        row.sort_by_key(|l| l.0.x);
+        let first = out.len();
+        for (r, t) in row {
+            match out.get_mut(first..).and_then(|o| o.last_mut()) {
+                Some((b, s)) if r.x - b.right() < r.h * 2 => {
+                    *b = b.union(&r);
+                    glue(s, &t);
+                }
+                _ => out.push((r, t)),
+            }
+        }
+    }
+    // Icons and lines read as stray dashes.
+    out.retain(|l| l.1.chars().any(char::is_alphanumeric));
+    out
 }
 
 /// Hand a command to a Jie that is already running.

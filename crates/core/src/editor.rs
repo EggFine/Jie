@@ -10,7 +10,7 @@ use crate::geom::{Damage, Point, Rect, pt, rect};
 use crate::image::Image;
 use crate::input::{Action, Button, Cursor, Input, Key, Mods, Prefs, WinInfo};
 use crate::text::Fonts;
-use crate::ui::{self, CTRL, Icon, SWATCHES, icon, panel, panel_bounds, theme, tr};
+use crate::ui::{self, CTRL, Icon, PIN, SWATCHES, icon, panel, panel_bounds, theme, tr};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
@@ -1344,7 +1344,7 @@ impl Editor {
             main[2].push((Cmd::Scroll, Icon::Scroll, false, false, format!("{}  {CTRL}L", tr("长截图", "Scrolling capture"))));
         }
         main[2].push((Cmd::Ocr, Icon::Ocr, self.reading.is_some(), false, format!("{}  {CTRL}E", tr("识别文字和二维码", "Read text and QR codes"))));
-        main[2].push((Cmd::Pin, Icon::Pin, false, false, format!("{}  F3", tr("贴在屏幕上", "Pin to screen"))));
+        main[2].push((Cmd::Pin, Icon::Pin, false, false, format!("{}  {PIN}", tr("贴在屏幕上", "Pin to screen"))));
         main[2].push((Cmd::Backdrop, Icon::Backdrop, self.prefs.backdrop, false, tr("加背景和圆角", "Backdrop and round corners").into()));
         main[3].push((Cmd::Close, Icon::Close, false, false, format!("{}  Esc", tr("退出", "Cancel"))));
         main[3].push((Cmd::Save, Icon::Save, false, false, format!("{}  {CTRL}S", tr("保存", "Save"))));
@@ -2116,7 +2116,7 @@ impl Editor {
             (if cfg!(target_os = "macos") { "⌘Z" } else { "Ctrl+Z" }, tr("撤销", "Undo")),
             (tr("Enter 或双击", "Enter, double click"), tr("复制并完成", "Copy and finish")),
             (if cfg!(target_os = "macos") { "⌘S" } else { "Ctrl+S" }, tr("保存，加 Shift 是另存为", "Save; with Shift, save as")),
-            (tr("F3 或中键", "F3, middle click"), tr("贴在屏幕上", "Pin to screen")),
+            (PIN, tr("贴在屏幕上，中键也行", "Pin to screen; middle click too")),
             (tr("右键", "Right click"), tr("退一步，重新框选", "One step back, choose again")),
             ("Esc", tr("退一步，没东西可退就退出", "One step back, then leave")),
         ];

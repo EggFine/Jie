@@ -1415,12 +1415,16 @@ pub mod ocr {
 
     pub fn read_text(img: &Image) -> Result<Vec<(Rect, String)>> {
         let mut out = Vec::new();
-        for (top, part) in slices(img, 4000) {
-            let png = NSData::with_bytes(&encode_png(&part, Effort::Instant)?);
+        // Screen text is small: twice the size reads much better.
+        let k = if img.w <= 2000 { 2 } else { 1 };
+        for (top, part) in slices(img, 4000 / k) {
+            let png = NSData::with_bytes(&encode_png(&part.resized(part.w * k, part.h * k), Effort::Instant)?);
             unsafe {
                 let ask = VNRecognizeTextRequest::new();
                 ask.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
                 ask.setUsesLanguageCorrection(true);
+                // Otherwise letters lower than a 32nd of the picture are left out.
+                ask.setMinimumTextHeight(0.0);
                 let langs = ["zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR"].map(NSString::from_str);
                 ask.setRecognitionLanguages(&NSArray::from_retained_slice(&langs));
                 let handler = VNImageRequestHandler::initWithData_options(VNImageRequestHandler::alloc(), &png, &NSDictionary::new());
