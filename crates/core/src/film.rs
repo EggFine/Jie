@@ -78,7 +78,11 @@ pub fn clock(ms: u64) -> String {
 
 pub fn size(bytes: u64) -> String {
     let mb = bytes as f64 / 1e6;
-    if mb < 10.0 { format!("{mb:.1} MB") } else { format!("{mb:.0} MB") }
+    match mb {
+        0.0..0.95 => format!("{} KB", bytes / 1000),
+        0.95..10.0 => format!("{mb:.1} MB"),
+        _ => format!("{mb:.0} MB"),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

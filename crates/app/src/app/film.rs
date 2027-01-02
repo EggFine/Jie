@@ -252,7 +252,7 @@ impl App {
         if f.count.is_some() || f.recorder.is_some() {
             return;
         }
-        f.view.stage = Stage::Soon;
+        (f.view.stage, f.view.hover) = (Stage::Soon, None);
         let (screen, scale) = b.screen_at(f.area.center());
         let n = f.view.film.count;
         // Where the bar can neither lie outside the picture nor be left out of it, it goes
@@ -274,6 +274,9 @@ impl App {
             };
             self.tell(b, Icon::Film, &text);
         }
+        if self.filming.as_ref().is_some_and(|f| f.bar.is_some()) {
+            self.show_bar(b);
+        }
         if n == 0 {
             return self.start_recorder(b);
         }
@@ -284,7 +287,6 @@ impl App {
             Ok(id) => {
                 f.count = Some((id, r, n, Instant::now()));
                 self.paint_count(b);
-                self.paint_bar(b);
             }
             Err(_) => self.start_recorder(b),
         }
@@ -397,10 +399,12 @@ impl App {
 
     fn stop_film(&mut self, b: &mut dyn Backend) {
         let Some(f) = &mut self.filming else { return };
-        f.view.stage = Stage::Ending;
+        (f.view.stage, f.view.hover) = (Stage::Ending, None);
         self.order("stop");
         self.clear_air(b);
-        self.paint_bar(b);
+        if self.filming.as_ref().is_some_and(|f| f.bar.is_some()) {
+            self.show_bar(b);
+        }
     }
 
     fn drop_film(&mut self, b: &mut dyn Backend) {
