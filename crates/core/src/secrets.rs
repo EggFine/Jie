@@ -72,7 +72,8 @@ const HEADS: [&str; 24] = [
 ];
 
 fn keys(s: &str, out: &mut Vec<Range<usize>>) {
-    let in_key = |c: char| c.is_ascii_alphanumeric() || "_-./+=".contains(c);
+    // A recogniser may take a letter for one of another alphabet, or a dash for a long one.
+    let in_key = |c: char| c.is_ascii_alphanumeric() || "_-./+=—–".contains(c) || (c.is_alphabetic() && (c as u32) < 0x0500);
     // Where a key that began further left ends so far: the recogniser likes to see blanks.
     let mut open = None;
     for w in s.split(|c: char| !in_key(c)) {

@@ -1601,7 +1601,7 @@ pub mod ocr {
     use jie_core::words::Row;
     use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel};
 
-    pub fn read_text(img: &Image, k: i32) -> Result<Vec<Row>> {
+    pub fn read_text(img: &Image, k: i32, english: bool) -> Result<Vec<Row>> {
         let mut out = Vec::new();
         for (top, part) in slices(img, 4000 / k) {
             let png = NSData::with_bytes(&encode_png(&part.resized(part.w * k, part.h * k), Effort::Instant)?);
@@ -1611,30 +1611,14 @@ pub mod ocr {
                 ask.setUsesLanguageCorrection(true);
                 // Otherwise letters lower than a 32nd of the picture are left out.
                 ask.setMinimumTextHeight(0.0);
-                // English first, or brackets and commas come out as wide as Chinese ones.
-                let langs = ["en-US", "zh-Hans", "zh-Hant", "ja-JP", "ko-KR"].map(NSString::from_str);
+                let mut langs = ["zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR"];
+                langs[..3].rotate_right(english as usize);
+                let langs = langs.map(NSString::from_str);
                 // Since macOS 13.
                 if objc2::msg_send![&ask, respondsToSelector: objc2::sel!(setAutomaticallyDetectsLanguage:)] {
                     ask.setAutomaticallyDetectsLanguage(true);
                 }
                 ask.setRecognitionLanguages(&NSArray::from_retained_slice(&langs));
-                #[cfg(debug_assertions)]
-                let way = std::env::var("JIE_VISION").unwrap_or_default();
-                #[cfg(debug_assertions)]
-                {
-                    if way.contains("plain") {
-                        ask.setUsesLanguageCorrection(false);
-                    }
-                    if way.contains("latin") {
-                        ask.setRecognitionLanguages(&NSArray::from_retained_slice(&[NSString::from_str("en-US")]));
-                    }
-                    if way.contains("first") {
-                        ask.setRecognitionLanguages(&NSArray::from_retained_slice(&["en-US", "zh-Hans", "zh-Hant"].map(NSString::from_str)));
-                    }
-                    if way.contains("auto") {
-                        ask.setAutomaticallyDetectsLanguage(true);
-                    }
-                }
                 let handler = VNImageRequestHandler::initWithData_options(VNImageRequestHandler::alloc(), &png, &NSDictionary::new());
                 let asks: Retained<NSArray<VNRequest>> = NSArray::from_slice(&[&***ask]);
                 handler.performRequests_error(&asks).map_err(|e| e.localizedDescription().to_string())?;
@@ -1652,7 +1636,7 @@ pub mod ocr {
                     };
                     let (text, all) = (plain(&t.string().to_string()), place(o.boundingBox()));
                     #[cfg(debug_assertions)]
-                    eprintln!("vision {way}: {:.2} {all:?} {text}", t.confidence());
+                    eprintln!("vision {k} {english}: {:.2} {all:?} {text}", t.confidence());
                     // Word by word, and a few Chinese characters at a time.
                     let mut row: Option<Row> = None;
                     for (from, word) in pieces(&text) {

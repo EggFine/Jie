@@ -239,26 +239,31 @@ pub fn read_text(img: &Image) -> Result<Vec<Row>> {
     // Recognisers are made for scanned paper, and screen text is small: enlarging helps.
     let fits = |k: &i32| img.w * k <= 8000 && (img.w * k) as i64 * (img.h * k) as i64 <= 24_000_000;
     let most = |k: i32| (1..=k).rev().find(fits).unwrap_or(1);
-    if !cfg!(windows) {
-        #[cfg(debug_assertions)]
-        if let Some(k) = std::env::var("JIE_VISION").ok().and_then(|v| v.chars().next()?.to_digit(10)) {
-            return read(img, k as i32).map(in_rows);
-        }
-        let mut rows = read(img, most(2))?;
-        // Small letters are easily overlooked, but not the same ones at another size.
+    #[cfg(target_os = "macos")]
+    {
+        // Chinese is read well only when it is asked for first, and everything else only when
+        // it is not. Small letters are easily overlooked, but not the same ones at another
+        // size.
+        let rows = read(img, most(2), false)?;
         let mut tall: Vec<i32> = rows.iter().map(|l| l.r.h).collect();
         jie_core::order(&mut tall, |h| *h as i64);
-        if cfg!(target_os = "macos") && tall.get(tall.len() / 2).is_none_or(|h| *h < 18) && most(3) > 2 {
-            rows.extend(read(img, 3)?);
-        }
-        return Ok(in_rows(rows));
+        let small = tall.get(tall.len() / 2).is_none_or(|h| *h < 18);
+        let more = read(img, most(if small { 3 } else { 2 }), true)?;
+        Ok(in_rows(jie_core::words::best_of(rows, more)))
     }
-    // This one is quick and choosy: a first look tells how small the text is.
-    let first = read(img, 1)?;
-    let mut tall: Vec<i32> = first.iter().map(|l| l.r.h).collect();
-    jie_core::order(&mut tall, |h| *h as i64);
-    let k = most(tall.get(tall.len() / 2).map_or(2, |h| (50 + h / 2) / h.max(&1)).clamp(1, 4));
-    Ok(in_rows(if k == 1 { first } else { read(img, k)? }))
+    #[cfg(target_os = "linux")]
+    {
+        read(img, most(2)).map(in_rows)
+    }
+    #[cfg(windows)]
+    {
+        // This one is quick and choosy: a first look tells how small the text is.
+        let first = read(img, 1)?;
+        let mut tall: Vec<i32> = first.iter().map(|l| l.r.h).collect();
+        jie_core::order(&mut tall, |h| *h as i64);
+        let k = most(tall.get(tall.len() / 2).map_or(2, |h| (50 + h / 2) / h.max(&1)).clamp(1, 4));
+        Ok(in_rows(if k == 1 { first } else { read(img, k)? }))
+    }
 }
 
 /// A picture file of any kind the system knows, whatever its name says.
