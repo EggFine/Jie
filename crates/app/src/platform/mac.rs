@@ -13,7 +13,7 @@ use jie_core::image::Image;
 use jie_core::input::{Button, Cursor, Input, Key, Mods, WinInfo};
 use jie_core::talk::json::{self, Json};
 use jie_core::text::{Fonts, System};
-use jie_core::ui::tr;
+use jie_core::ui::{Lang, tr};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
@@ -60,16 +60,22 @@ fn map_file(p: &str) -> Option<&'static [u8]> {
 }
 
 pub fn fonts() -> Fonts {
+    let own = match jie_core::ui::lang() {
+        Lang::Hant => ("STHeiti Light.ttc", 0),
+        Lang::Ja => ("ヒラギノ角ゴシック W3.ttc", 0),
+        _ => ("", 0),
+    };
     let list = [
         ("SFNS.ttf", 0),
         ("Helvetica.ttc", 0),
+        own,
         ("Hiragino Sans GB.ttc", 0),
         ("STHeiti Light.ttc", 1),
         ("Apple Color Emoji.ttc", 0),
         ("AppleSDGothicNeo.ttc", 0),
         ("Supplemental/Arial Unicode.ttf", 0),
     ];
-    let files = list.into_iter().filter_map(|(f, i)| Some((map_file(&format!("/System/Library/Fonts/{f}"))?, i)));
+    let files = list.into_iter().filter(|f| !f.0.is_empty()).filter_map(|(f, i)| Some((map_file(&format!("/System/Library/Fonts/{f}"))?, i)));
     Fonts::with(files, System { more: None, shape: Some(shape) })
 }
 
@@ -929,7 +935,9 @@ pub fn run(ask: Ask, resident: bool) -> Result<()> {
         quit: false,
     };
     with(|s| s.displays = displays());
-    let mut app = App::new(crate::store::load(), fonts(), resident);
+    let config = crate::store::load();
+    crate::store::speak(&config);
+    let mut app = App::new(config, fonts(), resident);
     autoreleasepool(|_| {
         app.start(&mut m);
         if ask != Ask::default() {
@@ -1734,7 +1742,11 @@ pub mod ocr {
                 ask.setUsesLanguageCorrection(true);
                 // Otherwise letters lower than a 32nd of the picture are left out.
                 ask.setMinimumTextHeight(0.0);
-                let mut langs = ["zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR"];
+                let mut langs = match jie_core::ui::lang() {
+                    Lang::Hant => ["zh-Hant", "zh-Hans", "en-US", "ja-JP", "ko-KR"],
+                    Lang::Ja => ["ja-JP", "zh-Hans", "en-US", "zh-Hant", "ko-KR"],
+                    _ => ["zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR"],
+                };
                 langs[..3].rotate_right(english as usize);
                 let langs = langs.map(NSString::from_str);
                 // Since macOS 13.

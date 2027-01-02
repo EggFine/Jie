@@ -357,7 +357,7 @@ impl App {
         if hide {
             let key = self.config.keys[JOBS.iter().position(|j| *j == Job::Record).unwrap_or(0)].map(|k| k.show());
             let text = match key {
-                Some(k) => format!("{} {k}{}", tr("按", "Press"), tr("，或点托盘图标，就录完", " or the tray icon to finish")),
+                Some(k) => fill(tr("按 {0}，或点托盘图标，就录完", "Press {0} or the tray icon to finish"), &[&k]),
                 None => tr("点一下托盘图标就录完", "Click the tray icon to finish").to_string(),
             };
             self.tell(b, Icon::Film, &text);
@@ -861,12 +861,9 @@ impl App {
                 self.replay = Some(Replay { number, child, to, about: About::default(), size });
                 self.show_clock(b);
                 let key = self.config.keys[JOBS.iter().position(|j| *j == Job::Replay).unwrap_or(0)].map(|k| k.show());
-                let text = if tr("zh", "") == "zh" {
-                    let how = key.map_or("从托盘菜单".into(), |k| format!("按 {k} "));
-                    format!("一直留着最近 {secs} 秒，{how}存下来")
-                } else {
-                    let how = key.unwrap_or_else(|| "the tray menu".into());
-                    format!("The last {secs} seconds are kept; {how} saves them")
+                let text = match &key {
+                    Some(k) => fill(tr("一直留着最近 {0} 秒，按 {1} 存下来", "The last {0} seconds are kept; {1} saves them"), &[&secs, k]),
+                    None => fill(tr("一直留着最近 {0} 秒，从托盘菜单存下来", "The last {0} seconds are kept; the tray menu saves them"), &[&secs]),
                 };
                 self.tell(b, Icon::Film, &text);
             }

@@ -8,6 +8,7 @@ use jie_core::image::Image;
 use jie_core::input::*;
 use jie_core::look::{Dress, Ground};
 use jie_core::text::Fonts;
+use jie_core::ui::Lang;
 use jie_core::words::{Page, Row};
 use std::rc::Rc;
 
@@ -74,7 +75,7 @@ fn main() {
     let img = decode_png(&std::fs::read(&a[1]).unwrap()).unwrap();
     let k: f32 = a.get(3).map_or(1.0, |s| s.parse().unwrap());
     jie_core::ui::set_dark(a.get(4).is_some_and(|s| s == "dark"));
-    jie_core::ui::set_english(a.get(5).is_some_and(|s| s == "en"));
+    jie_core::ui::set_lang(a.get(5).and_then(|s| Lang::read(s)).unwrap_or(Lang::Zh));
     let fonts = Rc::new(Fonts::new([font("sans-serif"), font("sans-serif:lang=zh-cn"), font("emoji")]));
     let (w, h) = (img.w, img.h);
     let shot = Shot::new(img, pt(0, 0), k);

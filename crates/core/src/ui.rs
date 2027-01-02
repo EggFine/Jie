@@ -4,23 +4,117 @@ use crate::canvas::{Canvas, Color, Mask, Path, mix, with_alpha};
 use crate::geom::Rect;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::fmt::Display;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-static ENGLISH: AtomicBool = AtomicBool::new(false);
+/// A language of the interface.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lang {
+    Zh,
+    /// Chinese as Taiwan writes it.
+    Hant,
+    Ja,
+    En,
+}
+
+impl Lang {
+    pub const ALL: [Lang; 4] = [Lang::Zh, Lang::Hant, Lang::Ja, Lang::En];
+
+    pub fn code(self) -> &'static str {
+        ["zh", "zh-Hant", "ja", "en"][self as usize]
+    }
+
+    /// As it calls itself.
+    pub fn name(self) -> &'static str {
+        ["简体中文", "繁體中文", "日本語", "English"][self as usize]
+    }
+
+    /// From how a system or a file names it, such as zh_TW.UTF-8.
+    pub fn read(s: &str) -> Option<Lang> {
+        let s = s.to_ascii_lowercase().replace('_', "-");
+        let full = ["hant", "-tw", "-hk", "-mo"].iter().any(|w| s.contains(w)) && !s.contains("hans");
+        match s.get(..2)? {
+            "zh" if full => Some(Lang::Hant),
+            "zh" => Some(Lang::Zh),
+            "ja" => Some(Lang::Ja),
+            "en" => Some(Lang::En),
+            _ => None,
+        }
+    }
+}
+
+static LANG: AtomicU8 = AtomicU8::new(0);
 static DARK: AtomicBool = AtomicBool::new(false);
 
-pub fn set_english(on: bool) {
-    ENGLISH.store(on, Ordering::Relaxed);
+pub fn set_lang(l: Lang) {
+    LANG.store(l as u8, Ordering::Relaxed);
+}
+
+pub fn lang() -> Lang {
+    Lang::ALL[LANG.load(Ordering::Relaxed) as usize]
 }
 
 pub fn set_dark(on: bool) {
     DARK.store(on, Ordering::Relaxed);
 }
 
-/// The interface speaks Chinese or English; both live side by side in the code.
+/// Chinese and English live side by side in the code. Traditional Chinese is turned out of the
+/// simplified, and Japanese lies in lang/ja.tsv.
 pub fn tr(zh: &'static str, en: &'static str) -> &'static str {
-    if ENGLISH.load(Ordering::Relaxed) { en } else { zh }
+    tr_in(lang(), zh, en)
+}
+
+pub fn tr_in(l: Lang, zh: &'static str, en: &'static str) -> &'static str {
+    match l {
+        Lang::Zh => zh,
+        Lang::Hant => full(zh),
+        Lang::Ja => japanese(zh, en).unwrap_or(en),
+        Lang::En => en,
+    }
+}
+
+/// Puts what it is given where {0}, {1} and so on stand.
+pub fn fill(text: &str, with: &[&dyn Display]) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('{') {
+        out += before;
+        let n = after.split_once('}').and_then(|(n, rest)| Some((with.get(n.parse::<usize>().ok()?)?, rest)));
+        if let Some((w, r)) = n {
+            out += &w.to_string();
+            rest = r;
+        } else {
+            out.push('{');
+            rest = after;
+        }
+    }
+    out + rest
+}
+
+fn full(zh: &'static str) -> &'static str {
+    static DONE: Mutex<Vec<(usize, &'static str)>> = Mutex::new(Vec::new());
+    let Ok(mut done) = DONE.lock() else { return zh };
+    // A text stands where it stands for as long as the program runs.
+    let at = zh.as_ptr() as usize ^ zh.len() << 48;
+    match done.binary_search_by_key(&at, |d| d.0) {
+        Ok(i) => done[i].1,
+        Err(i) => {
+            let new = Box::leak(crate::talk::hans::shown(zh).into_boxed_str());
+            done.insert(i, (at, new));
+            new
+        }
+    }
+}
+
+include!("key.rs");
+include!(concat!(env!("OUT_DIR"), "/ja.rs"));
+
+fn japanese(zh: &str, en: &str) -> Option<&'static str> {
+    let i = JA.binary_search_by_key(&ja_key(zh, en), |j| j.0).ok()?;
+    let from = JA[i].1 as usize;
+    JA_TEXT.get(from..from + JA[i].2 as usize)
 }
 
 /// Key names as this desktop writes them.

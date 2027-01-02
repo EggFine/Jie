@@ -171,7 +171,7 @@ impl Settings {
             let sub = if self.key_there {
                 tr("存在系统自带的密码柜里", "Kept in the system's own keyring")
             } else {
-                tr("会存进系统自带的密码柜，不写进文件", "Goes into the system's own keyring, never into a file")
+                tr("会存进系统自带的密码柜，不写进文件", "Goes into the keyring, never into a file")
             };
             v.push(l(What::TalkKey, tr("密钥", "Key"), sub, Ctl::Secret));
         }

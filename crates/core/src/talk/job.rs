@@ -29,8 +29,10 @@ pub const NEVER: [&str; 9] = ["1Password", "Bitwarden", "KeePassXC", "KeePass", 
 impl Talks {
     pub fn to(&self) -> &str {
         match self.to.as_str() {
-            "" if crate::ui::tr("zh", "") == "zh" => "zh-Hans",
-            "" => "en",
+            "" => match crate::ui::lang() {
+                crate::ui::Lang::Zh => "zh-Hans",
+                l => l.code(),
+            },
             t => t,
         }
     }

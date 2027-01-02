@@ -192,7 +192,7 @@ impl Editor {
         }
         if more && room > 0 {
             let left = lines.len() + 1 - room;
-            let note = if tr("zh", "") == "zh" { format!("还有 {left} 行") } else { format!("{left} more lines") };
+            let note = fill(tr("还有 {0} 行", "{0} more lines"), &[&left]);
             self.fonts.put(c, &note, (card.x + u(16.0)) as f32, top + (room as i32 - 1) * u(LINE), 12.5 * s, t.faint);
         }
         let _ = text;

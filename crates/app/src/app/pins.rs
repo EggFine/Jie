@@ -251,7 +251,7 @@ impl App {
         let mut m = Menu::new(scale);
         m.add(Icon::Camera, tr("截图", "Screenshot"), &key(0), Do::Job(Job::Shot));
         let secs = self.config.delay;
-        let late = if tr("zh", "") == "zh" { format!("{secs} 秒后截图") } else { format!("Screenshot in {secs} seconds") };
+        let late = fill(tr("{0} 秒后截图", "Screenshot in {0} seconds"), &[&secs]);
         m.add(Icon::Clock, &late, "", Do::LateShot);
         m.add(Icon::Desktop, tr("整个屏幕", "Whole screen"), &key(4), Do::Job(Job::Screen));
         m.add(Icon::Scroll, tr("长截图", "Scrolling capture"), &key(2), Do::Job(Job::Scroll));

@@ -11,7 +11,7 @@ use jie_core::geom::{Point, Rect, pt, rect};
 use jie_core::image::Image;
 use jie_core::input::{Button, Cursor, Input, Key, Mods, WinInfo};
 use jie_core::text::{Fonts, System};
-use jie_core::ui::tr;
+use jie_core::ui::{Lang, tr};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
@@ -80,8 +80,15 @@ pub fn time_of(ms: u64) -> [i32; 6] {
 }
 
 pub fn language() -> String {
-    // The low ten bits name the language, whatever the region.
-    if unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3FF == 0x04 { "zh".into() } else { "en".into() }
+    let id = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() };
+    // The low ten bits name the language, the others the region: Taiwan, Hong Kong and Macao.
+    match id & 0x3FF {
+        0x04 if matches!(id, 0x0404 | 0x0C04 | 0x1404 | 0x7C04) => "zh-Hant",
+        0x04 => "zh",
+        0x11 => "ja",
+        _ => "en",
+    }
+    .into()
 }
 
 pub fn is_dark() -> bool {
@@ -116,13 +123,19 @@ fn map_file(p: &Path) -> Option<&'static [u8]> {
 
 pub fn fonts() -> Fonts {
     let dir = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
-    let chinese = language() == "zh";
+    let lang = jie_core::ui::lang();
     let (latin, han) = ([("segoeui.ttf", 0), ("tahoma.ttf", 0)], [("msyh.ttc", 1), ("simhei.ttf", 0), ("simsun.ttc", 0)]);
+    let own: &[(&str, u32)] = match lang {
+        Lang::Hant => &[("msjh.ttc", 1), ("mingliu.ttc", 1)],
+        Lang::Ja => &[("YuGothM.ttc", 1), ("meiryo.ttc", 2), ("msgothic.ttc", 1)],
+        _ => &[],
+    };
     let mut list: Vec<(&str, u32)> = Vec::new();
     let pick = |names: &[(&'static str, u32)], list: &mut Vec<(&str, u32)>| {
         list.extend(names.iter().find(|n| dir.join(n.0).exists()));
     };
-    if chinese {
+    pick(own, &mut list);
+    if language().starts_with("zh") && lang != Lang::En {
         pick(&han, &mut list);
         pick(&latin, &mut list);
     } else {
@@ -753,7 +766,9 @@ pub fn run(ask: Ask, resident: bool) -> Result<()> {
         let _ = OleInitialize(None);
     }
     let mut w = Win::new(ask.out.is_none())?;
-    let mut app = App::new(crate::store::load(), fonts(), resident);
+    let config = crate::store::load();
+    crate::store::speak(&config);
+    let mut app = App::new(config, fonts(), resident);
     app.start(&mut w);
     if ask != Ask::default() {
         app.ask(&mut w, ask);
@@ -1545,17 +1560,24 @@ pub mod ocr {
     use windows::Media::Ocr::OcrEngine;
     use windows::Storage::Streams::DataWriter;
 
-    fn chinese() -> Option<OcrEngine> {
+    /// The one for the letters that the user reads, where those are not Latin.
+    fn for_reader() -> Option<OcrEngine> {
+        let want: &[&str] = match jie_core::ui::lang() {
+            Lang::Zh => &["zh-Hans", "zh"],
+            Lang::Hant => &["zh-Hant", "zh"],
+            Lang::Ja => &["ja"],
+            Lang::En => &[],
+        };
         let all = OcrEngine::AvailableRecognizerLanguages().ok()?;
-        let zh = all.into_iter().find(|l| l.LanguageTag().is_ok_and(|t| t.to_string_lossy().starts_with("zh")))?;
-        OcrEngine::TryCreateFromLanguage(&zh).ok()
+        let has = |w: &&str| all.clone().into_iter().find(|l| l.LanguageTag().is_ok_and(|t| t.to_string_lossy().starts_with(w)));
+        OcrEngine::TryCreateFromLanguage(&want.iter().find_map(has)?).ok()
     }
 
-    pub fn reads_chinese() -> bool {
+    pub fn is_for_reader() -> bool {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
-        chinese().is_some()
+        for_reader().is_some()
     }
 
     pub fn read_text(img: &Image, k: i32) -> Result<Vec<Row>> {
@@ -1569,8 +1591,7 @@ pub mod ocr {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
         // The Chinese one reads Latin letters too, the English one reads no Chinese.
-        let own = || OcrEngine::TryCreateFromUserProfileLanguages().ok();
-        let engine = if tr("zh", "") == "zh" { chinese().or_else(own) } else { own() }.ok_or_else(none)?;
+        let engine = for_reader().or_else(|| OcrEngine::TryCreateFromUserProfileLanguages().ok()).ok_or_else(none)?;
         let max = OcrEngine::MaxImageDimension().unwrap_or(2600) as i32;
         let k = k.min(max / img.w.max(1)).max(1);
         let mut out = Vec::new();

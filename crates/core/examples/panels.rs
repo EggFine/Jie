@@ -5,7 +5,7 @@ use jie_core::geom::pt;
 use jie_core::image::Image;
 use jie_core::panels::*;
 use jie_core::text::Fonts;
-use jie_core::ui::Icon;
+use jie_core::ui::{Icon, Lang};
 
 fn font(query: &str) -> (&'static [u8], u32) {
     let o = std::process::Command::new("fc-match").args(["-f", "%{file}\n%{index}", query]).output().unwrap();
@@ -18,7 +18,7 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let scale: f32 = a.get(2).map_or(1.0, |s| s.parse().unwrap());
     jie_core::ui::set_dark(a.iter().any(|s| s == "dark"));
-    jie_core::ui::set_english(a.iter().any(|s| s == "en"));
+    jie_core::ui::set_lang(a.iter().filter(|s| s.len() != 1).find_map(|s| Lang::ALL.into_iter().find(|l| l.code() == s)).unwrap_or(Lang::Zh));
     let f = Fonts::new([font("sans-serif"), font("sans-serif:lang=zh-cn")]);
     let save = |name: &str, (w, h): (i32, i32), paint: &dyn Fn(&mut Canvas)| {
         let mut img = Image::new(w, h);

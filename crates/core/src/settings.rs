@@ -13,7 +13,7 @@ use crate::look::{BLENDS, Dress, Ground, Look, Paper};
 use crate::panels::logo;
 use crate::talk::model::Model;
 use crate::text::Fonts;
-use crate::ui::{Icon, icon, theme, tr};
+use crate::ui::{Icon, Lang, icon, theme, tr};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -31,7 +31,7 @@ pub enum Page {
 
 mod talk;
 
-const PAGES: [Page; 8] = [Page::Keys, Page::Shot, Page::Look, Page::Film, Page::Talk, Page::Save, Page::History, Page::General];
+pub const PAGES: [Page; 8] = [Page::Keys, Page::Shot, Page::Look, Page::Film, Page::Talk, Page::Save, Page::History, Page::General];
 
 impl Page {
     fn name(self) -> &'static str {
@@ -226,7 +226,7 @@ pub struct Settings {
     pub tools: Vec<&'static str>,
     pub models: Vec<Model>,
     /// The finer points of translations instead of the usual ones.
-    more: bool,
+    pub more: bool,
     open: Option<talk::Open>,
     /// Name pattern, caption, programs to skip, name for a look; then those about translations.
     fields: Vec<Field>,
@@ -435,7 +435,7 @@ impl Settings {
                         Ctl::Buttons(vec![tr("打开", "Open").into(), tr("更改", "Change").into()]),
                     ),
                     l(What::Name, tr("文件名", "File name"), &sample, Ctl::Field(0)),
-                    l(What::Words, tr("点一下加进文件名", "Press to add to the name"), "", words),
+                    l(What::Words, tr("点一下加进文件名", "Add to the name"), "", words),
                     l(What::Format, tr("图片格式", "Format"), about, Ctl::Pick(kinds)),
                     l(
                         What::Half,
@@ -509,7 +509,18 @@ impl Settings {
                     )
                 };
                 vec![
-                    l(What::Language, tr("语言", "Language"), "", three(c.language, "中文", "English")),
+                    l(
+                        What::Language,
+                        tr("语言", "Language"),
+                        "",
+                        pick(&[
+                            (tr("跟随系统", "System"), c.language.is_none()),
+                            (Lang::Zh.name(), c.language == Some(Lang::Zh)),
+                            (Lang::Hant.name(), c.language == Some(Lang::Hant)),
+                            (Lang::Ja.name(), c.language == Some(Lang::Ja)),
+                            (Lang::En.name(), c.language == Some(Lang::En)),
+                        ]),
+                    ),
                     l(What::Theme, tr("外观", "Appearance"), "", three(c.theme, tr("浅色", "Light"), tr("深色", "Dark"))),
                     l(What::Autostart, tr("开机自动启动", "Start with the computer"), "", Ctl::Toggle(c.autostart)),
                     l(What::FileMenu, name, menu, if mac { Ctl::Buttons(Vec::new()) } else { Ctl::Toggle(c.file_menu) }),
@@ -953,7 +964,7 @@ impl Settings {
                 self.sure = true;
                 return Wish::Repaint;
             }
-            What::Language => c.language = choice,
+            What::Language => c.language = n.checked_sub(1).map(|n| Lang::ALL[n]),
             What::Theme => c.theme = choice,
             What::Autostart => c.autostart ^= true,
             What::FileMenu => c.file_menu ^= true,
@@ -1056,6 +1067,25 @@ impl Settings {
             _ => 0xFFE5484D,
         };
         f.put(c, &foot, (o.x + self.u(x)) as f32, y, 12.0 * s, ink);
+    }
+
+    /// Labels that run into what stands beside them, or are cut. Only for the tests.
+    #[cfg(debug_assertions)]
+    pub fn crowded(&self, f: &Fonts) -> Vec<String> {
+        let parts = self.parts(f);
+        let mut out = Vec::new();
+        for p in PAGES.iter().filter(|p| f.width(p.name(), 14.0 * self.scale) > (SIDE - 20.0 - 42.0) * self.scale) {
+            out.push(p.name().to_string());
+        }
+        for (i, l) in self.lines().iter().enumerate() {
+            let r = self.row(i);
+            let end = parts.iter().filter(|p| matches!(p.0, Set::Part(w, _) if w == l.what)).map(|p| p.1.x).min().unwrap_or(r.right());
+            let room = (end - r.x - self.u(8.0)) as f32;
+            if f.width(&l.label, 14.0 * self.scale) > room || f.width(&l.sub, 11.5 * self.scale) > room {
+                out.push(format!("{} / {}", l.label, l.sub));
+            }
+        }
+        out
     }
 
     fn paint_parts(&self, c: &mut Canvas, f: &Fonts, o: Point) {

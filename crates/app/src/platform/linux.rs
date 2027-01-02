@@ -8,7 +8,7 @@ use jie_core::geom::{Rect, rect};
 use jie_core::image::Image;
 use jie_core::input::Key;
 use jie_core::text::{Fonts, System};
-use jie_core::ui::tr;
+use jie_core::ui::{Lang, tr};
 use jie_core::words::Row;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -33,7 +33,14 @@ pub fn fonts() -> Fonts {
             found.push((file.to_string(), index));
         }
     };
-    let children: Vec<_> = ["sans-serif", "sans-serif:lang=zh-cn", "sans-serif:lang=ja", "sans-serif:lang=ko", "emoji"]
+    let mut ask = vec!["sans-serif", "sans-serif:lang=zh-cn", "sans-serif:lang=ja", "sans-serif:lang=ko", "emoji"];
+    // The same letter looks a little different in each of them.
+    match jie_core::ui::lang() {
+        Lang::Hant => ask.insert(1, "sans-serif:lang=zh-tw"),
+        Lang::Ja => ask.swap(1, 2),
+        _ => {}
+    }
+    let children: Vec<_> = ask
         .iter()
         .filter_map(|q| Command::new("fc-match").args(["-f", "%{file}\n%{index}", q]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok())
         .collect();
@@ -334,10 +341,21 @@ pub fn autostart(on: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn reads_chinese() -> bool {
+/// What tesseract calls the languages to look for, the reader's first.
+fn readable() -> [&'static str; 4] {
+    match jie_core::ui::lang() {
+        Lang::Hant => ["chi_tra", "eng", "chi_sim", "jpn"],
+        Lang::Ja => ["jpn", "eng", "chi_sim", "chi_tra"],
+        _ => ["chi_sim", "eng", "jpn", "chi_tra"],
+    }
+}
+
+/// What tesseract needs for the letters that the user reads.
+pub fn lacks() -> Option<&'static str> {
     let langs = Command::new("tesseract").arg("--list-langs").stderr(Stdio::null()).output();
     // Without tesseract there is a message of its own.
-    langs.map_or(true, |l| String::from_utf8_lossy(&l.stdout).contains("chi_"))
+    let have = String::from_utf8_lossy(&langs.ok()?.stdout).into_owned();
+    Some(readable()[0]).filter(|l| !have.lines().any(|h| h == *l))
 }
 
 /// Linux has no recognition of its own: use Tesseract when it is there.
@@ -348,7 +366,7 @@ pub fn read_text(img: &Image, k: i32) -> Result<Vec<Row>> {
     };
     let langs = Command::new("tesseract").arg("--list-langs").stderr(Stdio::null()).output().map_err(|_| missing())?;
     let have = String::from_utf8_lossy(&langs.stdout).into_owned();
-    let want: Vec<&str> = ["chi_sim", "eng", "jpn", "chi_tra"].into_iter().filter(|l| have.lines().any(|h| h == *l)).take(2).collect();
+    let want: Vec<&str> = readable().into_iter().filter(|l| have.lines().any(|h| h == *l)).take(2).collect();
     let lang = if want.is_empty() { "eng".into() } else { want.join("+") };
     // 4: rows over the whole width. Left to itself it takes single letters for dirt.
     let mut p = Command::new("tesseract")
@@ -605,6 +623,7 @@ pub fn run(ask: Ask, resident: bool) -> Result<()> {
         libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
     }
     let config = crate::store::load();
+    crate::store::speak(&config);
     let app = App::new(config, fonts(), resident);
     if on_wayland() { super::wayland::run(app, ask, listen) } else { super::x11::run(app, ask, listen) }
 }

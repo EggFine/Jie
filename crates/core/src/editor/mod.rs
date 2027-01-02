@@ -11,7 +11,7 @@ use crate::image::{Image, luma};
 use crate::input::{Action, Button, Cursor, Input, Key, Mods, Prefs, RowsAs, WinInfo};
 use crate::look::{Dress, Ground, Look, Paper, RATIOS};
 use crate::text::Fonts;
-use crate::ui::{self, CTRL, Icon, PIN, SWATCHES, icon, panel, panel_bounds, theme, tr};
+use crate::ui::{self, CTRL, Icon, PIN, SWATCHES, fill, icon, panel, panel_bounds, theme, tr};
 use crate::words::Spot;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
@@ -1704,10 +1704,7 @@ impl Editor {
                 self.annots.push(Rc::new(Annot::new(Kind::Hide { a, b, how: self.prefs.how }, color, size)));
             }
             self.active = None;
-            self.toast = Some(match tr("zh", "") {
-                "zh" => format!("盖住了 {n} 处，发出去之前自己再看一遍"),
-                _ => format!("Covered {n}. Look it over before you share it"),
-            });
+            self.toast = Some(fill(tr("盖住了 {0} 处，发出去之前自己再看一遍", "Covered {0}. Look it over before you share it"), &[&n]));
         }
         self.refresh();
     }

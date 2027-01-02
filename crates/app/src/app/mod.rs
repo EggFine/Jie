@@ -36,7 +36,7 @@ use jie_core::settings::{Page, Settings, Wish};
 use jie_core::shelf::{Book, Info};
 use jie_core::stitch::{Step, Stitcher};
 use jie_core::text::Fonts;
-use jie_core::ui::{self, ACCENT, Icon, tr};
+use jie_core::ui::{self, ACCENT, Icon, fill, tr};
 use jie_core::{secrets, words};
 use std::collections::HashMap;
 use std::io::Read;
@@ -328,10 +328,12 @@ impl App {
     }
 
     fn apply_look(&self) {
-        ui::set_english(match self.config.language {
-            Choice::Auto => !store::system_is_chinese(),
-            c => c == Choice::B,
-        });
+        let before = ui::lang();
+        store::speak(&self.config);
+        if ui::lang() != before {
+            // Each writes some of the same letters its own way.
+            self.fonts.renew(crate::platform::fonts());
+        }
         ui::set_dark(match self.config.theme {
             Choice::Auto => store::system_is_dark(),
             c => c == Choice::B,

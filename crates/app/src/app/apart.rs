@@ -1,13 +1,14 @@
 //! Work for a second copy of the program that ends afterwards: reading text and codes, and
 //! the picture formats of the system. What those load stays in memory for good otherwise.
 
-use crate::platform::{self, Result, lacks_chinese, read_text};
+use crate::platform::{self, Result, lacks_letters, read_text};
 use jie_core::bars::read_bars;
 use jie_core::codec::{decode_png, read_qr};
 use jie_core::cutter::Out;
 use jie_core::formats::Format;
 use jie_core::geom::{Rect, rect};
 use jie_core::image::Image;
+use jie_core::ui::Lang;
 use jie_core::words::{Page, Row};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -43,7 +44,7 @@ fn here(img: &Image) -> Said {
     codes.extend(read_bars(img));
     #[cfg(debug_assertions)]
     eprintln!("codes {codes:?}");
-    let mut said = Said { codes, note: lacks_chinese().map(String::from), ..Said::default() };
+    let mut said = Said { codes, note: lacks_letters(), ..Said::default() };
     match read_text(img) {
         // The squares of a code also read as letters, and the digits below a bar code are in it.
         Ok(rows) => said.rows = rows.into_iter().filter(|r| !said.codes.iter().any(|c| c.0.contains(r.r.center()))).collect(),
@@ -53,8 +54,13 @@ fn here(img: &Image) -> Said {
 }
 
 pub fn start(args: &[&str]) -> Result<Child> {
-    let language = if jie_core::ui::tr("zh", "") == "zh" { "zh" } else { "en" };
-    Ok(Command::new(std::env::current_exe()?).arg("--apart").arg(language).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?)
+    Ok(Command::new(std::env::current_exe()?)
+        .arg("--apart")
+        .arg(jie_core::ui::lang().code())
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?)
 }
 
 /// A picture as it goes from one process to the other.
@@ -210,7 +216,7 @@ fn write(said: &Said) -> String {
 
 /// The second copy: does one thing and says it on its standard output.
 pub fn serve(args: &[String]) {
-    jie_core::ui::set_english(args.first().is_none_or(|l| l != "zh"));
+    jie_core::ui::set_lang(args.first().and_then(|l| Lang::read(l)).unwrap_or(Lang::En));
     let words: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
     #[cfg(windows)]
     platform::win::settled();

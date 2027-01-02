@@ -13,7 +13,7 @@ use jie_core::talk::job::{Job, Talks};
 use jie_core::talk::json::{Json, n, obj, s};
 use jie_core::talk::model::{self, Model, No, Piece, Request, SERVICES, Setup, Way};
 use jie_core::talk::{lay, place};
-use jie_core::ui::{Icon, tr};
+use jie_core::ui::{Icon, fill, tr};
 use jie_core::words::Page;
 use std::io::{BufRead, BufReader, Write};
 use std::process::ChildStdin;
@@ -192,33 +192,24 @@ fn asked(job: &Job, m: &Means, picture: Option<Image>, tell: &dyn Fn(TalkNews)) 
 
 /// What went wrong, and what to do about it.
 pub fn reason(f: &Failure, c: &Setup) -> String {
-    let who = c.who();
-    let zh = tr("zh", "") == "zh";
-    match (f.0, zh) {
-        (No::NoTool, _) if c.is_apple() => f.1.clone(),
-        (No::NoTool, true) => format!("这台电脑上没找到 {who}，先装好它，再在终端里运行一次 {} 登录", c.command()),
-        (No::NoTool, false) => format!("{who} is not on this computer; install it and run {} once to sign in", c.command()),
-        (No::Key, true) if c.is_tool() => format!("{who} 还没登录，在终端里运行一次 {} 就能登录", c.command()),
-        (No::Key, false) if c.is_tool() => format!("{who} is not signed in; run {} once in a terminal", c.command()),
-        (No::Key, true) if f.1.is_empty() => format!("还没填 {who} 的密钥，在翻译设置里填"),
-        (No::Key, false) if f.1.is_empty() => format!("Enter a key for {who} in the settings"),
-        (No::Key, true) => format!("{who} 不认这个密钥，看看有没有填错"),
-        (No::Key, false) => format!("{who} does not take this key"),
-        (No::Money, true) => format!("{who} 的余额或额度用完了"),
-        (No::Money, false) => format!("The balance at {who} is used up"),
-        (No::Busy, true) => format!("{who} 现在很忙，过一会儿再试"),
-        (No::Busy, false) => format!("{who} is busy; try again in a moment"),
-        (No::NoModel, true) => format!("{who} 没有叫“{}”的模型，在翻译设置里换一个", c.model),
-        (No::NoModel, false) => format!("{who} has no model called {}", c.model),
-        (No::TooMuch, true) => "文字太多了，这个模型装不下，框小一点再试".into(),
-        (No::TooMuch, false) => "Too much text for this model; choose a smaller area".into(),
-        (No::Down, true) => format!("连不上 {who}，看看网络"),
-        (No::Down, false) => format!("{who} cannot be reached"),
-        (_, true) if f.1.is_empty() => format!("{who} 的回答看不懂，再试一次或换个模型"),
-        (_, false) if f.1.is_empty() => format!("The answer of {who} made no sense; try again or another model"),
-        (_, true) => format!("{who} 说：{}", f.1),
-        (_, false) => format!("{who} says: {}", f.1),
-    }
+    let (who, run) = (c.who(), c.command());
+    let text = match f.0 {
+        No::NoTool if c.is_apple() => return f.1.clone(),
+        No::NoTool => {
+            tr("这台电脑上没找到 {0}，先装好它，再在终端里运行一次 {1} 登录", "{0} is not on this computer; install it and run {1} once to sign in")
+        }
+        No::Key if c.is_tool() => tr("{0} 还没登录，在终端里运行一次 {1} 就能登录", "{0} is not signed in; run {1} once in a terminal"),
+        No::Key if f.1.is_empty() => tr("还没填 {0} 的密钥，在翻译设置里填", "Enter a key for {0} in the settings"),
+        No::Key => tr("{0} 不认这个密钥，看看有没有填错", "{0} does not take this key"),
+        No::Money => tr("{0} 的余额或额度用完了", "The balance at {0} is used up"),
+        No::Busy => tr("{0} 现在很忙，过一会儿再试", "{0} is busy; try again in a moment"),
+        No::NoModel => tr("{0} 没有叫“{2}”的模型，在翻译设置里换一个", "{0} has no model called {2}"),
+        No::TooMuch => tr("文字太多了，这个模型装不下，框小一点再试", "Too much text for this model; choose a smaller area"),
+        No::Down => tr("连不上 {0}，看看网络", "{0} cannot be reached"),
+        _ if f.1.is_empty() => tr("{0} 的回答看不懂，再试一次或换个模型", "The answer of {0} made no sense; try again or another model"),
+        _ => tr("{0} 说：{3}", "{0} says: {3}"),
+    };
+    fill(text, &[&who, &run, &c.model, &f.1])
 }
 
 // ---- in the process that asks ------------------------------------------------------------

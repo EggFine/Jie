@@ -219,12 +219,12 @@ impl App {
                 tr("今天", "Today").to_string()
             } else if t[..3] == yesterday[..3] {
                 tr("昨天", "Yesterday").to_string()
-            } else if tr("zh", "") != "zh" {
+            } else if jie_core::ui::lang() == jie_core::ui::Lang::En {
                 format!("{}-{:02}-{:02}", t[0], t[1], t[2])
             } else if t[0] == now[0] {
-                format!("{} 月 {} 日", t[1], t[2])
+                fill(tr("{0} 月 {1} 日", ""), &[&t[1], &t[2]])
             } else {
-                format!("{} 年 {} 月 {} 日", t[0], t[1], t[2])
+                fill(tr("{0} 年 {1} 月 {2} 日", ""), &[&t[0], &t[1], &t[2]])
             }
         };
         let one = |i: Info| {

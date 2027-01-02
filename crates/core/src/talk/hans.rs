@@ -376,6 +376,36 @@ pub fn turn(t: &str, full: bool, words: bool) -> String {
     out + &all(rest)
 }
 
+/// Words of Jie's own windows that Taiwan calls something else, before those in SAYS. A _ is a
+/// space.
+const SHOWN: &str = "托盘 系統匣 录像 錄影 识别 辨識 打码 遮蓋 打过码 遮蓋過 荧光笔 螢光筆 帧每秒 影格/秒 几帧 幾個影格 壁纸 桌布 桌面壁纸 桌布 二维码 QR碼 \
+密钥 金鑰 钥匙串 鑰匙圈 访达里 Finder_裡 画质 畫質 通用 一般 隐私与安全性 隱私權與安全性 隐私和安全性 隱私權與安全性 终端 終端機 恢复 還原 右键图片 在圖片上按右鍵 \
+点一下 按一下 光标 游標 高清屏 高解析度螢幕 字号 字級 预设 預設集 回车 _Enter_ 中转 轉送 证件号 證件號碼 双击或按 按兩下或按 文件在 檔案在 密码柜 密碼庫 命令 指令 \
+网页 網頁 退出 結束 合并请求 合併請求 放不了 播放不了 能放 能播放 软件名 軟體名稱 余额 餘額 自带 內建 联网 連網 拖动 拖曳 菜单栏 選單列 空格 空白鍵 添加 新增 谷歌 Google \
+苹果 Apple_ 列表 清單 邮箱 電子郵件 截不了屏 無法截圖 粘贴在这里 貼在這裡 ›_摄像头 ›_相機 上录屏 上錄製螢幕 桌面停了录屏 桌面停止了錄影 允许_Jie_录屏 允許_Jie_錄製螢幕 \
+正在录屏 正在錄影 录屏要 錄影要 点击 點按";
+
+/// A text of Jie's own windows for readers in Taiwan.
+pub fn shown(t: &str) -> String {
+    let words = SHOWN.replace(' ', "|").replace('_', " ");
+    let words: Vec<&str> = words.split('|').filter(|w| !w.is_empty()).collect();
+    let (mut out, mut plain, mut rest) = (String::new(), String::new(), t);
+    while let Some(c) = rest.chars().next() {
+        let word = words.as_chunks::<2>().0.iter().filter(|w| rest.starts_with(w[0])).max_by_key(|w| w[0].len());
+        if let Some(w) = word {
+            out += &turn(&plain, true, true);
+            plain.clear();
+            out += w[1];
+            rest = &rest[w[0].len()..];
+        } else {
+            plain.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    out += &turn(&plain, true, true);
+    out.replace('“', "「").replace('”', "」")
+}
+
 /// How many letters are of the one script and of the other; most are of both.
 pub fn leaning(t: &str) -> (usize, usize) {
     let (simple, full) = table();

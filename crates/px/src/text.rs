@@ -102,6 +102,14 @@ impl Fonts {
         }
     }
 
+    /// Go on with other fonts.
+    pub fn renew(&self, with: Fonts) {
+        self.faces.swap(&with.faces);
+        self.without.take();
+        self.asked.set(0);
+        self.forget();
+    }
+
     /// Drop the drawn letters kept for speed.
     pub fn forget(&self) {
         self.cache.take();

@@ -438,15 +438,15 @@ pub fn app_name(raw: &str) -> String {
     raw.into()
 }
 
-/// What to do about it when someone who reads Chinese has a recogniser that does not.
-pub fn lacks_chinese() -> Option<&'static str> {
-    if tr("zh", "") != "zh" {
+/// What to do about it when the recogniser does not know the letters that the user reads.
+pub fn lacks_letters() -> Option<String> {
+    if jie_core::ui::lang() == jie_core::ui::Lang::En {
         return None;
     }
     #[cfg(target_os = "linux")]
-    return (!linux::reads_chinese()).then_some("要认中文，还得装 tesseract 的中文包（chi_sim）");
+    return linux::lacks().map(|l| jie_core::ui::fill(tr("要认中文，还得装 tesseract 的中文包（{0}）", ""), &[&l]));
     #[cfg(windows)]
-    return (!win::ocr::reads_chinese()).then_some("系统里没有中文识别，可在 Windows 设置的“语言”里添加");
+    return (!win::ocr::is_for_reader()).then(|| tr("系统里没有中文识别，可在 Windows 设置的“语言”里添加", "").into());
     #[cfg(target_os = "macos")]
     None
 }

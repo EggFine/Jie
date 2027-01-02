@@ -6,6 +6,7 @@ use crate::geom::{Rect, rect};
 use crate::input::{Key, Mods, Prefs};
 use crate::look::{Dress, Look};
 use crate::talk::job::Talks;
+use crate::ui::Lang;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Choice {
@@ -173,7 +174,8 @@ pub struct Config {
     pub half: bool,
     pub save_copies: bool,
     pub autostart: bool,
-    pub language: Choice,
+    /// None is the one of the system.
+    pub language: Option<Lang>,
     pub theme: Choice,
     pub look: Look,
     pub looks: Vec<(String, Look)>,
@@ -221,7 +223,7 @@ impl Default for Config {
             half: false,
             save_copies: false,
             autostart: false,
-            language: Choice::Auto,
+            language: None,
             theme: Choice::Auto,
             look: Look::default(),
             looks: Vec::new(),
@@ -332,7 +334,7 @@ impl Config {
                 "guided" => c.guided = v == "yes",
                 "save_copies" => c.save_copies = v == "yes",
                 "autostart" => c.autostart = v == "yes",
-                "language" => c.language = Choice::read(v, "zh", "en"),
+                "language" => c.language = Lang::read(v),
                 "theme" => c.theme = Choice::read(v, "light", "dark"),
                 "tools" => {
                     c.prefs = Prefs::from_line(v);
@@ -389,7 +391,7 @@ impl Config {
         s += &format!("guided = {}\n", yes(self.guided));
         s += &format!("save_copies = {}\n", yes(self.save_copies));
         s += &format!("autostart = {}\n", yes(self.autostart));
-        s += &format!("language = {}\n", self.language.word("zh", "en"));
+        s += &format!("language = {}\n", self.language.map_or("auto", Lang::code));
         s += &format!("theme = {}\n", self.theme.word("light", "dark"));
         s += &format!("tools = {}\n", self.prefs.to_line());
         s += &format!("film = {}\n", self.film.to_line());

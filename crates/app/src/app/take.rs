@@ -2,7 +2,7 @@
 
 use crate::platform::{Result, Spec, film};
 use jie_core::geom::rect;
-use jie_core::ui::tr;
+use jie_core::ui::{fill, tr};
 use jie_film::take::{self, Plan};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -120,7 +120,7 @@ pub fn serve(words: &[&str]) -> Result<()> {
         let left = room(&plan.file);
         if left < ROOM.0 {
             let left = jie_core::film::size(left);
-            println!("no {} {left}{}", tr("磁盘只剩", "Only"), tr("，腾点地方再录", " are free on the disk; make some room first"));
+            println!("no {}", fill(tr("磁盘只剩 {0}，腾点地方再录", "Only {0} are free on the disk; make some room first"), &[&left]));
             return Ok(());
         }
         let (tx, file) = (tx.clone(), plan.file.clone());

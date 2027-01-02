@@ -2,6 +2,7 @@
 
 use jie_core::config::{Config, name_file};
 use jie_core::image::Image;
+use jie_core::ui::{Lang, set_lang, tr, tr_in};
 use std::path::PathBuf;
 
 pub fn home() -> PathBuf {
@@ -46,7 +47,14 @@ pub fn folder(c: &Config) -> PathBuf {
     if !c.folder.is_empty() {
         return PathBuf::from(&c.folder);
     }
-    pictures().join(jie_core::ui::tr("截图", "Screenshots"))
+    named(pictures(), ("截图", "Screenshots"))
+}
+
+/// The folder keeps the name it was made with when the language changes.
+fn named(at: PathBuf, (zh, en): (&'static str, &'static str)) -> PathBuf {
+    let all = Lang::ALL.map(|l| at.join(tr_in(l, zh, en)));
+    let own = at.join(tr(zh, en));
+    if own.exists() { own } else { all.into_iter().find(|f| f.exists()).unwrap_or(own) }
 }
 
 fn pictures() -> PathBuf {
@@ -80,7 +88,7 @@ pub fn film_folder(c: &Config) -> PathBuf {
     let videos = crate::platform::linux::user_folder("VIDEOS").unwrap_or_else(|| home().join("Videos"));
     #[cfg(not(target_os = "linux"))]
     let videos = home().join(if cfg!(windows) { "Videos" } else { "Movies" });
-    videos.join(jie_core::ui::tr("录屏", "Recordings"))
+    named(videos, ("录屏", "Recordings"))
 }
 
 pub fn new_film(c: &Config, a: &About, size: (i32, i32), ext: &str) -> PathBuf {
@@ -141,16 +149,18 @@ pub fn time_of(ms: u64) -> [i32; 6] {
     crate::platform::win::time_of(ms)
 }
 
-pub fn system_is_chinese() -> bool {
+fn system_language() -> String {
     #[cfg(windows)]
-    return crate::platform::win::language().starts_with("zh");
+    return crate::platform::win::language();
     #[cfg(target_os = "macos")]
-    return crate::platform::mac::language().starts_with("zh");
+    return crate::platform::mac::language();
     #[cfg(target_os = "linux")]
-    ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"]
-        .iter()
-        .find_map(|v| std::env::var(v).ok().filter(|s| !s.is_empty()))
-        .is_some_and(|s| s.starts_with("zh"))
+    ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|v| std::env::var(v).ok().filter(|s| !s.is_empty())).unwrap_or_default()
+}
+
+/// The language that the user chose, or that of the system. Fonts go by it.
+pub fn speak(c: &Config) {
+    set_lang(c.language.or_else(|| Lang::read(&system_language())).unwrap_or(Lang::En));
 }
 
 pub fn system_is_dark() -> bool {
