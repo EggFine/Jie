@@ -12,7 +12,7 @@ A small, fast tool for screenshots and screen recordings on Windows, macOS and L
 
 </div>
 
-One file: 1.84 MB on Windows, 2.8 MB on Linux, 3.65 MB on a Mac with both chips inside. Nothing to install, no interface framework. It stays offline unless you turn translation on, and then goes online only when you translate. Pure Rust, and every pixel of the interface is its own.
+One file: 1.92 MB on Windows, 2.95 MB on Linux, 4.1 MB on a Mac with both chips inside. Nothing to install, no interface framework. It stays offline unless you turn translation on, and then goes online only when you translate. Pure Rust, and every pixel of the interface is its own.
 
 > It is brand new and few people have used it. It has run for real on all three systems; [what was tried where](#systems) is listed below.
 
@@ -42,11 +42,11 @@ Measured on one Linux machine at 1920 × 1080 on 2 January 2027; times are the m
 
 | | Program | Idle memory | Start to ready | Already running |
 |---|---|---|---|---|
-| **Jie** | **2.8 MB** | **5.7 MB** | **54 ms** | **31 ms** |
+| **Jie** | **2.95 MB** | **5.6 MB** | **48 ms** | **32 ms** |
 | Flameshot 12.1.0 | 3 MB plus 22 MB of Qt | 34 MB | 120 ms | 110 ms |
 | ksnip 1.10.1 | 2.9 MB plus Qt | 108 MB | 111 ms | 55 ms |
 
-The other two come from the system's package source and are not their newest versions. Jie for Windows is 1.84 MB and takes 11.5 MB while it waits; on a Mac 3.65 MB and 9.8 MB. Recording and cutting run in a second copy of the program that ends afterwards, so the waiting one stays small. Every change is measured and fails above a limit; see [docs/SIZE.md](docs/SIZE.md).
+The other two come from the system's package source and are not their newest versions. Jie for Windows is 1.92 MB and takes 11.8 MB while it waits; on a Mac 4.1 MB and 9.9 MB. Recording and cutting run in a second copy of the program that ends afterwards, so the waiting one stays small. Every change is measured and fails above a limit; see [docs/SIZE.md](docs/SIZE.md).
 
 ## What others do better
 
@@ -68,6 +68,8 @@ It is off at first, and while it is off Jie connects to nothing. Turn it on in t
 Only the text that was read is sent. Mail addresses, phone and card numbers, identity numbers and keys are replaced by marks first and put back afterwards; they stay on your computer. Turn on “Let it see the picture” and the picture goes along, with those places covered. Recognisers make mistakes, so pictures of password managers are never sent, and you can add programs of your own.
 
 Keys are kept in the system's keyring (Windows Credential Manager, macOS Keychain, the Secret Service on Linux), never in a file, and go only to the address you entered. Without such a service on Linux a key is remembered until Jie quits. On a Mac the keychain asks again after each update, as Jie is not signed.
+
+None of this has been tried with a real account yet: asking and answering ran against a test service of our own and stand-ins for the command line tools, while going online, keeping keys and laying out the text ran on all three systems for real. If a service does not work for you, please open an issue.
 
 ## Systems
 

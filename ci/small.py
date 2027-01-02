@@ -7,6 +7,10 @@ LIMITS = {"linux": (3.5, 8.0), "windows": (3.0, 12.5), "mac": (5.0, 14.0)}
 
 exe, what = os.path.abspath(sys.argv[1]), sys.argv[2]
 size = os.path.getsize(exe) / 1e6
+# The translator of macOS is opened from a small library beside the program.
+beside = os.path.join(os.path.dirname(exe), "../Frameworks")
+if what == "mac" and os.path.isdir(beside):
+    size += sum(os.path.getsize(os.path.join(beside, f)) for f in os.listdir(beside)) / 1e6
 
 
 def waiting(pid):
