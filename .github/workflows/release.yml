@@ -1,24 +1,36 @@
+# Started by hand. Takes the files that the build workflow made from this very commit, looks at
+# them, and puts them into a draft that only the owners see. Nothing is public and no tag is
+# there until somebody presses "Publish release" on that draft.
 name: release
 on:
+  workflow_dispatch:
   push:
     branches: [release-try]
 permissions:
   contents: read
   actions: read
 jobs:
-  mac-door:
-    runs-on: macos-latest
+  draft:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - run: |
-          gh run download 53305081010 -n mac -D got
-          f=$(find got -name Jie.zip); mkdir x; xattr -w com.apple.quarantine "0083;67763f00;Safari;" "$f"
-          ditto -x -k "$f" x; xattr -w -r com.apple.quarantine "0083;67763f00;Safari;" x/Jie.app
-          codesign --verify --deep --strict -vv x/Jie.app 2>&1; codesign -dv x/Jie.app 2>&1 | head -8
-          spctl -a -vv -t exec x/Jie.app 2>&1 || true
-          sw_vers
-          open x/Jie.app & sleep 8; screencapture -x door.png || true; pgrep -l jie || echo "jie does not run"
-          sips -Z 1000 door.png >/dev/null; sips -s format jpeg door.png --out door.jpg >/dev/null
-          base64 -i door.jpg | fold -w 4000 | sed 's/^/PIC door /'
+      - uses: actions/checkout@v4
+      - name: Take what was built from this commit
+        run: |
+          run=$(gh api "repos/$GH_REPO/actions/workflows/build.yml/runs?head_sha=842d5c479e3c9df1613ef6860d879969dea25482&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
+          [ -n "$run" ] || { echo "build.yml has not finished well for $GITHUB_SHA yet"; exit 1; }
+          echo "built by run $run from $GITHUB_SHA"
+          gh run download "$run" -D got
+      - name: Look at the files and pack them
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "version=$version" >> "$GITHUB_ENV"
+          python3 packaging/release.py got out "docs/releases/$version.md"
+      - name: Start the Linux one from its package
+        run: |
+          mkdir try && tar -xzf out/jie-linux-x64.tar.gz -C try && try/jie-linux-x64/jie --version

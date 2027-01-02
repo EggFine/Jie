@@ -20,6 +20,9 @@ fn main() {
             println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{lib}.dll");
         }
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
+        // Of the C runtime only the part that Windows lacks is built in (.cargo/config.toml).
+        println!("cargo:rustc-link-arg-bins=/NODEFAULTLIB:libucrt.lib");
+        println!("cargo:rustc-link-arg-bins=/DEFAULTLIB:ucrt.lib");
         return;
     }
     let obj = out.join("jie.o");

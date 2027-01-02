@@ -1,0 +1,4 @@
+# Windows itself does not bring the runtime of Visual C++, and without it a program that wants it
+# does not start. This builds it in; build.rs leaves the larger half of it, which Windows has.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-Ctarget-feature=+crt-static"]
