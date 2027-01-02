@@ -16,6 +16,8 @@ pub enum Codec {
     /// Plain samples, 16 bits, low byte first.
     Pcm,
     Opus,
+    /// Sound kept whole, at about half the size.
+    Flac,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -34,7 +36,7 @@ pub struct Track {
 
 impl Track {
     fn is_sound(&self) -> bool {
-        matches!(self.codec, Codec::Aac | Codec::Pcm | Codec::Opus)
+        matches!(self.codec, Codec::Aac | Codec::Pcm | Codec::Opus | Codec::Flac)
     }
 }
 
@@ -389,6 +391,7 @@ impl<W: Write + Seek> Writer<W> {
             Codec::Aac => b"mp4a",
             Codec::Pcm => b"sowt",
             Codec::Opus => b"Opus",
+            Codec::Flac => b"fLaC",
         };
         bx(o, name, &mut |o| {
             o.extend([0, 0, 0, 0, 0, 0, 0, 1]);
@@ -406,6 +409,10 @@ impl<W: Write + Seek> Writer<W> {
                         o.extend([6, 1, 2]);
                     }),
                     Codec::Opus => bx(o, b"dOps", &mut |o| o.extend(&t.setup)),
+                    Codec::Flac => full(o, b"dfLa", 0, &mut |o| {
+                        o.extend([0x80, 0, 0, t.setup.len() as u8]);
+                        o.extend(&t.setup);
+                    }),
                     _ => {}
                 }
                 return;
@@ -454,6 +461,7 @@ fn usual(t: &Track) -> u64 {
     match t.codec {
         Codec::Aac => 1024,
         Codec::Opus => 960,
+        Codec::Flac => crate::flac::BLOCK as u64,
         Codec::Pcm => 1,
         _ => t.rate as u64 / 30,
     }

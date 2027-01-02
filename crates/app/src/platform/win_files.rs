@@ -117,7 +117,7 @@ impl IDropSource_Impl for Hand_Impl {
 
 /// Carry a file with the pointer. The shell could make the picture that goes with it, but
 /// takes its time to, and by then the button may be up again.
-pub fn drag(f: &Path, small: &Image) -> Result<bool> {
+pub fn drag(from: HWND, f: &Path, small: &Image) -> Result<bool> {
     unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(f.as_os_str()), None)?;
         let data: IDataObject = item.BindToHandler(None, &BHID_DataObject)?;
@@ -140,13 +140,26 @@ pub fn drag(f: &Path, small: &Image) -> Result<bool> {
         let way = std::env::var("JIE_DRAG").unwrap_or_default();
         #[cfg(not(debug_assertions))]
         let way = "";
-        if way != "keep" {
-            let _ = ReleaseCapture();
+        // A program in the background only hears of the mouse above its own windows, and the
+        // system takes that for a drag given up.
+        let front = GetForegroundWindow();
+        let (me, other) = (GetCurrentThreadId(), GetWindowThreadProcessId(front, None));
+        let joined = way == "join" && AttachThreadInput(me, other, true).as_bool();
+        if way != "join" {
+            let _ = SetForegroundWindow(from);
         }
+        #[cfg(debug_assertions)]
+        eprintln!("hand: front {front:?} now {:?} joined {joined}", GetForegroundWindow());
+        let _ = ReleaseCapture();
         let mut done = DROPEFFECT_NONE;
         let r = DoDragDrop(&data, &IDropSource::from(Hand), DROPEFFECT_COPY, &mut done);
         #[cfg(debug_assertions)]
         eprintln!("hand: {way} {r:?} {done:?} left {:x} {:x}", GetKeyState(1), GetAsyncKeyState(1));
+        if joined {
+            let _ = AttachThreadInput(me, other, false);
+        } else if done == DROPEFFECT_NONE {
+            let _ = SetForegroundWindow(front);
+        }
         r.ok()?;
         Ok(done != DROPEFFECT_NONE)
     }

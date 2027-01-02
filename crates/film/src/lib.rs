@@ -2,9 +2,11 @@
 //! and what is done to them afterwards. Nothing here knows about any desktop.
 
 pub mod bits;
+pub mod flac;
 pub mod h264;
 pub mod mp4;
 pub mod nal;
+pub mod read;
 pub mod yuv;
 
 pub type Result<T> = jie_core::codec::Result<T>;

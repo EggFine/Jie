@@ -1291,8 +1291,8 @@ impl Backend for Win {
         unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(f.as_os_str()), None, None, SW_SHOWNORMAL) };
     }
 
-    fn drag_out(&mut self, _: WinId, f: &Path, small: &Image) -> bool {
-        files::drag(f, small).unwrap_or_else(|e| {
+    fn drag_out(&mut self, id: WinId, f: &Path, small: &Image) -> bool {
+        files::drag(hwnd(id), f, small).unwrap_or_else(|e| {
             eprintln!("jie: {e}");
             false
         })

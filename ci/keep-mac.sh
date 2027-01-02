@@ -21,8 +21,10 @@ cliclick t:0 w:250; drag 150,330 170,340 190,350; cliclick t:f w:250 t:f w:250; 
 cliclick kp:return w:250; sleep 1; look corner; grep -aE 'ms$' err.txt | head -10; osascript -e 'clipboard info'
 echo "== what it reads there"
 "$J" ocr; sleep 1; drag 80,90 400,300 740,430; sleep 4; cliclick kd:cmd t:c ku:cmd w:250; sleep 0.5; pbpaste; cliclick kp:esc w:250 kp:esc w:250 kp:esc w:250
-"$J" quit; sleep 0.5; screencapture -x -R 80,90,660,340 t.png
-for v in 2 1 3 2plain 2latin 2first 2auto 1plain 1first 3plain; do JIE_VISION=$v "$J" ocr t.png 2> v.txt & V=$!; sleep 3; kill $V; grep -a vision v.txt; done
+echo; grep -aE 'vision|code' err.txt; "$J" quit; sleep 0.5
+printf '发布说明 2.4\n\n导出快了 3 倍，新用户会看到一页简短的引导。\n联系 sam.lee@example.com，电话 138 0013 8000\n订单 JX-20270102 已发货（顺丰），预计 1 月 5 日到\nlet total = items.iter().sum::<f32>() * 1.05;\n' > zh.txt; open -a TextEdit zh.txt; sleep 2; osascript -e 'tell application "TextEdit" to set bounds of window 1 to {60, 60, 760, 500}'; sleep 0.5
+screencapture -x -R 80,90,660,340 t.png; pic t.png chinese
+for v in 2 2first 2auto 2autofirst 3; do JIE_VISION=$v "$J" ocr t.png 2> v.txt & V=$!; sleep 3; kill $V; grep -a vision v.txt; done; osascript -e 'tell application "TextEdit" to close window 1'
 setup 'language = zh' 'thumb = 30'; open drop; sleep 1.5; osascript -e 'tell application "Finder" to set bounds of window 1 to {60, 80, 620, 480}'; sleep 0.8
 read -r W H < <(osascript -e 'tell application "Finder" to get bounds of window of desktop' | tr -d ',' | awk '{print $3, $4}'); echo "screen $W $H"
 stay; "$J" shot; sleep 1; drag 80,90 400,300 740,430; cliclick kp:return w:250; sleep 0.8

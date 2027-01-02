@@ -40,6 +40,8 @@ impl Said {
 fn here(img: &Image) -> Said {
     let mut codes = read_qr(img);
     codes.extend(read_bars(img));
+    #[cfg(debug_assertions)]
+    eprintln!("codes {codes:?}");
     let mut said = Said { codes, note: lacks_chinese().map(String::from), ..Said::default() };
     match read_text(img) {
         // The squares of a code also read as letters, and the digits below a bar code are in it.
