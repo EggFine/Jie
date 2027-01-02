@@ -418,7 +418,7 @@ define_class!(
                 });
                 if steps != 0.0 {
                     let m = mods(e.modifierFlags());
-                    self.send(Input::Wheel { at: self.at(), steps: steps as f32, mods: Mods { shift: m.shift || i == 1, ..m } });
+                    self.send(Input::Wheel { at: self.at(e), steps: steps as f32, mods: Mods { shift: m.shift || i == 1, ..m } });
                 }
             }
         }
@@ -570,19 +570,21 @@ impl View {
         push(Event::Input(self.ivars().id.get(), i));
     }
 
-    fn at(&self) -> Point {
-        with(|s| to_px(&s.displays, mouse()))
+    /// Where the pointer was when it happened. By now it may be elsewhere.
+    fn at(&self, e: &NSEvent) -> Point {
+        let p = e.CGEvent().map_or_else(mouse, |c| CGEvent::location(Some(&c)));
+        with(|s| to_px(&s.displays, p))
     }
 
     fn moved(&self, e: &NSEvent) {
-        self.send(Input::Move(self.at(), mods(e.modifierFlags())));
+        self.send(Input::Move(self.at(e), mods(e.modifierFlags())));
     }
 
     fn pressed(&self, e: &NSEvent, button: Button, down: bool) {
         // Control and click is the right button on a Mac.
         let f = e.modifierFlags();
         let button = if button == Button::Left && f.contains(NSEventModifierFlags::Control) { Button::Right } else { button };
-        let (at, mods) = (self.at(), mods(f));
+        let (at, mods) = (self.at(e), mods(f));
         with(|s| s.press = down.then(|| e.retain()));
         self.send(if down { Input::Down { at, button, clicks: e.clickCount().clamp(1, 9) as u8, mods } } else { Input::Up { at, button, mods } });
         let id = self.ivars().id.get();
