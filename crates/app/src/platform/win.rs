@@ -2,7 +2,7 @@
 
 use super::{Backend, Capture, Event, Paint, Result, Role, Skip, WinId};
 use crate::app::{App, Ask};
-use jie_core::canvas::Canvas;
+use jie_core::canvas::{Canvas, Mask};
 use jie_core::codec::{Effort, decode_dib, decode_png, encode_dib, encode_png};
 use jie_core::config::Hotkey;
 use jie_core::editor::Shot;
@@ -10,7 +10,7 @@ use jie_core::formats::{FORMATS, Format};
 use jie_core::geom::{Point, Rect, pt, rect};
 use jie_core::image::Image;
 use jie_core::input::{Button, Cursor, Input, Key, Mods, WinInfo};
-use jie_core::text::Fonts;
+use jie_core::text::{Fonts, System};
 use jie_core::ui::tr;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -130,7 +130,59 @@ pub fn fonts() -> Fonts {
         pick(&han, &mut list);
     }
     list.extend([("seguiemj.ttf", 0), ("YuGothM.ttc", 1), ("malgun.ttf", 0), ("seguisym.ttf", 0), ("simsunb.ttf", 0)]);
-    Fonts::new(list.into_iter().filter_map(|(f, i)| Some((map_file(&dir.join(f))?, i))))
+    Fonts::with(list.into_iter().filter_map(|(f, i)| Some((map_file(&dir.join(f))?, i))), System { more: None, shape: Some(shape) })
+}
+
+/// Letters that join or stack, as Windows itself sets them: drawn four times as large and
+/// made small again, which gives them the same soft edges as all the others.
+fn shape(word: &str, px: f32) -> Option<(Mask, f32)> {
+    const FINE: i32 = 4;
+    let name = match word.chars().next()? as u32 {
+        0x0900..=0x0DFF => w!("Nirmala UI"),
+        0x0E00..=0x0EFF | 0x1780..=0x17FF => w!("Leelawadee UI"),
+        0x0F00..=0x0FFF => w!("Microsoft Himalaya"),
+        0x1000..=0x109F => w!("Myanmar Text"),
+        _ => w!("Segoe UI"),
+    };
+    let text: Vec<u16> = word.encode_utf16().collect();
+    let size = (px * FINE as f32).round() as i32;
+    unsafe {
+        let font = CreateFontW(-size, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, 0, name);
+        if font.is_invalid() {
+            return None;
+        }
+        let screen = CreateCompatibleDC(None);
+        let old = SelectObject(screen, font.into());
+        let mut wide = SIZE::default();
+        let known = GetTextExtentPoint32W(screen, &text, &mut wide).as_bool();
+        SelectObject(screen, old);
+        let _ = DeleteDC(screen);
+        // Room for what hangs over on every side.
+        let (pad, up, down) = (px.ceil() as i32, (px * 1.6).ceil() as i32, px.ceil() as i32);
+        let r = rect(-pad, -up, wide.cx / FINE + 2 * pad + 1, up + down);
+        let s = known.then(|| Surface::new(r.w * FINE, r.h * FINE).ok()).flatten();
+        let mask = s.map(|s| {
+            let old = SelectObject(s.dc, font.into());
+            SetBkMode(s.dc, TRANSPARENT);
+            SetTextColor(s.dc, COLORREF(0xFF_FFFF));
+            // A comma at the end of an Arabic word belongs on its left.
+            let back = if jie_core::script::has_right(word) { TA_RTLREADING } else { TA_LEFT };
+            SetTextAlign(s.dc, TA_BASELINE | back);
+            let _ = TextOutW(s.dc, pad * FINE, up * FINE, &text);
+            let _ = GdiFlush();
+            SelectObject(s.dc, old);
+            let all = std::slice::from_raw_parts(s.px, (s.w * s.h) as usize);
+            let mut m = Mask::new(r);
+            for (i, a) in m.a.iter_mut().enumerate() {
+                let (x, y) = (i as i32 % r.w * FINE, i as i32 / r.w * FINE);
+                let sum: u32 = (0..FINE * FINE).map(|n| all[((y + n / FINE) * s.w + x + n % FINE) as usize] >> 8 & 0xFF).sum();
+                *a = (sum / (FINE * FINE) as u32) as u8;
+            }
+            m
+        });
+        let _ = DeleteObject(font.into());
+        Some((mask?, wide.cx as f32 / FINE as f32))
+    }
 }
 
 // ---- state the window procedure shares with the rest --------------------------------
@@ -274,6 +326,7 @@ fn key_of(vk: u32) -> Key {
         VK_NEXT => Key::PageDown,
         VK_SPACE => Key::Space,
         VK_SHIFT => Key::Shift,
+        VK_MENU => Key::Alt,
         VK_SNAPSHOT => Key::Print,
         VIRTUAL_KEY(f @ 0x70..=0x87) => Key::F((f - 0x6F) as u8),
         VIRTUAL_KEY(n @ 0x60..=0x69) => Key::Char((b'0' + (n - 0x60) as u8) as char),
@@ -309,7 +362,7 @@ fn vk_of(k: Key) -> Option<u32> {
             }
             (v & 0xFF) as u32
         }
-        Key::Shift | Key::Other => return None,
+        Key::Shift | Key::Alt | Key::Other => return None,
     })
 }
 
@@ -459,6 +512,8 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 input(Input::Key(Key::Print, mods()));
             } else if wp.0 as u32 == VK_SPACE.0 as u32 && !typing() {
                 input(Input::Lift(Key::Space));
+            } else if wp.0 as u32 == VK_MENU.0 as u32 {
+                input(Input::Lift(Key::Alt));
             }
             return LRESULT(0);
         }

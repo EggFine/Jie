@@ -1,0 +1,13 @@
+[package]
+name = "jie-px"
+description = "Pictures for Jie: drawing, letters, files, edge snapping, stitching"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout", "glyph-names"] }
+png = "0.18"
+rqrr = { version = "0.12", default-features = false }
+jpeg-encoder = { version = "0.7", default-features = false, features = ["std"] }

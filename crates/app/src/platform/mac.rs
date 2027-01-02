@@ -4,14 +4,15 @@
 use super::{Backend, Capture, Event, Paint, Result, Role, Skip, WinId};
 use crate::app::{App, Ask};
 use block2::RcBlock;
-use jie_core::canvas::Canvas;
+use jie_core::canvas::{Canvas, Mask};
 use jie_core::codec::{Effort, decode_png, encode_png};
 use jie_core::config::Hotkey;
 use jie_core::editor::Shot;
 use jie_core::geom::{Point, Rect, pt, rect};
 use jie_core::image::Image;
 use jie_core::input::{Button, Cursor, Input, Key, Mods, WinInfo};
-use jie_core::text::Fonts;
+use jie_core::talk::json::{self, Json};
+use jie_core::text::{Fonts, System};
 use jie_core::ui::tr;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol, ProtocolObject, Sel};
@@ -23,7 +24,7 @@ use objc2_foundation::*;
 use objc2_screen_capture_kit::{SCContentFilter, SCDisplay, SCScreenshotManager, SCShareableContent, SCStreamConfiguration, SCWindow};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::ffi::c_void;
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -68,7 +69,75 @@ pub fn fonts() -> Fonts {
         ("AppleSDGothicNeo.ttc", 0),
         ("Supplemental/Arial Unicode.ttf", 0),
     ];
-    Fonts::new(list.into_iter().filter_map(|(f, i)| Some((map_file(&format!("/System/Library/Fonts/{f}"))?, i))))
+    let files = list.into_iter().filter_map(|(f, i)| Some((map_file(&format!("/System/Library/Fonts/{f}"))?, i)));
+    Fonts::with(files, System { more: None, shape: Some(shape) })
+}
+
+#[link(name = "CoreText", kind = "framework")]
+unsafe extern "C" {
+    fn CTLineCreateWithAttributedString(text: &NSAttributedString) -> Option<NonNull<CFType>>;
+    fn CTLineGetTypographicBounds(line: &CFType, up: *mut f64, down: *mut f64, between: *mut f64) -> f64;
+    fn CTLineDraw(line: &CFType, c: &CGContext);
+}
+
+/// Letters that join or stack, as macOS itself sets them.
+fn shape(word: &str, px: f32) -> Option<(Mask, f32)> {
+    autoreleasepool(|_| unsafe {
+        let font = NSFont::systemFontOfSize(px as f64);
+        let font: &AnyObject = &font;
+        let look = NSDictionary::from_slices(&[NSFontAttributeName], &[font]);
+        let text = NSAttributedString::new_with_attributes(&NSString::from_str(word), &look);
+        let line = CFRetained::from_raw(CTLineCreateWithAttributedString(&text)?);
+        let wide = CTLineGetTypographicBounds(&line, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        // Room for what hangs over on every side.
+        let (pad, up, down) = (px.ceil() as i32, (px * 1.6).ceil() as i32, px.ceil() as i32);
+        let mut m = Mask::new(rect(-pad, -up, wide.ceil() as i32 + 2 * pad, up + down));
+        let (w, h) = (m.r.w as usize, m.r.h as usize);
+        // Nothing but coverage: one byte for each pixel.
+        let c = CGBitmapContextCreate(m.a.as_mut_ptr().cast(), w, h, 8, w, None, CGImageAlphaInfo::Only.0)?;
+        // It would make them bolder than all the letters that Jie draws itself.
+        CGContext::set_allows_font_smoothing(Some(&c), false);
+        CGContext::set_text_position(Some(&c), pad as f64, down as f64);
+        CTLineDraw(&line, &c);
+        drop(c);
+        Some((m, wide as f32))
+    })
+}
+
+// ---- the translator of the system ---------------------------------------------------------
+
+type Words =
+    unsafe extern "C" fn(*const c_char, *const c_char, *const c_char, *mut c_void, unsafe extern "C" fn(*mut c_void, i32, *const c_char)) -> i32;
+
+/// The library that stands for it lies beside the program. Older systems can't open it.
+fn words() -> Option<Words> {
+    let at = std::env::current_exe().ok()?.canonicalize().ok()?.parent()?.parent()?.join("Frameworks/words.dylib");
+    let at = CString::new(at.to_str()?).ok()?;
+    unsafe {
+        let h = libc::dlopen(at.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+        let f = if h.is_null() { return None } else { libc::dlsym(h, c"jie_words".as_ptr()) };
+        (!f.is_null()).then(|| std::mem::transmute::<*mut c_void, Words>(f))
+    }
+}
+
+/// Without opening it: that would bring all of it into the program that waits.
+pub fn has_own_words() -> bool {
+    let there = || Some(std::env::current_exe().ok()?.canonicalize().ok()?.parent()?.parent()?.join("Frameworks/words.dylib").is_file());
+    NSProcessInfo::processInfo().operatingSystemVersion().majorVersion >= 26 && there() == Some(true)
+}
+
+/// Translate texts of one language. 0 is well, 1 the languages have to be fetched first,
+/// 2 it doesn't know them, 3 this system has none, 4 something else.
+pub fn own_words(from: &str, to: &str, texts: &[&str], take: &mut dyn FnMut(usize, &str)) -> i32 {
+    unsafe extern "C" fn tell(whom: *mut c_void, n: i32, t: *const c_char) {
+        let (take, t) = unsafe { (&mut *whom.cast::<&mut dyn FnMut(usize, &str)>(), CStr::from_ptr(t).to_string_lossy()) };
+        if n < 0 { eprintln!("jie: {t}") } else { take(n as usize, &t) }
+    }
+    let Some(f) = words() else { return 3 };
+    let list = Json::List(texts.iter().map(|t| json::s(*t)).collect()).write();
+    let (Ok(a), Ok(b), Ok(c)) = (CString::new(from), CString::new(to), CString::new(list)) else { return 4 };
+    let mut take = take;
+    unsafe { f(a.as_ptr(), b.as_ptr(), c.as_ptr(), (&raw mut take).cast(), tell) }
 }
 
 // ---- screens -----------------------------------------------------------------------
@@ -461,6 +530,10 @@ define_class!(
         fn flags_changed(&self, e: &NSEvent) {
             if matches!(e.keyCode(), 56 | 60) && e.modifierFlags().contains(NSEventModifierFlags::Shift) {
                 self.send(Input::Key(Key::Shift, mods(e.modifierFlags())));
+            }
+            if matches!(e.keyCode(), 58 | 61) {
+                let down = e.modifierFlags().contains(NSEventModifierFlags::Option);
+                self.send(if down { Input::Key(Key::Alt, mods(e.modifierFlags())) } else { Input::Lift(Key::Alt) });
             }
         }
 

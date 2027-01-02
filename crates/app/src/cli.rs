@@ -17,6 +17,8 @@ pub const HELP: &str = "\
   jie replay          keep the last seconds from now on; once more to save them
   jie forget          no longer keep the last seconds
   jie ocr [FILE...]   read text, QR and bar codes from an area, or from pictures
+  jie translate [FILE...]
+                      put an area, or pictures, into another language in place
   jie pin [FILE...]   float pictures, or the clipboard, above other windows
   jie edit FILE       draw on a picture, or cut a recording
   jie history         what you captured before
@@ -56,6 +58,10 @@ pub fn parse(args: &[String]) -> Result<Ask, String> {
             "history" => a.job = Some(Job::History),
             "ocr" => {
                 a.job = Some(Job::Ocr);
+                pinning = true;
+            }
+            "translate" => {
+                a.job = Some(Job::Translate);
                 pinning = true;
             }
             "pin" => {
@@ -106,8 +112,24 @@ fn address(words: &str) -> Result<Ask, String> {
 /// Relative paths mean something only to the program they were given to.
 pub fn absolute(mut args: Vec<String>) -> Vec<String> {
     let known = [
-        "open", "shot", "window", "last", "screen", "scroll", "record", "replay", "forget", "ocr", "pin", "edit", "history", "settings", "solid",
-        "unpin", "quit",
+        "open",
+        "shot",
+        "window",
+        "last",
+        "screen",
+        "scroll",
+        "record",
+        "replay",
+        "forget",
+        "ocr",
+        "translate",
+        "pin",
+        "edit",
+        "history",
+        "settings",
+        "solid",
+        "unpin",
+        "quit",
     ];
     let mut after_out = false;
     for a in &mut args {

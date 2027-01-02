@@ -11,6 +11,7 @@ use crate::image::Image;
 use crate::input::{Button, Cursor, Input, Key, Mods};
 use crate::look::{BLENDS, Dress, Ground, Look, Paper};
 use crate::panels::logo;
+use crate::talk::model::Model;
 use crate::text::Fonts;
 use crate::ui::{Icon, icon, theme, tr};
 use std::rc::Rc;
@@ -22,12 +23,15 @@ pub enum Page {
     Shot,
     Look,
     Film,
+    Talk,
     Save,
     History,
     General,
 }
 
-const PAGES: [Page; 7] = [Page::Keys, Page::Shot, Page::Look, Page::Film, Page::Save, Page::History, Page::General];
+mod talk;
+
+const PAGES: [Page; 8] = [Page::Keys, Page::Shot, Page::Look, Page::Film, Page::Talk, Page::Save, Page::History, Page::General];
 
 impl Page {
     fn name(self) -> &'static str {
@@ -37,6 +41,7 @@ impl Page {
             Page::Shot => tr("截图", "Capture"),
             Page::Look => tr("美化", "Looks"),
             Page::Film => tr("录屏", "Recording"),
+            Page::Talk => tr("翻译", "Translation"),
             Page::Save => tr("保存", "Saving"),
             Page::History => tr("历史", "History"),
             Page::General => tr("通用", "General"),
@@ -49,6 +54,7 @@ impl Page {
             Page::Shot => Icon::Camera,
             Page::Look => Icon::Picture,
             Page::Film => Icon::Film,
+            Page::Talk => Icon::Translate,
             Page::Save => Icon::Save,
             Page::History => Icon::History,
             Page::General => Icon::Sliders,
@@ -81,6 +87,26 @@ pub enum What {
     FilmKeys,
     FilmPointer,
     FilmHevc,
+    TalkOn,
+    TalkTool,
+    TalkTo,
+    TalkSecond,
+    TalkService,
+    TalkHome,
+    TalkKey,
+    TalkModel,
+    TalkThink,
+    TalkSees,
+    TalkMore,
+    TalkWay,
+    TalkAddress,
+    TalkWarmth,
+    TalkMost,
+    TalkExtra,
+    TalkWords,
+    TalkNever,
+    /// The box above a long list.
+    Filter,
     Folder,
     Name,
     Words,
@@ -106,6 +132,8 @@ pub enum Set {
     Close,
     Page(Page),
     Part(What, u8),
+    /// A row of the list that is open.
+    Item(u16),
     /// Greeting: try it at once.
     Try,
     /// Greeting: give the permission macOS asks for.
@@ -132,6 +160,14 @@ pub enum Wish {
     Copy,
     Cut,
     Paste,
+    /// The page about translations came up, or another service was chosen.
+    Talk,
+    /// A key was typed; [`Settings::take_key`] has it.
+    KeepKey,
+    DropKey,
+    /// Which models there are.
+    Models,
+    TryTalk,
     /// Move the window.
     Drag,
 }
@@ -143,6 +179,12 @@ enum Ctl {
     Key(u8),
     Buttons(Vec<String>),
     Field(u8),
+    /// The box for a key, and the cross that forgets it.
+    Secret,
+    /// One of many, chosen from a list.
+    Drop(String),
+    /// Only to be read.
+    Note(String),
     Slide(f32),
     Blends,
     Presets,
@@ -176,8 +218,18 @@ pub struct Settings {
     pub locked: bool,
     pub note: String,
     pub paper: Option<Rc<Paper>>,
-    /// Name pattern, caption, programs to skip, name for a look.
-    fields: [Field; 4],
+    /// The note is good news.
+    pub good: bool,
+    /// The system keeps a key for the service.
+    pub key_there: bool,
+    /// Programs of this computer that can translate.
+    pub tools: Vec<&'static str>,
+    pub models: Vec<Model>,
+    /// The finer points of translations instead of the usual ones.
+    more: bool,
+    open: Option<talk::Open>,
+    /// Name pattern, caption, programs to skip, name for a look; then those about translations.
+    fields: Vec<Field>,
     dragging: Option<What>,
     sure: bool,
 }
@@ -204,12 +256,13 @@ const SIZES: [u32; 4] = [512, 2048, 10240, 0];
 
 impl Settings {
     pub fn new(scale: f32, config: Config, page: Page) -> Settings {
-        let fields = [
+        let mut fields = vec![
             Field::new(&config.name, "{date} {time}"),
             Field::new(&config.look.caption, tr("不写就没有", "None")),
             Field::new(&config.skip.join(", "), tr("软件名，用逗号隔开", "Program names, with commas")),
             Field::new("", tr("给它起个名字", "A name for it")),
         ];
+        fields.extend(talk::fields(&config));
         Settings {
             scale,
             config,
@@ -224,6 +277,12 @@ impl Settings {
             locked: false,
             note: String::new(),
             paper: None,
+            good: false,
+            key_there: false,
+            tools: Vec::new(),
+            models: Vec::new(),
+            more: false,
+            open: None,
             fields,
             dragging: None,
             sure: false,
@@ -355,6 +414,7 @@ impl Settings {
                     ),
                 ]
             }
+            Page::Talk => self.talk_lines(),
             Page::Save => {
                 let sample = name_file(&c.name, [2027, 1, 31, 14, 5, 9], tr("浏览器", "Browser"), tr("窗口标题", "Window title"), (1280, 720));
                 let sample = format!("{sample}.{}", c.format.ext());
@@ -476,6 +536,7 @@ impl Settings {
             Job::History => tr("打开历史", "Open the history"),
             Job::Record => tr("录屏，再按一次录完", "Record; again to finish"),
             Job::Replay => tr("存下刚过去的一段", "Save what just happened"),
+            Job::Translate => tr("翻译一块区域", "Translate an area"),
         };
         let sub = match (self.taken[i], self.by_desktop) {
             (false, _) => String::new(),
@@ -520,6 +581,18 @@ impl Settings {
                 }
                 Ctl::Key(k) => v.extend(self.key_parts(*k as usize, rect(r.x, y, r.w, h))),
                 Ctl::Field(_) => v.push((part(0), rect(right - self.u(300.0), y, self.u(300.0), h), String::new(), false)),
+                Ctl::Secret => {
+                    v.push((part(0), rect(right - self.u(300.0), y, self.u(300.0), h), String::new(), false));
+                    if self.key_there && !self.fields[talk::KEY].focus {
+                        v.push((part(1), rect(right - self.u(30.0), y, self.u(28.0), h), String::new(), false));
+                    }
+                }
+                Ctl::Drop(now) => {
+                    let text = f.fit(now, 250.0 * self.scale, 13.5 * self.scale);
+                    let w = (f.width(&text, 13.5 * self.scale) as i32 + self.u(44.0)).max(self.u(120.0));
+                    v.push((part(0), rect(right - w, y, w, h), text, false));
+                }
+                Ctl::Note(_) => {}
                 Ctl::Slide(_) => v.push((part(0), rect(right - self.u(300.0), y, self.u(300.0), h), String::new(), false)),
                 Ctl::Pick(all) => {
                     let ws: Vec<i32> = all.iter().map(|o| f.width(&o.0, 13.5 * self.scale) as i32 + self.u(24.0)).collect();
@@ -620,7 +693,7 @@ impl Settings {
 
     pub fn cursor(&self) -> Cursor {
         match self.hover {
-            Some(Set::Part(What::Caption | What::Name | What::Skip | What::SavePreset, _)) => Cursor::Text,
+            Some(Set::Part(w, 0)) if Self::field_of(w).is_some() => Cursor::Text,
             Some(_) => Cursor::Hand,
             None => Cursor::Arrow,
         }
@@ -632,12 +705,12 @@ impl Settings {
             What::Caption => 1,
             What::Skip => 2,
             What::SavePreset => 3,
-            _ => return None,
+            w => talk::KEY + talk::BOXES.iter().position(|b| *b == w)?,
         })
     }
 
     fn what_of(n: usize) -> What {
-        [What::Name, What::Caption, What::Skip, What::SavePreset][n]
+        *[What::Name, What::Caption, What::Skip, What::SavePreset].iter().chain(&talk::BOXES).nth(n).unwrap_or(&What::Name)
     }
 
     fn focus(&self) -> Option<usize> {
@@ -645,6 +718,9 @@ impl Settings {
     }
 
     fn field_rect(&self, n: usize, f: &Fonts) -> Rect {
+        if n == talk::FILTER {
+            return self.list().and_then(|l| l.1).unwrap_or(Rect::EMPTY);
+        }
         self.parts(f).iter().find(|p| p.0 == Set::Part(Self::what_of(n), 0)).map_or(Rect::EMPTY, |p| p.1)
     }
 
@@ -670,13 +746,17 @@ impl Settings {
             0 => self.config.name = if t.is_empty() { crate::config::NAME.into() } else { t },
             1 => self.config.look.caption = t,
             2 => self.config.skip = t.split([',', '，', '、']).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
-            _ => return Wish::Repaint,
+            3 => return Wish::Repaint,
+            _ => return self.talk_typed(n),
         }
         Wish::Changed
     }
 
     /// Everything that happens in the window; positions count from its corner.
     pub fn input(&mut self, i: &Input, f: &Fonts) -> Option<Wish> {
+        if self.open.is_some() {
+            return self.list_input(i, f);
+        }
         match i {
             Input::Move(p, _) => {
                 if let Some(w) = self.dragging {
@@ -691,16 +771,23 @@ impl Settings {
                 self.hover = hit;
                 self.listening = None;
                 self.note.clear();
+                // A key that was typed is kept as soon as something else is done.
+                let typed =
+                    self.fields[talk::KEY].focus && !self.fields[talk::KEY].text.is_empty() && !matches!(hit, Some(Set::Part(What::TalkKey, 0)));
                 for x in &mut self.fields {
                     x.focus = false;
                 }
                 let sure = std::mem::take(&mut self.sure);
+                if typed && !matches!(hit, Some(Set::Close)) {
+                    return Some(Wish::KeepKey);
+                }
                 let Some(hit) = hit else {
                     return Some(if at.y < self.u(TOP - 8.0) { Wish::Drag } else { Wish::Changed });
                 };
                 let wish = self.press(hit, sure, *at, f);
-                if let (Set::Part(w, 0), Some(n)) = (hit, self.focus()) {
-                    debug_assert_eq!(Self::field_of(w), Some(n));
+                if let (Set::Part(w, 0), Some(n)) = (hit, self.focus())
+                    && Self::field_of(w) == Some(n)
+                {
                     let r = self.field_rect(n, f);
                     self.fields[n].input(i, r, self.scale, f);
                 }
@@ -711,8 +798,7 @@ impl Settings {
             Input::Key(Key::Char('w'), m) if m.ctrl => Some(Wish::Close),
             Input::Key(Key::Tab, _) => {
                 let i = PAGES.iter().position(|p| *p == self.page)?;
-                self.page = PAGES[(i + 1) % PAGES.len()];
-                Some(Wish::Repaint)
+                Some(self.turn_to(PAGES[(i + 1) % PAGES.len()]))
             }
             _ => {
                 let n = self.focus()?;
@@ -721,6 +807,10 @@ impl Settings {
                     Typed::Nothing => Wish::Repaint,
                     Typed::Changed => self.field_changed(n),
                     Typed::Enter if n == 3 => self.keep_look(),
+                    Typed::Enter if n == talk::KEY => {
+                        self.fields[n].focus = false;
+                        if self.fields[n].text.trim().is_empty() { Wish::Repaint } else { Wish::KeepKey }
+                    }
                     Typed::Enter | Typed::Esc => {
                         self.fields[n].focus = false;
                         Wish::Repaint
@@ -731,6 +821,12 @@ impl Settings {
                 })
             }
         }
+    }
+
+    fn turn_to(&mut self, p: Page) -> Wish {
+        self.page = p;
+        self.more = false;
+        if p == Page::Talk { Wish::Talk } else { Wish::Repaint }
     }
 
     fn keep_look(&mut self) -> Wish {
@@ -766,15 +862,14 @@ impl Settings {
             Set::Close => return Wish::Close,
             Set::Try => return Wish::Try,
             Set::Allow => return Wish::Allow,
-            Set::Page(p) => {
-                self.page = p;
-                return Wish::Repaint;
-            }
+            Set::Page(p) => return self.turn_to(p),
+            Set::Item(_) => return Wish::Repaint,
             Set::Part(w, n) => (w, n as usize),
         };
         let c = &mut self.config;
         let choice = [Choice::Auto, Choice::A, Choice::B][n.min(2)];
         match what {
+            What::TalkTool => {}
             What::Job(k) if n == 0 => {
                 self.listening = Some(k as usize);
                 return Wish::Listen;
@@ -840,6 +935,10 @@ impl Settings {
             What::FilmKeys => c.film.keys ^= true,
             What::FilmPointer => c.film.pointer ^= true,
             What::FilmHevc => c.film.hevc ^= true,
+            What::TalkOn | What::TalkTo | What::TalkSecond | What::TalkService | What::TalkHome | What::TalkKey => return self.talk_press(what, n),
+            What::TalkModel | What::TalkThink | What::TalkSees | What::TalkMore | What::TalkWay => return self.talk_press(what, n),
+            What::TalkAddress | What::TalkWarmth | What::TalkMost | What::TalkExtra => return self.talk_press(what, n),
+            What::TalkWords | What::TalkNever | What::Filter => return self.talk_press(what, n),
             What::Folder => return if n == 0 { Wish::OpenFolder } else { Wish::Folder },
             What::Format => c.format = self.formats[n],
             What::Half => c.half ^= true,
@@ -920,27 +1019,43 @@ impl Settings {
                 f.put(c, &l.label, r.x as f32, y, px, t.text);
                 let room = match l.ctl {
                     Ctl::Toggle(_) => r.w - self.u(60.0),
-                    Ctl::Field(_) | Ctl::Slide(_) => r.w - self.u(312.0),
+                    Ctl::Field(_) | Ctl::Slide(_) | Ctl::Secret => r.w - self.u(312.0),
                     Ctl::Key(_) => r.w - self.u(210.0),
+                    Ctl::Note(_) => r.w - self.u(80.0),
                     _ => r.w - self.u(150.0),
                 };
+                if let Ctl::Note(text) = &l.ctl {
+                    let y = r.y + (r.h - f.metrics(13.0 * s).1 as i32) / 2;
+                    f.put(c, text, r.right() as f32 - f.width(text, 13.0 * s), y, 13.0 * s, t.faint);
+                }
                 let ink = if matches!(l.what, What::Job(k) if self.taken[k as usize]) && !self.by_desktop { 0xFFE5484D } else { t.faint };
                 f.put(c, &f.fit(&l.sub, room as f32, 11.5 * s), r.x as f32, y + lh - self.u(2.0), 11.5 * s, ink);
             }
         }
         self.paint_parts(c, f, o);
+        self.paint_list(c, f, o);
         c.frame(all, 1, mix(t.panel, t.text, 45));
         if self.page == Page::Welcome && self.note.is_empty() {
             return;
         }
         let foot = if self.note.is_empty() {
-            concat!("Jie ", env!("CARGO_PKG_VERSION")).to_string() + tr("，不联网，不收集任何东西", ", never goes online, collects nothing")
+            let word = if self.config.talks.on {
+                tr("，只在你要翻译时联网，不收集任何东西", ", goes online only to translate, collects nothing")
+            } else {
+                tr("，不联网，不收集任何东西", ", never goes online, collects nothing")
+            };
+            concat!("Jie ", env!("CARGO_PKG_VERSION")).to_string() + word
         } else {
             self.note.clone()
         };
         let x = if self.page == Page::Welcome { 40.0 } else { SIDE + 24.0 };
         let y = all.bottom() - self.u(if self.page == Page::Welcome { 92.0 } else { 32.0 });
-        f.put(c, &foot, (o.x + self.u(x)) as f32, y, 12.0 * s, if self.note.is_empty() { t.faint } else { 0xFFE5484D });
+        let ink = match (self.note.is_empty(), self.good) {
+            (true, _) => t.faint,
+            (_, true) => t.accent,
+            _ => 0xFFE5484D,
+        };
+        f.put(c, &foot, (o.x + self.u(x)) as f32, y, 12.0 * s, ink);
     }
 
     fn paint_parts(&self, c: &mut Canvas, f: &Fonts, o: Point) {
@@ -993,6 +1108,7 @@ impl Settings {
                     continue;
                 }
                 Set::Part(w, n) => (w, n as usize),
+                Set::Item(_) => continue,
             };
             let line = lines.iter().find(|l| l.what == what);
             match line.map(|l| &l.ctl) {
@@ -1021,6 +1137,24 @@ impl Settings {
                     let ty = r.y + (r.h - f.metrics(12.5 * s).1 as i32) / 2;
                     f.put(c, &show, r.right() as f32 - w, ty, 12.5 * s, t.faint);
                 }
+                Some(Ctl::Secret) if n == 1 => icon(c, Icon::Close, r, self.u(13.0), if hot { t.text } else { t.faint }),
+                Some(Ctl::Secret) => {
+                    let box_ = &self.fields[talk::KEY];
+                    box_.paint(c, r, s, f, hot);
+                    if self.key_there && box_.text.is_empty() && !box_.focus {
+                        c.fill_rrect(r, 7.0 * s, t.hover);
+                        f.put(c, "••••••••••••", (r.x + self.u(10.0)) as f32, r.y + (r.h - f.metrics(13.5 * s).1 as i32) / 2, 13.5 * s, t.text);
+                    }
+                }
+                Some(Ctl::Drop(_)) => {
+                    c.fill_rrect(r, 8.0 * s, if hot { t.line } else { t.hover });
+                    let y = r.y + (r.h - f.metrics(13.5 * s).1 as i32) / 2;
+                    f.put(c, &text, (r.x + self.u(14.0)) as f32, y, 13.5 * s, t.text);
+                    let (x, y) = ((r.right() - self.u(18.0)) as f32, r.center().y as f32);
+                    c.line(x - 4.0 * s, y - 2.0 * s, x, y + 2.0 * s, 1.5 * s, t.faint);
+                    c.line(x, y + 2.0 * s, x + 4.0 * s, y - 2.0 * s, 1.5 * s, t.faint);
+                }
+                Some(Ctl::Note(_)) => {}
                 Some(Ctl::Blends) => self.paint_blend(c, r, n, on, hot),
                 Some(Ctl::Buttons(_)) => plain(c, false),
                 Some(Ctl::Presets) if n >= 100 => icon(c, Icon::Close, r, self.u(13.0), if hot { t.text } else { t.accent }),
@@ -1185,8 +1319,15 @@ mod tests {
 
     #[test]
     fn every_page_can_be_used() {
+        use_every_page(Config::default());
+        let mut c = Config::default();
+        (c.talks.on, c.talks.setup.service, c.talks.setup.base) = (true, "qwen".into(), "https://a.b/v1".into());
+        use_every_page(c);
+    }
+
+    fn use_every_page(c: Config) {
         let f = Fonts::new([]);
-        let mut s = Settings::new(1.0, Config::default(), Page::Keys);
+        let mut s = Settings::new(1.0, c, Page::Keys);
         for p in PAGES {
             press(&mut s, &f, Set::Page(p));
             assert_eq!(s.page, p);

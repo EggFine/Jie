@@ -7,7 +7,7 @@ use jie_core::formats::Format;
 use jie_core::geom::{Rect, rect};
 use jie_core::image::Image;
 use jie_core::input::Key;
-use jie_core::text::Fonts;
+use jie_core::text::{Fonts, System};
 use jie_core::ui::tr;
 use jie_core::words::Row;
 use std::io::Write;
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Map a file into memory for good; pages load only when glyphs are used.
-fn map_file(path: &str) -> Option<&'static [u8]> {
+pub fn map_file(path: &str) -> Option<&'static [u8]> {
     use std::os::fd::AsRawFd;
     let f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len() as usize;
@@ -59,7 +59,8 @@ pub fn fonts() -> Fonts {
             }
         }
     }
-    Fonts::new(found.iter().filter_map(|(f, i)| Some((map_file(f)?, *i))))
+    let system = System { more: Some(super::letters::more), shape: Some(super::letters::shape) };
+    Fonts::with(found.iter().filter_map(|(f, i)| Some((map_file(f)?, *i))), system)
 }
 
 pub fn user_folder(what: &str) -> Option<PathBuf> {
@@ -341,7 +342,7 @@ pub fn reads_chinese() -> bool {
 
 /// Linux has no recognition of its own: use Tesseract when it is there.
 pub fn read_text(img: &Image, k: i32) -> Result<Vec<Row>> {
-    let png = encode_png(&img.resized(img.w * k, img.h * k), Effort::Instant)?;
+    let png = encode_png(&jie_core::clear::clear(img).resized(img.w * k, img.h * k), Effort::Instant)?;
     let missing = || -> Box<dyn std::error::Error + Send + Sync> {
         tr("识别文字要先装 tesseract，二维码不用装", "Install tesseract to read text; QR codes work without it").into()
     };
@@ -379,7 +380,8 @@ fn parse_tsv(tsv: &str, k: i32) -> Vec<Row> {
         let key = (n(2), n(3), n(4));
         let word = Row::word(rect(n(6) / k, n(7) / k, n(8) / k, n(9) / k), c[11]);
         match lines.last_mut() {
-            Some((k0, row)) if *k0 == key => row.join(word),
+            // It takes what stands side by side for one row, however far apart.
+            Some((k0, row)) if *k0 == key && word.r.x - row.r.right() < row.r.h.max(word.r.h) * 3 / 2 => row.join(word),
             _ => lines.push((key, word)),
         }
     }
@@ -425,6 +427,7 @@ pub fn key_from_syms(now: u32, latin: Option<u32>) -> Key {
         0xFF56 | 0xFF9B => Key::PageDown,
         0xFF61 => Key::Print,
         0xFFE1 | 0xFFE2 => Key::Shift,
+        0xFFE9 | 0xFFEA => Key::Alt,
         0x20 => Key::Space,
         0xFFBE..=0xFFD5 => Key::F((now - 0xFFBE + 1) as u8),
         _ => latin.and_then(char::from_u32).map_or(Key::Other, |c| Key::Char(c.to_ascii_lowercase())),

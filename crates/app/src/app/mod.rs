@@ -11,6 +11,8 @@ mod history;
 mod pins;
 mod scroll;
 mod take;
+mod talk;
+mod tools;
 mod windows;
 
 use crate::platform::{Backend, Event, Result, Role, Skip, WinId};
@@ -22,7 +24,7 @@ use cutter::{CutNews, Cutting};
 use film::{Filming, Replay};
 use jie_core::canvas::Canvas;
 use jie_core::config::{Choice, Config, Hotkey, JOBS, Job};
-use jie_core::editor::{Editor, Reading, hex, is_link};
+use jie_core::editor::{Editor, Reading, Told, hex, is_link};
 use jie_core::formats::Format;
 use jie_core::gallery::Gallery;
 use jie_core::geom::{Point, Rect, pt, rect};
@@ -36,12 +38,14 @@ use jie_core::stitch::{Step, Stitcher};
 use jie_core::text::Fonts;
 use jie_core::ui::{self, ACCENT, Icon, tr};
 use jie_core::{secrets, words};
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
+use talk::{For, Hold, PageNews, TalkNews};
 
 /// Set JIE_TRACE=1 to see where the time goes.
 pub fn trace(what: &str, since: std::time::Instant) {
@@ -113,6 +117,9 @@ struct Pin {
     grab: Option<(Point, Rect)>,
     /// Scaled copy of the picture, as shown.
     shown: Image,
+    /// Its translation while that is shown, else the original; and what it is made of.
+    other: Option<Image>,
+    told: Option<Box<Told>>,
 }
 
 struct Scrolling {
@@ -147,6 +154,7 @@ enum Do {
     PinSave,
     PinEdit,
     PinRead,
+    PinTalk,
     PinTurn,
     PinFlip,
     PinThrough,
@@ -179,6 +187,8 @@ enum Found {
     Lens(u32, LensNews),
     /// From the processes behind the cutting window.
     Cut(u32, CutNews),
+    Talk(For, TalkNews),
+    TalkPage(PageNews),
     /// What the system writes besides the formats of our own.
     Formats(Vec<Format>),
 }
@@ -244,6 +254,12 @@ pub struct App {
     threads: Vec<JoinHandle<()>>,
     copied: bool,
     quitting: bool,
+    /// For whom a translation is being made now, and what ends that.
+    talking: (Option<For>, Hold),
+    /// Keys that this computer has no place to keep, for as long as Jie runs; by host.
+    keys: HashMap<String, String>,
+    /// How to say how much to think, by model.
+    efforts: HashMap<String, usize>,
 }
 
 /// Which window a screenshot shows.
@@ -282,6 +298,9 @@ impl App {
             threads: Vec::new(),
             copied: false,
             quitting: false,
+            talking: Default::default(),
+            keys: HashMap::new(),
+            efforts: HashMap::new(),
         }
     }
 
@@ -485,6 +504,10 @@ impl App {
                 match apart::open(f) {
                     Ok(img) if a.edit => self.open_board(b, img, None, false),
                     Ok(img) if a.job == Some(Job::Ocr) => self.read_file(b, img),
+                    Ok(img) if a.job == Some(Job::Translate) => {
+                        self.open_board(b, img, None, false);
+                        self.carry_out(b, Action::Translate);
+                    }
                     Ok(img) => self.pin(b, img, None),
                     Err(e) => self.tell(b, Icon::Close, &format!("{}: {e}", f.display())),
                 }
@@ -503,6 +526,7 @@ impl App {
                     Job::Scroll => Some(Action::Scroll),
                     Job::Ocr => Some(Action::Ocr),
                     Job::Record => Some(Action::Record),
+                    Job::Translate => Some(Action::Translate),
                     _ => None,
                 };
                 if let Some(s) = &mut self.session {
@@ -650,6 +674,9 @@ impl App {
     }
 
     fn close_session(&mut self, b: &mut dyn Backend) {
+        if let Some(For::Shot(_)) = self.talking.0 {
+            self.talking.1.drop();
+        }
         if let Some(mut s) = self.session.take() {
             for (w, _) in s.wins {
                 b.close(w);
@@ -826,7 +853,7 @@ impl App {
                 self.begin_film(b, area, about, window);
             }
             Action::Ocr | Action::Cover => {
-                let (img, at) = (s.editor.plain(), s.editor.selection());
+                let (img, at) = (s.editor.plain(false), s.editor.selection());
                 s.editor.quick = None;
                 s.editor.say(if a == Action::Ocr { tr("正在识别…", "Reading…") } else { tr("正在找…", "Looking…") });
                 self.ticket += 1;
@@ -837,6 +864,30 @@ impl App {
                     wake();
                 });
                 self.repaint(b);
+            }
+            Action::Translate => self.translate(b, None),
+            Action::Into(to) => {
+                // What was chosen once is chosen for the next time too.
+                if self.config.talks.to() != to {
+                    if self.config.talks.second() == to {
+                        self.config.talks.second = self.config.talks.to().into();
+                    }
+                    self.config.talks.to = to.into();
+                    store::save(&self.config);
+                }
+                self.translate(b, Some(to));
+            }
+            Action::Word(old, new) => {
+                let words = &mut self.config.talks.words;
+                words.retain(|w| w.0 != old);
+                words.push((old, new));
+                store::save(&self.config);
+                s.editor.say(tr("记住了，以后都这样译", "Remembered for every translation"));
+                self.repaint(b);
+            }
+            Action::TalkSettings => {
+                self.close_session(b);
+                self.open_settings(b, Page::Talk);
             }
             Action::CopyText(t, ends) => {
                 let ok = b.copy_text(&t).is_ok();
@@ -1005,7 +1056,9 @@ impl App {
     }
 
     fn collect(&mut self, b: &mut dyn Backend) {
+        let mut talks = false;
         while let Ok(f) = self.found.1.try_recv() {
+            talks |= matches!(f, Found::Talk(..));
             match f {
                 Found::Text(t, said) if t == self.ticket => {
                     let Some(s) = &mut self.session else { continue };
@@ -1061,7 +1114,12 @@ impl App {
                 Found::Cut(n, news) => self.cut_news(b, n, news),
                 Found::Lens(n, news) => self.lens_news(b, n, news),
                 Found::Formats(v) => self.formats_known(b, v),
+                Found::Talk(whom, n) => self.talk_news(b, whom, n),
+                Found::TalkPage(n) => self.talk_page_news(b, n),
             }
+        }
+        if talks {
+            self.talk_settled(b);
         }
     }
 

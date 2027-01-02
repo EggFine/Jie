@@ -19,12 +19,16 @@ use std::path::{Path, PathBuf};
 mod beside;
 #[cfg(target_os = "linux")]
 mod cast;
+#[cfg(unix)]
+mod curl;
 #[cfg(target_os = "linux")]
 mod dbus;
 #[cfg(target_os = "linux")]
 mod evdev;
 #[cfg(target_os = "linux")]
 mod ffmpeg;
+#[cfg(target_os = "linux")]
+mod letters;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "macos")]
@@ -33,10 +37,13 @@ pub mod mac;
 mod tray;
 #[cfg(target_os = "linux")]
 mod v4l;
+pub mod vault;
 #[cfg(target_os = "linux")]
 mod wayland;
 #[cfg(windows)]
 pub mod win;
+#[cfg(windows)]
+mod win_net;
 #[cfg(target_os = "linux")]
 mod wire;
 #[cfg(target_os = "linux")]
@@ -50,6 +57,19 @@ pub use linux::film;
 pub use mac::film;
 #[cfg(windows)]
 pub use win::film;
+
+#[cfg(unix)]
+pub use curl::fetch;
+#[cfg(windows)]
+pub use win_net::fetch;
+
+/// The translator that the system brings along.
+#[cfg(target_os = "macos")]
+pub use mac::{has_own_words, own_words};
+#[cfg(not(target_os = "macos"))]
+pub fn has_own_words() -> bool {
+    false
+}
 
 #[cfg(test)]
 mod film_tests;

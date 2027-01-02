@@ -1,7 +1,7 @@
 name: try on real machines
 on:
   push:
-    branches: [real-machines, batch-1, batch-2]
+    branches: [real-machines, batch-1, batch-2, batch-3]
 concurrency:
   group: try-${{ github.ref_name }}
   cancel-in-progress: true
@@ -20,7 +20,9 @@ jobs:
           restore-keys: win-${{ hashFiles('Cargo.lock') }}
       - run: cargo build --release --config profile.release.debug-assertions=true
       - run: powershell -ExecutionPolicy Bypass -File ci/keep-windows.ps1
-        if: github.ref_name != 'batch-2'
+        if: github.ref_name != 'batch-2' && github.ref_name != 'batch-3'
+      - run: powershell -ExecutionPolicy Bypass -File ci/talk-windows.ps1
+        if: always() && (github.ref_name == 'batch-3' || github.ref_name == 'real-machines')
       - run: cargo test -p jie there_and_back -- --nocapture --test-threads=1
         if: always() && github.ref_name == 'batch-2'
         env: { JIE_OUT: "${{ github.workspace }}" }
@@ -45,7 +47,9 @@ jobs:
       - run: cargo build --release --config profile.release.debug-assertions=true && packaging/mac-app.sh . target/release/jie
       - run: brew install cliclick
       - run: ci/keep-mac.sh
-        if: github.ref_name != 'batch-2'
+        if: github.ref_name != 'batch-2' && github.ref_name != 'batch-3'
+      - run: ci/talk-mac.sh
+        if: always() && (github.ref_name == 'batch-3' || github.ref_name == 'real-machines')
       - run: cargo test -p jie there_and_back -- --nocapture --test-threads=1
         if: always() && github.ref_name == 'batch-2'
         env: { JIE_OUT: "${{ github.workspace }}" }

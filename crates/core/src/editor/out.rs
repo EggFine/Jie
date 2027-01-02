@@ -49,18 +49,40 @@ impl Editor {
         }
     }
 
-    fn lay_base(&self, c: &mut Canvas, r: Rect) {
+    /// `old`: without a translation, if there is one.
+    fn lay_base(&self, c: &mut Canvas, r: Rect, old: bool) {
         c.clear(r, 0xFF000000);
-        for s in &self.shots {
-            c.blit(&s.img, pt(s.rect.x, s.rect.y));
+        let was = self.talk.as_ref().filter(|_| old).map(|t| t.was());
+        for (i, s) in self.shots.iter().enumerate() {
+            c.blit(was.map_or(&s.img, |w| &w[i]), pt(s.rect.x, s.rect.y));
         }
     }
 
     /// One area with everything drawn on it.
     fn flat(&self, r: Rect) -> Image {
+        let new = self.flat_of(r, false);
+        if !self.talk.as_ref().is_some_and(|t| t.is_both()) {
+            return new;
+        }
+        // The original goes first, where reading starts; tall ones side by side.
+        let old = self.flat_of(r, true);
+        let gap = (10.0 * self.scale()) as i32;
+        let beside = r.w <= r.h * 2;
+        let (w, h) = if beside { (r.w * 2 + gap, r.h) } else { (r.w, r.h * 2 + gap) };
+        let mut all = Image::filled(w, h, 0xFFFFFFFF);
+        all.blit(&old, 0, 0);
+        if beside {
+            all.blit(&new, r.w + gap, 0)
+        } else {
+            all.blit(&new, 0, r.h + gap)
+        }
+        all
+    }
+
+    pub(super) fn flat_of(&self, r: Rect, old: bool) -> Image {
         let mut img = Image::new(r.w, r.h);
         let mut c = Canvas::on(&mut img, pt(r.x, r.y));
-        self.lay_base(&mut c, r);
+        self.lay_base(&mut c, r, old);
         self.paint_drawings(&mut c, false);
         img
     }
@@ -103,11 +125,12 @@ impl Editor {
     }
 
     /// The selection without any drawings, for recognition. What is covered stays covered.
-    pub fn plain(&self) -> Image {
+    /// `old`: without a translation too.
+    pub fn plain(&self, old: bool) -> Image {
         let r = self.sel;
         let mut img = Image::new(r.w, r.h);
         let mut c = Canvas::on(&mut img, pt(r.x, r.y));
-        self.lay_base(&mut c, r);
+        self.lay_base(&mut c, r, old);
         self.paint_covers(&mut c);
         img
     }
@@ -123,7 +146,7 @@ impl Editor {
     /// For the history: pictures whose drawings can be changed again, except for covers.
     pub fn keep(&self) -> Vec<Kept> {
         let one = |r: Rect| {
-            let pic = self.flat(r);
+            let pic = self.flat_of(r, false);
             let near = |a: &&Rc<Annot>| a.bounds(Some(&self.fonts)).intersects(&r) && !matches!(a.kind, Kind::Hide { .. } | Kind::HideBrush { .. });
             let mut drawn: Vec<Rc<Annot>> = self.annots.iter().filter(near).cloned().collect();
             if drawn.is_empty() {
@@ -136,7 +159,7 @@ impl Editor {
             for a in &drawn {
                 let b = if spot { r } else { a.bounds(Some(&self.fonts)).intersect(&r) };
                 c.with_clip(b, |c| {
-                    self.lay_base(c, b);
+                    self.lay_base(c, b, false);
                     self.paint_covers(c);
                 });
             }

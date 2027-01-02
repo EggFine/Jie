@@ -21,7 +21,19 @@ impl App {
         match b.open(Role::Pin, r) {
             Ok(win) => {
                 b.cursor(win, Cursor::Move);
-                self.pins.push(Pin { win, img, r, zoom, opacity: 1.0, through: false, hover: r.contains(b.pointer()), grab: None, shown });
+                self.pins.push(Pin {
+                    win,
+                    img,
+                    r,
+                    zoom,
+                    opacity: 1.0,
+                    through: false,
+                    hover: r.contains(b.pointer()),
+                    grab: None,
+                    shown,
+                    other: None,
+                    told: None,
+                });
                 self.paint_pin(b, self.pins.len() - 1);
             }
             Err(e) => self.tell(b, Icon::Close, &format!("{} {e}", tr("贴图失败：", "Could not pin:"))),
@@ -100,6 +112,7 @@ impl App {
                     Key::Char('c') => Do::PinCopy,
                     Key::Char('s') => Do::PinSave,
                     Key::Char('e') | Key::Space => Do::PinEdit,
+                    Key::Char('t') => Do::PinTalk,
                     Key::Char('1') => Do::PinTurn,
                     Key::Char('2') => Do::PinFlip,
                     Key::Char('0') => Do::PinSize,
@@ -122,7 +135,7 @@ impl App {
         }
     }
 
-    fn pin_zoom(&mut self, b: &mut dyn Backend, n: usize, z: f32, at: Point) {
+    pub(super) fn pin_zoom(&mut self, b: &mut dyn Backend, n: usize, z: f32, at: Point) {
         let p = &mut self.pins[n];
         let (w, h) = (((p.img.w as f32 * z).round() as i32).max(1), ((p.img.h as f32 * z).round() as i32).max(1));
         // Keep the spot under the pointer where it is.
@@ -163,8 +176,12 @@ impl App {
                 self.open_board(b, img, None, false);
                 self.carry_out(b, Action::Ocr);
             }
+            Do::PinTalk => self.pin_translate(b, n),
             Do::PinTurn | Do::PinFlip => {
-                p.img = if what == Do::PinTurn { p.img.rotate_cw() } else { p.img.flip_h() };
+                let turn = |i: &mut Image| *i = if what == Do::PinTurn { i.rotate_cw() } else { i.flip_h() };
+                turn(&mut p.img);
+                p.other.as_mut().map(turn);
+                p.told = None;
                 let c = p.r.center();
                 let z = p.zoom;
                 if what == Do::PinTurn {
@@ -214,6 +231,9 @@ impl App {
         m.add(Icon::Save, tr("保存", "Save"), "S", Do::PinSave);
         m.add(Icon::Pen, tr("标注", "Draw on it"), "E", Do::PinEdit);
         m.add(Icon::Ocr, tr("识别文字和二维码", "Read text and QR codes"), "", Do::PinRead);
+        // Which of the two is shown cannot be told from the picture, so the word names both.
+        let word = if p.other.is_some() { tr("原文和译文切换", "Original or translation") } else { tr("翻译", "Translate") };
+        m.add(Icon::Translate, word, "T", Do::PinTalk);
         m.add(Icon::Turn, tr("右转 90 度", "Turn right"), "1", Do::PinTurn).split = true;
         m.add(Icon::Flip, tr("左右翻转", "Mirror"), "2", Do::PinFlip);
         let zoom = format!("{} {}%", tr("恢复原大小，现在", "Actual size, now"), (p.zoom * 100.0).round());
@@ -236,6 +256,7 @@ impl App {
         m.add(Icon::Desktop, tr("整个屏幕", "Whole screen"), &key(4), Do::Job(Job::Screen));
         m.add(Icon::Scroll, tr("长截图", "Scrolling capture"), &key(2), Do::Job(Job::Scroll));
         m.add(Icon::Ocr, tr("识别文字", "Read text"), &key(3), Do::Job(Job::Ocr));
+        m.add(Icon::Translate, tr("翻译", "Translate"), &key(10), Do::Job(Job::Translate));
         let filming = self.filming.is_some();
         m.add(Icon::Film, if filming { tr("录完", "Finish recording") } else { tr("录屏", "Record") }, &key(8), Do::Job(Job::Record));
         if self.replay.is_some() {
