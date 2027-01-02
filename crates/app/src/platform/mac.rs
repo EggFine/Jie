@@ -1088,7 +1088,9 @@ fn windows(ds: &[Display]) -> Vec<WinInfo> {
             (r.size.width * s.scale) as i32,
             (r.size.height * s.scale) as i32,
         );
-        if r.w >= 24 && r.h >= 16 {
+        // The Dock lies over the whole screen, seen or not.
+        let sheet = layer != Some(0.0) && r.w >= s.px.w && r.h >= s.px.h;
+        if r.w >= 24 && r.h >= 16 && !sheet {
             let title = d.get(unsafe { kCGWindowName }).and_then(|v| v.downcast::<CFString>().ok()).map_or_else(String::new, |s| s.to_string());
             let app = d.get(unsafe { kCGWindowOwnerName }).and_then(|v| v.downcast::<CFString>().ok()).map_or_else(String::new, |s| s.to_string());
             out.push(WinInfo { rect: r, title, app });

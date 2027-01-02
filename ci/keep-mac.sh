@@ -16,29 +16,31 @@ open -a TextEdit note.txt; sleep 3
 osascript -e 'tell application "TextEdit" to set bounds of window 1 to {60, 60, 760, 500}'; sleep 0.5
 echo "== covering, looks, corner"
 setup 'language = zh' 'thumb = 20'; stay; mem waiting
-"$J" shot; sleep 1; drag 80,90 400,300 740,430; cliclick t:a; sleep 4; look covered
-cliclick t:0; drag 150,330 170,340 190,350; cliclick t:f w:200 t:f; sleep 0.6; look dressed
+"$J" shot; sleep 1; drag 80,90 400,300 740,430; cliclick t:a w:250; sleep 4; look covered
+cliclick t:0 w:250; drag 150,330 170,340 190,350; cliclick t:f w:250 t:f w:250; sleep 0.6; look dressed
 cliclick kp:return w:250; sleep 1; look corner; grep -aE 'ms$' err.txt | head -10; osascript -e 'clipboard info'
 open drop; sleep 1.5; osascript -e 'tell application "Finder" to set bounds of window 1 to {60, 80, 620, 480}'; sleep 0.8
 read -r W H < <(osascript -e 'tell application "Finder" to get bounds of window of desktop' | tr -d ',' | awk '{print $3, $4}'); echo "screen $W $H"
 X=$((W-130)); Y=$((H-130)); cliclick m:$X,$Y w:400; look corner-near
-cliclick -w 90 dd:$X,$Y dm:$((X-20)),$((Y-10)) dm:$((X-60)),$((Y-40)) dm:$((X-200)),$((Y-100)) dm:500,350 dm:400,320 dm:390,310; look carrying; cliclick du:390,310; sleep 1.5; ls -l drop; look dropped
+cliclick -w 90 dd:$X,$Y dm:$((X-20)),$((Y-10)) dm:$((X-60)),$((Y-40)) dm:$((X-200)),$((Y-100)) dm:500,350 dm:400,320 dm:390,310; look carrying; cliclick du:390,310 w:300; sleep 1.5; ls -l drop; grep -a jie: err.txt; look dropped
 echo "== sharing"
-"$J" shot; sleep 1; drag 80,90 300,200 500,300; cliclick kp:return w:250; sleep 0.8; cliclick m:$X,$Y w:400; look corner-two
+"$J" shot; sleep 1; drag 80,90 300,200 500,300; cliclick kp:return w:250; sleep 0.8; cliclick m:$X,$Y w:400; look corner-two; cliclick c:$((W-145)),$((H-97)) w:300; sleep 1.5; look sharing; cliclick kp:esc w:250
+echo "== what it reads there"
+"$J" ocr; sleep 1; drag 80,90 400,300 740,430; sleep 4; cliclick kd:cmd t:c ku:cmd w:250; sleep 0.5; pbpaste; cliclick kp:esc w:250 kp:esc w:250 kp:esc w:250
 echo "== history"
-"$J" history; sleep 1.2; look history; cliclick t:no; sleep 0.5; look history-find; cliclick kp:esc w:250 kp:esc w:250
+"$J" history; sleep 1.2; look history; cliclick t:no w:250; sleep 0.5; look history-find; cliclick kp:esc w:250 kp:esc w:250
 echo "== settings"
 "$J" settings; sleep 1; look settings
 "$J" quit; sleep 0.5
 echo "== the system's keys"
-setup 'print_key = yes'; stay; cliclick kd:cmd,shift t:4 ku:cmd,shift; sleep 1; look system-key; cliclick kp:esc w:250 kp:esc w:250; "$J" quit; sleep 0.5
+setup 'print_key = yes'; stay; cliclick kd:cmd,shift t:4 ku:cmd,shift w:250; sleep 1; look system-key; cliclick kp:esc w:250 kp:esc w:250; "$J" quit; sleep 0.5
 echo "== an address, and a file by way of the system"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$PWD/Jie.app"
 setup 'language = en'; open "$PWD/Jie.app"; sleep 2; P=$(pgrep -x jie); open 'jie://shot'; sleep 1.5; look address; cliclick kp:esc w:250
 "$J" screen -o drop/a.png; open -a "$PWD/Jie.app" drop/a.png; sleep 2; look opened; cliclick kp:esc w:250; "$J" quit; sleep 0.5
 echo "== leaving out icons and pins"
 touch ~/Desktop/one.txt ~/Desktop/two.txt; osascript -e 'tell application "System Events" to set visible of (every process whose visible is true and name is not "Finder") to false'; osascript -e 'tell application "Finder" to close every window'; sleep 1
-setup 'hide_icons = yes' 'hide_self = yes'; stay; "$J" shot; sleep 1; drag 300,200 400,300 600,400; cliclick kd:cmd t:t ku:cmd; sleep 0.8; look pin-and-icons
+setup 'hide_icons = yes' 'hide_self = yes'; stay; "$J" shot; sleep 1; drag 300,200 400,300 600,400; cliclick kd:cmd t:t ku:cmd w:250; sleep 0.8; look pin-and-icons
 "$J" screen; sleep 1.5; osascript -e 'set f to open for access POSIX file "/tmp/c.png" with write permission' -e 'write (the clipboard as «class PNGf») to f' -e 'close access f'; pic /tmp/c.png without-them; mem 'after all that'; "$J" quit; sleep 0.5
 echo "== other kinds of files"
 for e in webp heic avif tiff jpg pdf; do "$J" screen -o drop/b.$e; done; ls -l drop; sips -g pixelWidth -g format drop/b.* 2>&1 | grep -v '^$'

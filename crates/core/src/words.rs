@@ -434,6 +434,12 @@ fn is_code(rows: &[&Row]) -> bool {
     rows.len() >= 2 && rows.iter().filter(looks).count() * 2 >= rows.len()
 }
 
+/// Rows that begin alike are a list, however full they are.
+fn is_series(rows: &[&Row]) -> bool {
+    let same = |w: &&[&Row]| w[0].text.chars().zip(w[1].text.chars()).take_while(|c| c.0 == c.1).map(|c| 1 + wide(c.0) as usize).sum::<usize>() >= 4;
+    rows.len() > 2 && rows.windows(2).filter(same).count() * 2 >= rows.len()
+}
+
 fn is_item(t: &str) -> bool {
     let t = t.trim_start();
     let digits = t.chars().take_while(char::is_ascii_digit).count();
@@ -451,7 +457,7 @@ fn prose(rows: &[&Row]) -> String {
     };
     let n = rows.windows(2).filter(|w| full(w[0], w[1])).count();
     // The longest entry of a menu is no paragraph.
-    let flows = area.w >= area.h / rows.len().max(1) as i32 * 8 && n * 2 >= rows.len();
+    let flows = area.w >= area.h / rows.len().max(1) as i32 * 8 && n * 2 >= rows.len() && !is_series(rows);
     let mut out = String::new();
     for (i, r) in rows.iter().enumerate() {
         if let Some(l) = i.checked_sub(1).map(|i| rows[i]) {

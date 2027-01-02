@@ -435,6 +435,17 @@ impl Wl {
             }
             (Kind::Seat, 0) => {
                 let has = e.u();
+                // One that was unplugged is dead for good, even when another one comes.
+                if has & 1 == 0 && self.pointer != 0 {
+                    if self.shape != 0 {
+                        self.w.send(std::mem::take(&mut self.shape), 0, []);
+                    }
+                    self.w.send(std::mem::take(&mut self.pointer), 1, []);
+                }
+                if has & 2 == 0 && self.keyboard != 0 {
+                    self.w.send(std::mem::take(&mut self.keyboard), 0, []);
+                    (self.focus, self.repeat.2) = (0, 0);
+                }
                 if has & 1 != 0 && self.pointer == 0 {
                     self.pointer = self.w.object(Kind::Pointer);
                     self.w.send(self.seat, 0, [U(self.pointer)]);

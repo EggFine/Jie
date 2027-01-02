@@ -68,15 +68,17 @@ const HEADS: [&str; 24] = [
 
 fn keys(s: &str, out: &mut Vec<Range<usize>>) {
     let in_key = |c: char| c.is_ascii_alphanumeric() || "_-./+=".contains(c);
-    let mut at = 0;
+    // Where a key that began further left ends so far: the recogniser likes to see blanks.
+    let mut open = None;
     for w in s.split(|c: char| !in_key(c)) {
         let from = w.as_ptr() as usize - s.as_ptr() as usize;
-        debug_assert!(from >= at);
-        at = from;
         let t = w.trim_end_matches('.');
-        let known = HEADS.iter().any(|h| t.starts_with(h) && t.len() >= h.len() + 12);
-        if known || is_random(t) {
+        let has = |f: fn(&u8) -> bool| t.as_bytes().iter().any(f);
+        let more = open == Some(from) && t.len() >= 4 && has(u8::is_ascii_digit) && has(u8::is_ascii_alphabetic);
+        let head = HEADS.iter().find(|h| t.starts_with(**h)).is_some_and(|h| t.len() >= h.len() + 4);
+        if more || head || is_random(t) {
             out.push(from..from + t.len());
+            open = Some(from + t.len() + 1);
         }
     }
     if let Some(i) = s.find("PRIVATE KEY") {
@@ -312,6 +314,7 @@ mod tests {
         assert_eq!(hits("Card 4111 #1111 #1111 41111"), ["4111 #1111 #1111 41111"]);
         assert_eq!(hits("身份证 11010519491231OO2X"), ["11010519491231OO2X"]);
         assert_eq!(hits("Phone 13812345678"), ["13812345678"]);
+        assert_eq!(hits("key sk-proj-Ab3dEf6h Ij9kLm2nOp5qRs8tUv1w and so on"), ["sk-proj-Ab3dEf6h", "Ij9kLm2nOp5qRs8tUv1w"]);
         assert!(hits("2021 2022 2023 2024").is_empty());
     }
 
