@@ -2,3 +2,4 @@
 
 pub mod hans;
 pub mod json;
+pub mod tongue;
