@@ -1,7 +1,6 @@
 //! Renders the small windows: `cargo run -p jie-core --example panels -- out-dir [scale] [dark] [en]`
 use jie_core::canvas::Canvas;
 use jie_core::codec::{Effort, encode_png};
-use jie_core::config::Config;
 use jie_core::geom::pt;
 use jie_core::image::Image;
 use jie_core::panels::*;
@@ -26,17 +25,6 @@ fn main() {
         paint(&mut Canvas::on(&mut img, pt(0, 0)));
         std::fs::write(format!("{}/{name}.png", a[1]), encode_png(&img, Effort::Small).unwrap()).unwrap();
     };
-    let st = Settings {
-        scale,
-        config: Config { save_copies: true, ..Config::default() },
-        folder: "/home/me/图片/截图".into(),
-        listening: Some(2),
-        hover: None,
-        taken: [false, true, false, false, false],
-        by_desktop: false,
-        note: String::new(),
-    };
-    save("settings", st.size(), &|c| st.paint(c, &f));
     let sp = ScrollPanel {
         scale,
         preview: Image::filled((120.0 * scale) as i32, (300.0 * scale) as i32, 0xFFCCDDEE),
@@ -44,6 +32,7 @@ fn main() {
         auto: false,
         lost: false,
         can_auto: true,
+        sideways: false,
         hover: None,
     };
     save("scroll", sp.size(), &|c| sp.paint(c, &f));

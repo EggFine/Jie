@@ -402,7 +402,7 @@ pub fn encode(img: &Image) -> Result<Vec<u8>> {
     }
     let (w, h) = (img.w as usize, img.h as usize);
     let raw = rgba(img);
-    let mut px: Vec<u32> = raw.chunks_exact(4).map(|c| u32::from_be_bytes([c[3], c[0], c[1], c[2]])).collect();
+    let mut px: Vec<u32> = raw.as_chunks::<4>().0.iter().map(|c| u32::from_be_bytes([c[3], c[0], c[1], c[2]])).collect();
     let alpha = px.iter().any(|p| p >> 24 != 255);
     let mut b = Bits { out: vec![0x2F], acc: 0, n: 0 };
     b.put(w as u32 - 1, 14);

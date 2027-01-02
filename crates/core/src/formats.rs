@@ -80,7 +80,7 @@ fn encode_tiff(img: &Image) -> Vec<u8> {
     let opaque = img.px.iter().all(|p| p >> 24 == 255);
     let ch = if opaque { 3 } else { 4 };
     let all = rgba(img);
-    let mut raw: Vec<u8> = all.chunks_exact(4).flat_map(|p| &p[..ch]).copied().collect();
+    let mut raw: Vec<u8> = all.as_chunks::<4>().0.iter().flat_map(|p| &p[..ch]).copied().collect();
     for row in raw.chunks_exact_mut(img.w as usize * ch) {
         for i in (ch..row.len()).rev() {
             row[i] = row[i].wrapping_sub(row[i - ch]);
@@ -132,10 +132,10 @@ fn encode_pdf(img: &Image, scale: f32) -> Result<Vec<u8>> {
     let (w, h) = (img.w as f32 * k, img.h as f32 * k);
     let opaque = img.px.iter().all(|p| p >> 24 == 255);
     let all = rgba(img);
-    let steps = |ch: usize, pick: &dyn Fn(&[u8]) -> Vec<u8>| {
+    let steps = |ch: usize, pick: &dyn Fn(&[u8; 4]) -> Vec<u8>| {
         // Every row as its difference from the one above, or from the pixel before.
         let n = img.w as usize * ch;
-        let raw: Vec<u8> = all.chunks_exact(4).flat_map(pick).collect();
+        let raw: Vec<u8> = all.as_chunks::<4>().0.iter().flat_map(pick).collect();
         let mut out = Vec::with_capacity(raw.len() + img.h as usize);
         let none = vec![0u8; n];
         for y in 0..img.h as usize {
@@ -184,7 +184,7 @@ fn encode_pdf(img: &Image, scale: f32) -> Result<Vec<u8>> {
     let table = v.len();
     write!(v, "xref\n0 {}\n0000000000 65535 f \n", at.len() + 1)?;
     for a in &at {
-        write!(v, "{a:010} 00000 n \n")?;
+        writeln!(v, "{a:010} 00000 n ")?;
     }
     write!(v, "trailer\n<</Size {}/Root 1 0 R>>\nstartxref\n{table}\n%%EOF\n", at.len() + 1)?;
     Ok(v)

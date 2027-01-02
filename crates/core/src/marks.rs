@@ -56,7 +56,7 @@ fn line(s: &str) -> Option<Annot> {
             Kind::Text { at: p(0)?, text, look }
         }
         "pen" | "marker" => {
-            let pts: Vec<P> = v.chunks_exact(2).map(|c| (c[0], c[1])).collect();
+            let pts: Vec<P> = v.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
             if pts.is_empty() {
                 return None;
             }

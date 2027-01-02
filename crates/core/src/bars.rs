@@ -186,7 +186,7 @@ fn ean(r: &[i32]) -> Option<(usize, String)> {
             continue;
         }
         let sum: u32 = d.iter().rev().enumerate().map(|(i, v)| if i % 2 == 1 { v * 3 } else { *v }).sum();
-        if sum % 10 == 0 && d.iter().any(|v| *v != d[0]) {
+        if sum.is_multiple_of(10) && d.iter().any(|v| *v != d[0]) {
             // American codes are the same with a zero in front.
             let skip = (half == 6 && d[0] == 0) as usize;
             return Some((n, d[skip..].iter().map(|v| char::from(b'0' + *v as u8)).collect()));
@@ -206,7 +206,7 @@ const C128: &str = "212222222122222221121223121322131222122213122312132212221213
 
 fn code128(r: &[i32]) -> Option<(usize, String)> {
     let b = C128.as_bytes();
-    let all = || b.chunks_exact(6).map(|c| std::array::from_fn::<u8, 6, _>(|i| c[i] - b'0'));
+    let all = || b.as_chunks::<6>().0.iter().map(|c| std::array::from_fn::<u8, 6, _>(|i| c[i] - b'0'));
     let symbol = |at: usize| r.get(at..at + 6).and_then(|w| nearest(w, 11, all()));
     let start = symbol(0).filter(|s| (103..=105).contains(s))?;
     let unit = r[..6].iter().sum::<i32>() as f32 / 11.0;

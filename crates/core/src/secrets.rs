@@ -243,7 +243,7 @@ fn is_card(d: &[u8], groups: &[usize]) -> bool {
     let known = matches!(d[0], 3..=6) || d[0] == 2 && n == 16 || d[0] == 9 && n == 16;
     let luhn = |d: &[u8]| {
         let s: u32 = d.iter().rev().enumerate().map(|(i, x)| if i % 2 == 1 { (x * 2 / 10 + x * 2 % 10) as u32 } else { *x as u32 }).sum();
-        s % 10 == 0
+        s.is_multiple_of(10)
     };
     (13..=19).contains(&n) && shape && known && luhn(d) && d.iter().any(|x| *x != d[0])
 }

@@ -232,7 +232,7 @@ pub fn decode(f: &Path) -> Result<Image> {
     #[cfg(target_os = "linux")]
     return linux::decode(f);
     #[cfg(target_os = "macos")]
-    return mac::decode(f);
+    return mac::files::decode(f);
     #[cfg(windows)]
     return win::files::decode(f);
 }
@@ -242,7 +242,7 @@ pub fn encode(img: &Image, f: Format) -> Result<Vec<u8>> {
     #[cfg(target_os = "linux")]
     return linux::encode(img, f);
     #[cfg(target_os = "macos")]
-    return mac::encode(img, f);
+    return mac::files::encode(img, f);
     #[cfg(windows)]
     return win::files::encode(img, f);
 }
@@ -252,7 +252,7 @@ pub fn can_encode() -> Vec<Format> {
     #[cfg(target_os = "linux")]
     return linux::can_encode();
     #[cfg(target_os = "macos")]
-    return mac::can_encode();
+    return mac::files::can_encode();
     #[cfg(windows)]
     return win::files::can_encode();
 }

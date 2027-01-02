@@ -43,16 +43,7 @@ pub fn decode(f: &Path) -> Result<Image> {
         let mut img = Image::new(w as i32, h as i32);
         let bytes = std::slice::from_raw_parts_mut(img.px.as_mut_ptr().cast::<u8>(), img.px.len() * 4);
         c.CopyPixels(std::ptr::null(), w * 4, bytes)?;
-        Ok(match turn {
-            2 => img.flip_h(),
-            3 => img.rotate_cw().rotate_cw(),
-            4 => img.rotate_cw().rotate_cw().flip_h(),
-            5 => img.rotate_cw().flip_h(),
-            6 => img.rotate_cw(),
-            7 => img.flip_h().rotate_cw(),
-            8 => img.rotate_cw().rotate_cw().rotate_cw(),
-            _ => img,
-        })
+        Ok(img.upright(turn))
     }
 }
 

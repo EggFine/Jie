@@ -85,6 +85,20 @@ impl Image {
         out
     }
 
+    /// Turned the way a camera's note says: 1 is as it is, 6 a quarter to the right.
+    pub fn upright(self, note: u16) -> Image {
+        match note {
+            2 => self.flip_h(),
+            3 => self.rotate_cw().rotate_cw(),
+            4 => self.rotate_cw().rotate_cw().flip_h(),
+            5 => self.rotate_cw().flip_h(),
+            6 => self.rotate_cw(),
+            7 => self.flip_h().rotate_cw(),
+            8 => self.rotate_cw().rotate_cw().rotate_cw(),
+            _ => self,
+        }
+    }
+
     /// Resize: averages covered pixels when shrinking, bilinear when growing.
     pub fn resized(&self, w: i32, h: i32) -> Image {
         let (w, h) = (w.max(1), h.max(1));

@@ -1204,10 +1204,7 @@ impl Backend for Win {
             self.warp(at);
         }
         let (n, way) = if sideways { (120 * steps, MOUSEEVENTF_HWHEEL) } else { (-120 * steps, MOUSEEVENTF_WHEEL) };
-        let i = INPUT {
-            r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 { mi: MOUSEINPUT { mouseData: n as u32, dwFlags: way, ..Default::default() } },
-        };
+        let i = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { mouseData: n as u32, dwFlags: way, ..Default::default() } } };
         unsafe { SendInput(&[i], size_of::<INPUT>() as i32) == 1 }
     }
 

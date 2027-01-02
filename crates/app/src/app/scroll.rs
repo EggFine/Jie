@@ -70,7 +70,10 @@ impl App {
         if let Some(d) = std::env::var_os("JIE_DUMP") {
             thread_local!(static N: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
             let n = N.replace(N.get() + 1);
-            let _ = std::fs::write(PathBuf::from(d).join(format!("{n:04}.png")), jie_core::codec::encode_png(&frame, jie_core::codec::Effort::Instant).unwrap());
+            let _ = std::fs::write(
+                PathBuf::from(d).join(format!("{n:04}.png")),
+                jie_core::codec::encode_png(&frame, jie_core::codec::Effort::Instant).unwrap(),
+            );
         }
         let mut changed = false;
         match &mut s.stitch {

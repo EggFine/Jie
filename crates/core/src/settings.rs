@@ -237,10 +237,7 @@ impl Settings {
             Page::Keys => {
                 let mut v: Vec<Line> = JOBS.iter().enumerate().map(|(i, j)| self.job_line(i, *j)).collect();
                 let sub = if cfg!(target_os = "macos") {
-                    tr(
-                        "⌘⇧3、4、5。先在系统设置的键盘快捷键里关掉系统自己的",
-                        "⌘⇧3, 4 and 5. First turn the system's own off in its keyboard settings",
-                    )
+                    tr("⌘⇧3、4、5 都归 Jie，退出时还给系统", "⌘⇧3, 4 and 5 go to Jie, and back to the system when it quits")
                 } else if self.by_desktop {
                     tr("这个桌面要在它自己的设置里绑", "This desktop binds keys in its own settings")
                 } else {
@@ -391,16 +388,27 @@ impl Settings {
                 v
             }
             Page::General => {
-                let menu = if cfg!(target_os = "macos") {
-                    tr("在访达里右键图片，“服务”里有“用 Jie 取字”", "In Finder's Services menu for pictures")
+                let mac = cfg!(target_os = "macos");
+                let (name, menu) = if mac {
+                    // Written into the program's bundle, so there is nothing to turn on.
+                    (
+                        tr("访达里的右键菜单", "In Finder's menu"),
+                        tr("右键图片，“服务”里有“用 Jie 取字”；脚本可以打开 jie://shot", "Services: Copy text with Jie. Scripts can open jie://shot"),
+                    )
                 } else {
-                    tr("在文件管理器里右键图片就能取字", "In the file manager's menu for pictures")
+                    (
+                        tr("加进系统的菜单", "In the system's menus"),
+                        tr(
+                            "右键图片能取字，“打开方式”里有 Jie，网页和脚本能用 jie://shot",
+                            "Copy text from picture files, Open with, and jie://shot for scripts",
+                        ),
+                    )
                 };
                 vec![
                     l(What::Language, tr("语言", "Language"), "", three(c.language, "中文", "English")),
                     l(What::Theme, tr("外观", "Appearance"), "", three(c.theme, tr("浅色", "Light"), tr("深色", "Dark"))),
                     l(What::Autostart, tr("开机自动启动", "Start with the computer"), "", Ctl::Toggle(c.autostart)),
-                    l(What::FileMenu, tr("右键菜单加上“用 Jie 取字”", "“Copy text with Jie” in file menus"), menu, Ctl::Toggle(c.file_menu)),
+                    l(What::FileMenu, name, menu, if mac { Ctl::Buttons(Vec::new()) } else { Ctl::Toggle(c.file_menu) }),
                     l(
                         What::Guide,
                         tr("第一次打开时的引导", "The greeting from the first start"),

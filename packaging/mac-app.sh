@@ -23,6 +23,27 @@ cat > "$app/Contents/Info.plist" <<X
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleURLTypes</key><array><dict>
+<key>CFBundleURLName</key><string>io.github.eggfine.jie</string>
+<key>CFBundleURLSchemes</key><array><string>jie</string></array>
+</dict></array>
+<key>CFBundleDocumentTypes</key><array><dict>
+<key>CFBundleTypeName</key><string>Picture</string>
+<key>CFBundleTypeRole</key><string>Editor</string>
+<key>LSHandlerRank</key><string>Alternate</string>
+<key>LSItemContentTypes</key><array><string>public.image</string></array>
+</dict></array>
+<key>NSServices</key><array><dict>
+<key>NSMessage</key><string>readText</string>
+<key>NSPortName</key><string>Jie</string>
+<key>NSMenuItem</key><dict><key>default</key><string>Copy text with Jie</string></dict>
+<key>NSRequiredContext</key><dict/>
+<key>NSSendFileTypes</key><array><string>public.image</string></array>
+</dict></array>
 </dict></plist>
 X
+mkdir -p "$app/Contents/Resources/en.lproj" "$app/Contents/Resources/zh-Hans.lproj"
+echo '"Copy text with Jie" = "Copy text with Jie";' > "$app/Contents/Resources/en.lproj/ServicesMenu.strings"
+echo '"Copy text with Jie" = "用 Jie 取字";' > "$app/Contents/Resources/zh-Hans.lproj/ServicesMenu.strings"
 codesign --force --sign - "$app"

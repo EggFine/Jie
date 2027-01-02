@@ -77,7 +77,7 @@ fn take(from: &mut impl Read) -> Result<Image> {
     let mut row = vec![0u8; w as usize * 4];
     for _ in 0..h {
         from.read_exact(&mut row)?;
-        px.extend(row.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])));
+        px.extend(row.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])));
     }
     Ok(Image { w, h, px })
 }
