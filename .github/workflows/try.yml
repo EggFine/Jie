@@ -21,6 +21,8 @@ jobs:
       - run: cargo build --release --config profile.release.debug-assertions=true
       - run: powershell -ExecutionPolicy Bypass -File ci/keep-windows.ps1
         if: github.ref_name != 'batch-2'
+      - run: cargo test -p jie there_and_back -- --nocapture --test-threads=1
+        if: always() && github.ref_name == 'batch-2'
       - run: powershell -ExecutionPolicy Bypass -File ci/film-windows.ps1
         if: github.ref_name == 'batch-2'
       - run: powershell -ExecutionPolicy Bypass -File ci/try-windows.ps1
@@ -41,6 +43,8 @@ jobs:
       - run: brew install cliclick
       - run: ci/keep-mac.sh
         if: github.ref_name != 'batch-2'
+      - run: cargo test -p jie there_and_back -- --nocapture --test-threads=1
+        if: always() && github.ref_name == 'batch-2'
       - run: ci/film-mac.sh
         if: github.ref_name == 'batch-2'
       - run: ci/try-mac.sh
