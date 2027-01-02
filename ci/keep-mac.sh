@@ -21,8 +21,11 @@ cliclick t:0 w:250; drag 150,330 170,340 190,350; cliclick t:f w:250 t:f w:250; 
 cliclick kp:return w:250; sleep 1; look corner; grep -aE 'ms$' err.txt | head -10; osascript -e 'clipboard info'
 echo "== what it reads there"
 "$J" ocr; sleep 1; drag 80,90 400,300 740,430; sleep 4; cliclick kd:cmd t:c ku:cmd w:250; sleep 0.5; pbpaste; cliclick kp:esc w:250 kp:esc w:250 kp:esc w:250
-open drop; sleep 1.5; osascript -e 'tell application "Finder" to set bounds of window 1 to {60, 80, 620, 480}'; sleep 0.8
+"$J" quit; sleep 0.5; screencapture -x -R 80,90,660,340 t.png
+for v in 2 1 3 2plain 2latin 2first 2auto 1plain 1first 3plain; do JIE_VISION=$v "$J" ocr t.png 2> v.txt & V=$!; sleep 3; kill $V; grep -a vision v.txt; done
+setup 'language = zh' 'thumb = 30'; open drop; sleep 1.5; osascript -e 'tell application "Finder" to set bounds of window 1 to {60, 80, 620, 480}'; sleep 0.8
 read -r W H < <(osascript -e 'tell application "Finder" to get bounds of window of desktop' | tr -d ',' | awk '{print $3, $4}'); echo "screen $W $H"
+stay; "$J" shot; sleep 1; drag 80,90 400,300 740,430; cliclick kp:return w:250; sleep 0.8
 X=$((W-130)); Y=$((H-130)); cliclick m:$X,$Y w:400; look corner-near
 cliclick -w 90 dd:$X,$Y dm:$((X-20)),$((Y-10)) dm:$((X-60)),$((Y-40)) dm:$((X-200)),$((Y-100)) dm:500,350 dm:400,320 dm:390,310; look carrying; cliclick du:390,310 w:300; sleep 1.5; ls -l drop; grep -aE 'jie:|dropped' err.txt; look dropped
 echo "== sharing"

@@ -145,7 +145,7 @@ pub fn wallpaper() -> Option<PathBuf> {
         let Ok(line) = std::fs::read(p.path().join("cmdline")) else { continue };
         let args: Vec<String> = line.split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
         if args[0].rsplit('/').next().is_some_and(|n| matches!(n, "swaybg" | "wbg" | "feh" | "xwallpaper"))
-            && let Some(f) = args[1..].iter().rev().find_map(|a| file(a))
+            && let Some(f) = args[1..].iter().find_map(|a| file(a))
         {
             return Some(f);
         }

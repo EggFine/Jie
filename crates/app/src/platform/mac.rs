@@ -411,7 +411,7 @@ define_class!(
             for (i, d) in [e.scrollingDeltaY(), e.scrollingDeltaX()].into_iter().enumerate().filter(|d| d.1 != 0.0) {
                 // A trackpad reports points, a wheel reports lines.
                 let steps = with(|s| {
-                    s.wheel[i] += if e.hasPreciseScrollingDeltas() { d / 30.0 } else { d.signum() * d.abs().max(1.0).min(3.0) };
+                    s.wheel[i] += if e.hasPreciseScrollingDeltas() { d / 30.0 } else { d.signum() * d.abs().clamp(1.0, 3.0) };
                     let n = s.wheel[i].trunc();
                     s.wheel[i] -= n;
                     n
@@ -1599,6 +1599,23 @@ pub mod ocr {
                 ask.setMinimumTextHeight(0.0);
                 let langs = ["zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR"].map(NSString::from_str);
                 ask.setRecognitionLanguages(&NSArray::from_retained_slice(&langs));
+                #[cfg(debug_assertions)]
+                let way = std::env::var("JIE_VISION").unwrap_or_default();
+                #[cfg(debug_assertions)]
+                {
+                    if way.contains("plain") {
+                        ask.setUsesLanguageCorrection(false);
+                    }
+                    if way.contains("latin") {
+                        ask.setRecognitionLanguages(&NSArray::from_retained_slice(&[NSString::from_str("en-US")]));
+                    }
+                    if way.contains("first") {
+                        ask.setRecognitionLanguages(&NSArray::from_retained_slice(&["en-US", "zh-Hans", "zh-Hant"].map(NSString::from_str)));
+                    }
+                    if way.contains("auto") {
+                        ask.setAutomaticallyDetectsLanguage(true);
+                    }
+                }
                 let handler = VNImageRequestHandler::initWithData_options(VNImageRequestHandler::alloc(), &png, &NSDictionary::new());
                 let asks: Retained<NSArray<VNRequest>> = NSArray::from_slice(&[&***ask]);
                 handler.performRequests_error(&asks).map_err(|e| e.localizedDescription().to_string())?;
@@ -1615,6 +1632,8 @@ pub mod ocr {
                         )
                     };
                     let (text, all) = (t.string().to_string(), place(o.boundingBox()));
+                    #[cfg(debug_assertions)]
+                    eprintln!("vision {way}: {:.2} {all:?} {text}", t.confidence());
                     // Word by word, and a few Chinese characters at a time.
                     let mut row: Option<Row> = None;
                     for (from, word) in pieces(&text) {

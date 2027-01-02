@@ -217,6 +217,10 @@ pub fn read_text(img: &Image) -> Result<Vec<Row>> {
     let fits = |k: &i32| img.w * k <= 8000 && (img.w * k) as i64 * (img.h * k) as i64 <= 24_000_000;
     let most = |k: i32| (1..=k).rev().find(fits).unwrap_or(1);
     if !cfg!(windows) {
+        #[cfg(debug_assertions)]
+        if let Some(k) = std::env::var("JIE_VISION").ok().and_then(|v| v.chars().next()?.to_digit(10)) {
+            return read(img, k as i32).map(in_rows);
+        }
         return read(img, most(2)).map(in_rows);
     }
     // This one is quick and choosy: a first look tells how small the text is.
