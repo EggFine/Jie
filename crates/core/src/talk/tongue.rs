@@ -215,10 +215,10 @@ pub fn has_words(t: &str, keep: &[&str]) -> bool {
     east > 0 || west > 1
 }
 
-/// The fixed parts as marks that a translator leaves alone.
-pub fn shield(t: &str, keep: &[&str]) -> (String, Vec<String>) {
+/// Parts of a text as marks that a translator leaves alone.
+pub fn shield(t: &str, parts: &[Range<usize>]) -> (String, Vec<String>) {
     let (mut out, mut kept, mut at) = (String::new(), Vec::new(), 0);
-    for r in fixed(t, keep) {
+    for r in parts {
         out.push_str(&t[at..r.start]);
         kept.push(t[r.clone()].to_string());
         out.push_str(&format!("⟦{}⟧", kept.len()));
@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn marks_come_back() {
-        let (t, k) = shield("Put main.rs into ~/src now", &[]);
+        let (t, k) = shield("Put main.rs into ~/src now", &[4..11, 17..22]);
         assert_eq!(t, "Put ⟦1⟧ into ⟦2⟧ now");
         assert_eq!(unshield("现在把 ⟦1⟧ 放进 ⟦2⟧", &k).as_deref(), Some("现在把 main.rs 放进 ~/src"));
         assert_eq!(unshield("现在把 ⟦1⟧ 放好", &k), None);
