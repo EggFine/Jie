@@ -51,7 +51,7 @@ pub fn folder(c: &Config) -> PathBuf {
 
 fn pictures() -> PathBuf {
     #[cfg(target_os = "linux")]
-    if let Some(p) = crate::platform::linux::pictures() {
+    if let Some(p) = crate::platform::linux::user_folder("PICTURES") {
         return p;
     }
     home().join("Pictures")
@@ -68,8 +68,28 @@ pub struct About {
 
 /// `2027-01-31 14.05.09.png`, with a number when that exists already.
 pub fn new_file(c: &Config, a: &About, img: &Image) -> PathBuf {
-    let stem = folder(c).join(name_file(&c.name, local_time(), &a.app, &a.title, (img.w, img.h)));
-    let (stem, ext) = (stem.display().to_string(), c.format.ext());
+    free(&folder(c).join(name_file(&c.name, local_time(), &a.app, &a.title, (img.w, img.h))), c.format.ext())
+}
+
+/// Where recordings go: with the pictures if those have a folder of their own.
+pub fn film_folder(c: &Config) -> PathBuf {
+    if !c.folder.is_empty() {
+        return PathBuf::from(&c.folder);
+    }
+    #[cfg(target_os = "linux")]
+    let videos = crate::platform::linux::user_folder("VIDEOS").unwrap_or_else(|| home().join("Videos"));
+    #[cfg(not(target_os = "linux"))]
+    let videos = home().join(if cfg!(windows) { "Videos" } else { "Movies" });
+    videos.join(jie_core::ui::tr("录屏", "Recordings"))
+}
+
+pub fn new_film(c: &Config, a: &About, size: (i32, i32), ext: &str) -> PathBuf {
+    free(&film_folder(c).join(name_file(&c.name, local_time(), &a.app, &a.title, size)), ext)
+}
+
+/// A name that nothing has yet.
+pub fn free(stem: &std::path::Path, ext: &str) -> PathBuf {
+    let stem = stem.display();
     (1..).map(|n| PathBuf::from(if n == 1 { format!("{stem}.{ext}") } else { format!("{stem} {n}.{ext}") })).find(|p| !p.exists()).unwrap()
 }
 

@@ -2,7 +2,7 @@
 //! PipeWire, and encoders of our own, because systems come without.
 
 use super::on_wayland;
-use crate::platform::{Result, Spec, wayland, x11};
+use crate::platform::{Hands, Result, Spec, wayland, x11};
 use jie_core::geom::Rect;
 use jie_film::h264::Encoder;
 use jie_film::mp4::{Codec, Track};
@@ -153,4 +153,16 @@ pub fn ear(mic: bool) -> Result<Receiver<Heard>> {
         });
         Ok(rx)
     }
+}
+
+/// Mouse and keyboard, for those who watch the film.
+pub fn hands() -> Result<Box<dyn Hands>> {
+    if on_wayland() {
+        return Err(jie_core::ui::tr(
+            "这个桌面不让软件看见别处的按键和点击",
+            "This desktop does not let programs see keys and clicks made elsewhere",
+        )
+        .into());
+    }
+    Ok(Box::new(x11::hands()?))
 }

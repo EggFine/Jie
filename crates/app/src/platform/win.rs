@@ -775,6 +775,17 @@ pub fn app_name(path: &str) -> String {
     if path.is_empty() { String::new() } else { found().unwrap_or(stem) }
 }
 
+/// A window without the invisible edge that the system adds to it.
+fn frame_of(h: HWND) -> Rect {
+    let mut r = RECT::default();
+    unsafe {
+        if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut r).cast(), size_of::<RECT>() as u32).is_err() {
+            let _ = GetWindowRect(h, &mut r);
+        }
+    }
+    rect_of(r)
+}
+
 /// Visible windows, topmost first, without their invisible borders.
 fn windows() -> Vec<WinInfo> {
     unsafe extern "system" fn each(h: HWND, out: LPARAM) -> BOOL {
@@ -798,15 +809,11 @@ fn windows() -> Vec<WinInfo> {
             if matches!(String::from_utf16_lossy(&name[..n]).as_str(), "Progman" | "WorkerW") {
                 return true.into();
             }
-            let mut r = RECT::default();
-            if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut r).cast(), size_of::<RECT>() as u32).is_err() {
-                let _ = GetWindowRect(h, &mut r);
-            }
-            let r = rect_of(r);
+            let r = frame_of(h);
             if r.w >= 24 && r.h >= 16 {
                 let mut t = [0u16; 128];
                 let n = GetWindowTextW(h, &mut t).max(0) as usize;
-                out.push(WinInfo { rect: r, title: String::from_utf16_lossy(&t[..n]), app: program(pid) });
+                out.push(WinInfo { id: h.0 as u64, rect: r, title: String::from_utf16_lossy(&t[..n]), app: program(pid) });
             }
         }
         true.into()
@@ -889,6 +896,26 @@ impl Win {
     fn put(&self, id: WinId, areas: &[Rect]) {
         let h = hwnd(id);
         unsafe {
+            if let Some(ghost) = with(|s| s.wins.get(&id).filter(|w| w.role == Role::Ghost).map(|w| (w.r, w.surf.as_ref().map(|s| s.dc)))) {
+                let (r, Some(dc)) = ghost else { return };
+                let (at, size, from) = (POINT { x: r.x, y: r.y }, SIZE { cx: r.w, cy: r.h }, POINT::default());
+                let how = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+                let a = areas.iter().copied().reduce(|a, b| a.union(&b)).unwrap_or(r).intersect(&r).offset(-r.x, -r.y);
+                let dirty = RECT { left: a.x, top: a.y, right: a.right(), bottom: a.bottom() };
+                let all = UPDATELAYEREDWINDOWINFO {
+                    cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+                    pptDst: &at,
+                    psize: &size,
+                    hdcSrc: dc,
+                    pptSrc: &from,
+                    pblend: &how,
+                    dwFlags: ULW_ALPHA,
+                    prcDirty: &dirty,
+                    ..Default::default()
+                };
+                let _ = UpdateLayeredWindowIndirect(h, &all);
+                return;
+            }
             let dc = GetDC(Some(h));
             with(|s| {
                 let Some(w) = s.wins.get(&id) else { return };
@@ -1034,12 +1061,18 @@ impl Backend for Win {
         let ex = match role {
             Role::Overlay | Role::Menu | Role::Pin => WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             Role::Panel | Role::Corner => WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            Role::Mark => WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+            Role::Mark | Role::Ghost => WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
             Role::Window => WS_EX_APPWINDOW,
         };
         unsafe {
             let inst: HINSTANCE = GetModuleHandleW(None)?.into();
             let h = CreateWindowExW(ex, CLASS, w!("Jie"), WS_POPUP, r.x, r.y, r.w.max(1), r.h.max(1), None, None, Some(inst), None)?;
+            if role == Role::Ghost {
+                // Under the small windows that lead through a recording.
+                for (id, _) in with(|s| s.wins.iter().filter(|w| w.1.role == Role::Panel).map(|w| (*w.0, 0)).collect::<Vec<_>>()) {
+                    let _ = SetWindowPos(hwnd(id), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+            }
             let on: BOOL = true.into();
             let _ = DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, (&raw const on).cast(), 4);
             if matches!(role, Role::Menu | Role::Panel | Role::Window | Role::Corner) {
@@ -1161,6 +1194,16 @@ impl Backend for Win {
             let t = WS_EX_TRANSPARENT.0 as isize;
             SetWindowLongPtrW(h, GWL_EXSTYLE, if on { ex | t } else { ex & !t });
         }
+    }
+
+    fn window(&mut self, id: u64) -> Option<Rect> {
+        let h = HWND(id as *mut _);
+        unsafe { (IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool()).then(|| frame_of(h)) }
+    }
+
+    fn leave_out(&mut self, id: WinId) -> bool {
+        // Windows 10 has known this since 2004.
+        unsafe { SetWindowDisplayAffinity(hwnd(id), WDA_EXCLUDEFROMCAPTURE).is_ok() }
     }
 
     fn warp(&mut self, p: Point) {

@@ -236,6 +236,14 @@ impl App {
         m.add(Icon::Desktop, tr("整个屏幕", "Whole screen"), &key(4), Do::Job(Job::Screen));
         m.add(Icon::Scroll, tr("长截图", "Scrolling capture"), &key(2), Do::Job(Job::Scroll));
         m.add(Icon::Ocr, tr("识别文字", "Read text"), &key(3), Do::Job(Job::Ocr));
+        let filming = self.filming.is_some();
+        m.add(Icon::Film, if filming { tr("录完", "Finish recording") } else { tr("录屏", "Record") }, &key(8), Do::Job(Job::Record));
+        if self.replay.is_some() {
+            m.add(Icon::Save, tr("存下刚过去的一段", "Save what just happened"), &key(9), Do::Job(Job::Replay));
+            m.add(Icon::Stop, tr("不再留着刚过去的", "Stop keeping the last while"), "", Do::EndReplay);
+        } else {
+            m.add(Icon::Clock, tr("随时能存刚过去的一段", "Keep the last while"), &key(9), Do::Job(Job::Replay));
+        }
         m.add(Icon::History, tr("历史", "History"), &key(7), Do::Job(Job::History)).split = true;
         m.add(Icon::Picture, tr("打开图片", "Open a picture"), "", Do::Open);
         m.add(Icon::Pin, tr("贴剪贴板", "Pin the clipboard"), &key(1), Do::Job(Job::PinClipboard));
@@ -309,6 +317,7 @@ impl App {
         let Some((what, pin)) = what else { return };
         match what {
             Do::Job(j) => self.ask(b, Ask::job(j)),
+            Do::EndReplay => self.end_replay(b),
             Do::LateShot => self.ask(b, Ask { later: true, ..Ask::job(Job::Shot) }),
             Do::Open => self.ask(b, Ask { choose: true, ..Ask::default() }),
             Do::Settings => self.open_settings(b, Page::Keys),

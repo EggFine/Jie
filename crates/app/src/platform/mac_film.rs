@@ -2,9 +2,10 @@
 //! and AudioToolbox encode. The last two are only loaded when something is recorded.
 
 use super::{Handed, Mac, displays, why};
-use crate::platform::{Result, Spec};
+use crate::platform::{Hands, Held, Result, Spec};
 use block2::RcBlock;
 use jie_core::geom::Rect;
+use jie_core::input::{Key, Mods};
 use jie_core::ui::tr;
 use jie_film::mp4::{Codec, Track};
 use jie_film::take::{Eye, Heard, Kept, Press, RATE, TICKS};
@@ -12,6 +13,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, define_class, msg_send};
 use objc2_core_foundation::{CFBoolean, CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{CGEventFlags, CGEventSource, CGEventSourceStateID, CGMouseButton};
 use objc2_core_media::{CMClock, CMSampleBuffer, CMTime};
 use objc2_foundation::{NSArray, NSError};
 use objc2_screen_capture_kit::{SCContentFilter, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamOutput, SCStreamOutputType, SCWindow};
@@ -566,5 +568,47 @@ fn microphone(to: Sender<Heard>) -> Result<()> {
             }
         }
         if start(q, null()) != 0 { Err(bad().into()) } else { Ok(()) }
+    }
+}
+
+// ---- mouse and keyboard, for those who watch the film -----------------------------------------
+
+struct Looker {
+    places: Vec<super::Display>,
+    secret: Option<unsafe extern "C" fn() -> u8>,
+}
+
+pub fn hands() -> Result<Box<dyn Hands>> {
+    let secret = unsafe { part(c"/System/Library/Frameworks/Carbon.framework/Carbon", c"IsSecureEventInputEnabled") };
+    let secret = secret.ok().map(|p| unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> u8>(p) });
+    Ok(Box::new(Looker { places: displays(), secret }))
+}
+
+impl Hands for Looker {
+    fn look(&mut self) -> Held {
+        let now = CGEventSourceStateID::CombinedSessionState;
+        let button = |b| CGEventSource::button_state(now, b);
+        let flags = CGEventSource::flags_state(now);
+        let mut h = Held {
+            at: super::to_px(&self.places, super::mouse()),
+            main: button(CGMouseButton::Left),
+            other: button(CGMouseButton::Right) || button(CGMouseButton::Center),
+            mods: Mods {
+                ctrl: flags.contains(CGEventFlags::MaskCommand),
+                shift: flags.contains(CGEventFlags::MaskShift),
+                alt: flags.contains(CGEventFlags::MaskAlternate),
+            },
+            meta: flags.contains(CGEventFlags::MaskControl),
+            keys: Vec::new(),
+        };
+        for code in (0..128u16).filter(|c| CGEventSource::key_state(now, *c)) {
+            let named = super::CODES.iter().find(|k| k.0 == code).map(|k| k.1);
+            h.keys.extend(named.or_else(|| super::LETTERS.iter().find(|l| l.1 == code).map(|l| Key::Char(l.0))));
+        }
+        h
+    }
+
+    fn secret(&mut self) -> Option<bool> {
+        self.secret.map(|s| unsafe { s() != 0 })
     }
 }

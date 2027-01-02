@@ -1,0 +1,732 @@
+//! Recording as its user sees it: the frame, the bar, what appears over the picture. The work
+//! itself is done by another process, see `take`.
+
+use super::*;
+use crate::platform::Spec;
+use jie_core::film::{self, Bar, BarCmd, LASTS, SPEEDS, Sketch, Stage};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin};
+use std::time::{Duration, Instant};
+
+/// How often to look after windows, rings and keys, in milliseconds.
+const TICK: u32 = 33;
+
+pub struct Filming {
+    /// Messages of an earlier recorder carry another one.
+    number: u32,
+    area: Rect,
+    about: About,
+    /// The window that is recorded, and where the area begins in it.
+    window: Option<(u64, Point)>,
+    marks: Vec<WinId>,
+    bar: Option<(WinId, Rect)>,
+    view: Bar,
+    recorder: Option<(Child, ChildStdin)>,
+    hands: Option<Child>,
+    file: PathBuf,
+    /// Seconds still to count, and since when.
+    count: Option<(WinId, Rect, u8, Instant)>,
+    /// Begin anew once the last one is gone.
+    again: bool,
+    ring: Option<Ring>,
+    keys: Option<(WinId, Instant)>,
+    board: Option<(WinId, Sketch)>,
+}
+
+struct Ring {
+    win: WinId,
+    at: Point,
+    other: bool,
+    /// Since when nobody presses any more.
+    gone: Option<Instant>,
+}
+
+/// The last while, kept in memory until someone wants it.
+pub struct Replay {
+    number: u32,
+    child: Child,
+    to: ChildStdin,
+    about: About,
+    size: (i32, i32),
+}
+
+impl Filming {
+    pub fn bar_win(&self) -> Option<WinId> {
+        self.bar.map(|b| b.0)
+    }
+
+    pub fn board_win(&self) -> Option<WinId> {
+        self.board.as_ref().map(|b| b.0)
+    }
+
+    fn whole(&self, screen: &Rect) -> bool {
+        self.area.w >= screen.w && self.area.h >= screen.h
+    }
+}
+
+fn strips(area: Rect, w: i32) -> [Rect; 4] {
+    let o = area.grow(w);
+    [rect(o.x, o.y, o.w, w), rect(o.x, area.bottom(), o.w, w), rect(o.x, area.y, w, area.h), rect(area.right(), area.y, w, area.h)]
+}
+
+impl App {
+    pub(super) fn begin_film(&mut self, b: &mut dyn Backend, area: Rect, about: About, window: Option<WinInfo>) {
+        if self.filming.is_some() {
+            return;
+        }
+        let area = rect(area.x, area.y, area.w & !1, area.h & !1);
+        if area.w < 32 || area.h < 32 {
+            return self.tell(b, Icon::Close, tr("选大一点的区域再录", "Choose a larger area first"));
+        }
+        let scale = b.screen_at(area.center()).1;
+        let view = Bar {
+            scale,
+            film: self.config.film.clone(),
+            stage: Stage::Ready,
+            area: (area.w, area.h),
+            at: 0,
+            bytes: 0,
+            loud: [0; 2],
+            drawing: None,
+            hover: None,
+        };
+        let window =
+            window.filter(|w| w.rect == area || (w.rect.grow(1).contains(pt(area.x, area.y)) && w.rect.w - area.w < 2 && w.rect.h - area.h < 2));
+        let mut f = Filming {
+            number: 0,
+            area,
+            about,
+            window: window.map(|w| (w.id, pt(area.x - w.rect.x, area.y - w.rect.y))),
+            marks: Vec::new(),
+            bar: None,
+            view,
+            recorder: None,
+            hands: None,
+            file: PathBuf::new(),
+            count: None,
+            again: false,
+            ring: None,
+            keys: None,
+            board: None,
+        };
+        for r in strips(area, (3.0 * scale) as i32) {
+            if let Ok(id) = b.open(Role::Mark, r) {
+                b.leave_out(id);
+                b.paint(id, &[r], &mut |c| c.fill_rect(r, film::RED));
+                f.marks.push(id);
+            }
+        }
+        self.filming = Some(f);
+        self.show_bar(b);
+        b.after(TICK, T_FILM);
+    }
+
+    /// Open the bar where it belongs, or put it there if it is open.
+    fn show_bar(&mut self, b: &mut dyn Backend) {
+        let Some(f) = &mut self.filming else { return };
+        let (w, h) = f.view.size();
+        let (screen, scale) = b.screen_at(f.area.center());
+        let gap = (12.0 * scale) as i32;
+        let x = (f.area.center().x - w / 2).clamp(screen.x + gap, (screen.right() - w - gap).max(screen.x + gap));
+        let y = if f.area.bottom() + gap + h <= screen.bottom() {
+            f.area.bottom() + gap
+        } else if f.area.y - gap - h >= screen.y {
+            f.area.y - gap - h
+        } else {
+            screen.bottom() - h - gap * 2
+        };
+        let r = rect(x, y, w, h);
+        match f.bar {
+            Some((id, old)) => {
+                if old != r {
+                    f.bar = Some((id, r));
+                    b.place(id, r);
+                }
+            }
+            None => {
+                if let Ok(id) = b.open(Role::Panel, r) {
+                    b.leave_out(id);
+                    f.bar = Some((id, r));
+                }
+            }
+        }
+        self.paint_bar(b);
+    }
+
+    fn paint_bar(&mut self, b: &mut dyn Backend) {
+        if let Some(f) = &self.filming
+            && let Some((id, r)) = f.bar
+        {
+            let fonts = self.fonts.clone();
+            b.paint(id, &[r], &mut |c| f.view.paint(c, &fonts));
+        }
+    }
+
+    pub(super) fn bar_input(&mut self, b: &mut dyn Backend, i: Input) {
+        let Some(f) = &mut self.filming else { return };
+        let Some((id, r)) = f.bar else { return };
+        match i {
+            Input::Move(p, _) => {
+                let h = f.view.at(p - pt(r.x, r.y));
+                if h != f.view.hover {
+                    f.view.hover = h;
+                    b.cursor(id, if h.is_some() { Cursor::Hand } else { Cursor::Arrow });
+                    self.paint_bar(b);
+                }
+            }
+            Input::Down { at, button: Button::Left, .. } => {
+                if let Some(c) = f.view.at(at - pt(r.x, r.y)) {
+                    self.bar_do(b, c);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn bar_left(&mut self, b: &mut dyn Backend) {
+        if let Some(f) = &mut self.filming
+            && f.view.hover.take().is_some()
+        {
+            self.paint_bar(b);
+        }
+    }
+
+    fn bar_do(&mut self, b: &mut dyn Backend, c: BarCmd) {
+        let Some(f) = &mut self.filming else { return };
+        let o = &mut f.view.film;
+        match c {
+            BarCmd::System => o.system ^= true,
+            BarCmd::Mic => o.mic ^= true,
+            BarCmd::Camera => o.camera ^= true,
+            BarCmd::Clicks => o.clicks ^= true,
+            BarCmd::Keys => o.keys ^= true,
+            BarCmd::Pointer => o.pointer ^= true,
+            BarCmd::Speed => {
+                let n = SPEEDS.iter().position(|s| *s == o.fps).unwrap_or(0);
+                o.fps = SPEEDS[(n + 1) % SPEEDS.len()];
+            }
+            BarCmd::Start => return self.count_down(b),
+            BarCmd::Close => return self.drop_film(b),
+            BarCmd::Pause => return self.pause_film(b),
+            BarCmd::Again => {
+                f.again = true;
+                f.view.stage = Stage::Ending;
+                self.order("drop");
+            }
+            BarCmd::Stop => return self.stop_film(b),
+            BarCmd::Draw => return self.draw_film(b),
+            BarCmd::Pen(_) | BarCmd::Ink | BarCmd::Undo | BarCmd::Wipe => {
+                let Some((win, s)) = &mut f.board else { return };
+                let gone = match c {
+                    BarCmd::Pen(n) => {
+                        s.nib = n;
+                        None
+                    }
+                    BarCmd::Ink => {
+                        s.next_ink();
+                        None
+                    }
+                    BarCmd::Undo => s.undo(),
+                    _ => s.wipe(),
+                };
+                f.view.drawing = Some((s.nib, s.ink));
+                if let Some(r) = gone {
+                    let (win, r) = (*win, r.intersect(&f.area));
+                    self.paint_board(b, win, r);
+                }
+            }
+        }
+        if let Some(f) = &self.filming {
+            if f.view.stage == Stage::Ready {
+                self.config.film = f.view.film.clone();
+                store::save(&self.config);
+            }
+            self.paint_bar(b);
+        }
+    }
+
+    // ---- beginning and ending -----------------------------------------------------------------
+
+    fn count_down(&mut self, b: &mut dyn Backend) {
+        let Some(f) = &mut self.filming else { return };
+        if f.count.is_some() || f.recorder.is_some() {
+            return;
+        }
+        f.view.stage = Stage::Soon;
+        let (screen, scale) = b.screen_at(f.area.center());
+        let n = f.view.film.count;
+        // Where the bar can neither lie outside the picture nor be left out of it, it goes
+        // away, as long as there is another way to stop.
+        let hide = f.bar.is_some_and(|(id, r)| r.intersects(&f.area) && !b.leave_out(id)) && self.resident;
+        if hide && let Some((id, _)) = f.bar.take() {
+            b.close(id);
+        }
+        let whole = f.whole(&screen);
+        if whole {
+            f.marks.drain(..).for_each(|m| b.close(m));
+        }
+        let n = if hide { n.max(3) } else { n };
+        if hide {
+            let key = self.config.keys[JOBS.iter().position(|j| *j == Job::Record).unwrap_or(0)].map(|k| k.show());
+            let text = match key {
+                Some(k) => format!("{} {k}{}", tr("按", "Press"), tr("，或点托盘图标，就录完", " or the tray icon to finish")),
+                None => tr("点一下托盘图标就录完", "Click the tray icon to finish").to_string(),
+            };
+            self.tell(b, Icon::Film, &text);
+        }
+        if n == 0 {
+            return self.start_recorder(b);
+        }
+        let Some(f) = &mut self.filming else { return };
+        let side = film::count_size(scale).min(f.area.w).min(f.area.h);
+        let r = rect(f.area.center().x - side / 2, f.area.center().y - side / 2, side, side);
+        match b.open(Role::Ghost, r) {
+            Ok(id) => {
+                f.count = Some((id, r, n, Instant::now()));
+                self.paint_count(b);
+                self.paint_bar(b);
+            }
+            Err(_) => self.start_recorder(b),
+        }
+    }
+
+    fn paint_count(&mut self, b: &mut dyn Backend) {
+        if let Some((id, r, n, _)) = self.filming.as_ref().and_then(|f| f.count) {
+            let (f, scale) = (self.fonts.clone(), r.w as f32 / film::count_size(1.0) as f32);
+            b.paint(id, &[r], &mut |c| film::paint_count(c, &f, n, scale));
+        }
+    }
+
+    fn start_recorder(&mut self, b: &mut dyn Backend) {
+        let Some(f) = &mut self.filming else { return };
+        if let Some((id, ..)) = f.count.take() {
+            b.close(id);
+        }
+        let o = &f.view.film;
+        let without = f.marks.iter().copied().chain(f.bar.map(|b| b.0)).collect();
+        let spec = Spec { area: Some(f.area), fps: o.fps as u32, pointer: o.pointer, system: o.system, mic: o.mic, hevc: o.hevc, without };
+        f.file = store::new_film(&self.config, &f.about, (f.area.w, f.area.h), "mp4");
+        self.films += 1;
+        f.number = self.films;
+        let (clicks, keys) = (o.clicks, o.keys);
+        let file = f.file.clone();
+        let started = self.start_take(b, &spec, &file, None);
+        let Some(f) = &mut self.filming else { return };
+        match started {
+            Ok(r) => {
+                f.recorder = Some(r);
+                (f.view.at, f.view.bytes) = (0, 0);
+                if clicks || keys {
+                    let hands = self.start_hands(b);
+                    if let Some(f) = &mut self.filming {
+                        f.hands = hands;
+                    }
+                }
+                self.paint_bar(b);
+            }
+            Err(e) => {
+                self.drop_film(b);
+                self.tell(b, Icon::Close, &e.to_string());
+            }
+        }
+    }
+
+    /// Start the process that records, and listen to it.
+    fn start_take(&mut self, b: &mut dyn Backend, spec: &Spec, file: &Path, last: Option<u8>) -> Result<(Child, ChildStdin)> {
+        if let Some(d) = file.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        let mut args = vec!["take".to_string()];
+        args.extend(spec.to_args());
+        args.push(file.display().to_string());
+        args.extend(last.map(|l| l.to_string()));
+        let mut child = apart::start(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
+        let (to, from) = (child.stdin.take().ok_or("no pipe")?, child.stdout.take().ok_or("no pipe")?);
+        self.listen(b, self.films, from);
+        Ok((child, to))
+    }
+
+    fn listen(&mut self, b: &dyn Backend, number: u32, from: std::process::ChildStdout) {
+        let (tx, wake) = (self.found.0.clone(), b.waker());
+        self.spawn(move || {
+            for l in BufReader::new(from).lines().map_while(|l| l.ok()) {
+                if tx.send(Found::Film(number, l)).is_err() {
+                    return;
+                }
+                wake();
+            }
+            let _ = tx.send(Found::Film(number, "end".into()));
+            wake();
+        });
+    }
+
+    fn start_hands(&mut self, b: &mut dyn Backend) -> Option<Child> {
+        let mut c = apart::start(&["hands"]).ok()?;
+        self.listen(b, self.films, c.stdout.take()?);
+        Some(c)
+    }
+
+    /// Say something to the recorder.
+    fn order(&mut self, words: &str) {
+        if let Some((_, to)) = self.filming.as_mut().and_then(|f| f.recorder.as_mut()) {
+            let _ = writeln!(to, "{words}").and_then(|_| to.flush());
+        }
+    }
+
+    fn pause_film(&mut self, b: &mut dyn Backend) {
+        let Some(f) = &mut self.filming else { return };
+        let paused = f.view.stage == Stage::Paused;
+        f.view.stage = if paused { Stage::Running } else { Stage::Paused };
+        self.order(if paused { "go" } else { "pause" });
+        self.paint_bar(b);
+    }
+
+    /// The shortcut, the tray icon: whatever comes next.
+    pub(super) fn next_film(&mut self, b: &mut dyn Backend) {
+        match self.filming.as_ref().map(|f| f.view.stage) {
+            Some(Stage::Ready) => self.count_down(b),
+            Some(Stage::Running | Stage::Paused) => self.stop_film(b),
+            Some(Stage::Soon) => self.drop_film(b),
+            Some(Stage::Ending) | None => {}
+        }
+    }
+
+    pub(super) fn is_filming(&self) -> bool {
+        self.filming.as_ref().is_some_and(|f| matches!(f.view.stage, Stage::Running | Stage::Paused))
+    }
+
+    fn stop_film(&mut self, b: &mut dyn Backend) {
+        let Some(f) = &mut self.filming else { return };
+        f.view.stage = Stage::Ending;
+        self.order("stop");
+        self.clear_air(b);
+        self.paint_bar(b);
+    }
+
+    fn drop_film(&mut self, b: &mut dyn Backend) {
+        self.order("drop");
+        self.close_film(b);
+    }
+
+    /// Everything over the picture goes.
+    fn clear_air(&mut self, b: &mut dyn Backend) {
+        let Some(f) = &mut self.filming else { return };
+        if let Some(mut h) = f.hands.take() {
+            let _ = h.kill();
+            let _ = h.wait();
+        }
+        let wins = [f.ring.take().map(|r| r.win), f.keys.take().map(|k| k.0), f.board.take().map(|d| d.0), f.count.take().map(|c| c.0)];
+        wins.into_iter().flatten().for_each(|w| b.close(w));
+        f.view.drawing = None;
+    }
+
+    fn close_film(&mut self, b: &mut dyn Backend) {
+        self.clear_air(b);
+        let Some(f) = self.filming.take() else { return };
+        f.marks.into_iter().chain(f.bar.map(|b| b.0)).for_each(|w| b.close(w));
+        if let Some((mut child, to)) = f.recorder {
+            drop(to);
+            self.spawn(move || _ = child.wait());
+        }
+    }
+
+    // ---- what the recorder says ----------------------------------------------------------------
+
+    pub(super) fn film_news(&mut self, b: &mut dyn Backend, number: u32, line: &str) {
+        let (what, rest) = line.split_once(' ').unwrap_or((line, ""));
+        if self.replay.as_ref().is_some_and(|r| r.number == number) {
+            return self.replay_news(b, what, rest);
+        }
+        let Some(f) = self.filming.as_mut().filter(|f| f.number == number) else { return };
+        let mut n = rest.split(' ').map_while(|n| n.parse::<i32>().ok());
+        match what {
+            "at" => {
+                let mut w = rest.split(' ');
+                let mut next = || w.next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
+                (f.view.at, f.view.bytes) = (next(), next());
+                for l in w {
+                    if let Some((name, v)) = l.split_once('=') {
+                        f.view.loud[(name == "mic") as usize] = v.parse().unwrap_or(0);
+                    }
+                }
+                if f.view.stage == Stage::Soon && f.view.at > 0 {
+                    f.view.stage = Stage::Running;
+                }
+                self.paint_bar(b);
+            }
+            "done" => {
+                let (file, about, size) = (PathBuf::from(rest), f.about.clone(), f.view.area);
+                self.close_film(b);
+                self.film_done(b, file, about, size);
+            }
+            "gone" => {
+                let again = std::mem::take(&mut f.again);
+                f.recorder = None;
+                if again {
+                    self.clear_air(b);
+                    self.count_down(b);
+                }
+            }
+            "no" => {
+                let text = rest.to_string();
+                self.close_film(b);
+                self.tell(b, Icon::Close, &text);
+            }
+            "end" if f.recorder.as_mut().is_some_and(|r| !matches!(r.0.try_wait(), Ok(None))) => {
+                let file = f.file.clone();
+                self.close_film(b);
+                let text = if file.exists() {
+                    tr("录制意外停了，录到的部分已经存好", "The recording stopped by itself; what there was is saved")
+                } else {
+                    tr("录制意外停了", "The recording stopped by itself")
+                };
+                self.tell(b, Icon::Close, text);
+            }
+            "down" => {
+                if let (Some(x), Some(y), Some(o)) = (n.next(), n.next(), n.next())
+                    && f.view.film.clicks
+                {
+                    self.ring_at(b, pt(x, y), Some(o == 1));
+                }
+            }
+            "up" | "at-hand" => {
+                if let (Some(x), Some(y)) = (n.next(), n.next()) {
+                    self.ring_at(b, pt(x, y), None);
+                    if what == "up"
+                        && let Some(r) = self.filming.as_mut().and_then(|f| f.ring.as_mut())
+                    {
+                        r.gone = Some(Instant::now());
+                    }
+                }
+            }
+            "key" if f.view.film.keys => {
+                let text = rest.to_string();
+                self.show_keys(b, &text);
+            }
+            _ => {}
+        }
+    }
+
+    fn film_done(&mut self, b: &mut dyn Backend, file: PathBuf, _about: About, _size: (i32, i32)) {
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.tell(b, Icon::Check, &format!("{} {name}", tr("已保存", "Saved")));
+    }
+
+    // ---- over the picture --------------------------------------------------------------------------
+
+    /// A ring at the pointer: a new one, or the one there is, moved.
+    fn ring_at(&mut self, b: &mut dyn Backend, at: Point, new: Option<bool>) {
+        let Some(f) = &mut self.filming else { return };
+        let scale = f.view.scale;
+        let room = film::ring_room(scale);
+        let r = rect(at.x - room, at.y - room, room * 2, room * 2);
+        if let Some(other) = new {
+            if f.view.drawing.is_some() || f.bar.is_some_and(|b| b.1.contains(at)) || !f.area.contains(at) {
+                return;
+            }
+            if let Some(old) = f.ring.take() {
+                b.close(old.win);
+            }
+            let Ok(win) = b.open(Role::Ghost, r) else { return };
+            f.ring = Some(Ring { win, at, other, gone: None });
+        } else if let Some(k) = &mut f.ring {
+            if k.at != at && k.gone.is_none() {
+                k.at = at;
+                b.place(k.win, r);
+            }
+        } else {
+            return;
+        }
+        self.paint_ring(b);
+    }
+
+    fn paint_ring(&mut self, b: &mut dyn Backend) {
+        let Some(f) = &self.filming else { return };
+        let Some(k) = &f.ring else { return };
+        let (at, other, scale, room) = (k.at, k.other, f.view.scale, film::ring_room(f.view.scale));
+        let t = k.gone.map_or(0.0, |g| g.elapsed().as_secs_f32() / 0.3).min(1.0);
+        b.paint(k.win, &[rect(at.x - room, at.y - room, room * 2, room * 2)], &mut |c| film::ring(c, at, scale, t, other));
+    }
+
+    fn show_keys(&mut self, b: &mut dyn Backend, text: &str) {
+        let fonts = self.fonts.clone();
+        let Some(f) = &mut self.filming else { return };
+        let scale = f.view.scale;
+        let (w, h) = film::keys_size(&fonts, text, scale);
+        let r = rect(f.area.center().x - w / 2, f.area.bottom() - h - (26.0 * scale) as i32, w, h);
+        // A new window each time: its size changes, and it must not be seen changing.
+        let Ok(win) = b.open(Role::Ghost, r) else { return };
+        b.paint(win, &[r], &mut |c| film::paint_keys(c, &fonts, text, scale));
+        if let Some((old, _)) = f.keys.replace((win, Instant::now())) {
+            b.close(old);
+        }
+    }
+
+    fn draw_film(&mut self, b: &mut dyn Backend) {
+        let Some(f) = &mut self.filming else { return };
+        match (&f.board, f.view.drawing) {
+            (Some((win, s)), Some(_)) => {
+                f.view.drawing = None;
+                b.click_through(*win, true);
+                if s.is_empty() {
+                    b.close(*win);
+                    f.board = None;
+                }
+            }
+            (Some((win, s)), None) => {
+                f.view.drawing = Some((s.nib, s.ink));
+                b.click_through(*win, false);
+                b.cursor(*win, Cursor::Cross);
+            }
+            (None, _) => {
+                let s = Sketch::new(f.view.scale);
+                let Ok(win) = b.open(Role::Ghost, f.area) else { return };
+                b.click_through(win, false);
+                b.cursor(win, Cursor::Cross);
+                f.view.drawing = Some((s.nib, s.ink));
+                f.board = Some((win, s));
+            }
+        }
+        if let Some((win, _)) = f.board {
+            let all = f.area;
+            self.paint_board(b, win, all);
+        }
+        self.show_bar(b);
+    }
+
+    fn paint_board(&mut self, b: &mut dyn Backend, win: WinId, r: Rect) {
+        let fonts = self.fonts.clone();
+        if let Some(f) = &self.filming
+            && let Some((_, s)) = &f.board
+        {
+            let holds = f.view.drawing.is_some();
+            b.paint(win, &[r], &mut |c| s.paint(c, &fonts, holds));
+        }
+    }
+
+    pub(super) fn board_input(&mut self, b: &mut dyn Backend, i: Input) {
+        let Some(f) = &mut self.filming else { return };
+        let Some((win, s)) = &mut f.board else { return };
+        if let Some(r) = s.input(&i) {
+            let (win, r) = (*win, r.intersect(&f.area));
+            self.paint_board(b, win, r);
+        }
+    }
+
+    // ---- as time goes by ----------------------------------------------------------------------------
+
+    pub(super) fn film_tick(&mut self, b: &mut dyn Backend) {
+        let Some(f) = &mut self.filming else { return };
+        b.after(TICK, T_FILM);
+        if let Some((_, _, n, since)) = &mut f.count
+            && since.elapsed() >= Duration::from_secs(1)
+        {
+            *n -= 1;
+            *since = Instant::now();
+            let n = *n;
+            if n == 0 {
+                self.start_recorder(b);
+            } else {
+                self.paint_count(b);
+            }
+            return;
+        }
+        if let Some(k) = f.ring.as_ref().and_then(|r| r.gone) {
+            if k.elapsed() > Duration::from_millis(300) {
+                f.ring.take().into_iter().for_each(|r| b.close(r.win));
+            } else {
+                self.paint_ring(b);
+            }
+        }
+        let Some(f) = &mut self.filming else { return };
+        if f.keys.is_some_and(|k| k.1.elapsed() > Duration::from_millis(1400)) {
+            f.keys.take().into_iter().for_each(|k| b.close(k.0));
+        }
+        self.follow_window(b);
+    }
+
+    fn follow_window(&mut self, b: &mut dyn Backend) {
+        let Some(f) = &mut self.filming else { return };
+        let Some((id, off)) = f.window else { return };
+        let Some(r) = b.window(id) else { return };
+        let to = pt(r.x + off.x, r.y + off.y);
+        if to == pt(f.area.x, f.area.y) {
+            return;
+        }
+        let d = to - pt(f.area.x, f.area.y);
+        f.area = f.area.offset(d.x, d.y);
+        for (m, r) in f.marks.iter().zip(strips(f.area, (3.0 * f.view.scale) as i32)) {
+            b.place(*m, r);
+        }
+        if let Some((_, r, ..)) = &mut f.count {
+            *r = r.offset(d.x, d.y);
+        }
+        for (w, r) in [f.count.map(|c| (c.0, c.1)), f.board.as_ref().map(|d| (d.0, f.area))].into_iter().flatten() {
+            b.place(w, r);
+        }
+        self.order(&format!("to {} {}", to.x, to.y));
+        self.show_bar(b);
+    }
+
+    // ---- what has just happened -----------------------------------------------------------------------
+
+    /// Begin to keep the last while; or save it.
+    pub(super) fn replay(&mut self, b: &mut dyn Backend) {
+        if let Some(r) = &mut self.replay {
+            let to = store::new_film(&self.config, &r.about, r.size, "mp4");
+            let secs = self.config.film.last.max(LASTS[1]);
+            let _ = writeln!(r.to, "save {secs} {}", to.display()).and_then(|_| r.to.flush());
+            return;
+        }
+        let p = b.pointer();
+        let Ok(c) = b.capture(Skip::default()) else { return };
+        let Some(s) = c.shots.iter().find(|s| s.rect.contains(p)).or(c.shots.first()) else { return };
+        let area = rect(s.rect.x, s.rect.y, s.rect.w & !1, s.rect.h & !1);
+        if self.config.film.last == 0 {
+            self.config.film.last = LASTS[2];
+            store::save(&self.config);
+        }
+        let o = &self.config.film;
+        let spec =
+            Spec { area: Some(area), fps: o.fps.min(30) as u32, pointer: o.pointer, system: o.system, mic: o.mic, hevc: o.hevc, without: Vec::new() };
+        let (secs, size) = (o.last, (area.w, area.h));
+        self.films += 1;
+        let number = self.films;
+        let never = store::loose_dir().join("last.mp4");
+        match self.start_take(b, &spec, &never, Some(secs)) {
+            Ok((child, to)) => {
+                self.replay = Some(Replay { number, child, to, about: About::default(), size });
+                let key = self.config.keys[JOBS.iter().position(|j| *j == Job::Replay).unwrap_or(0)].map(|k| k.show());
+                let how = key.unwrap_or_else(|| tr("托盘菜单", "the tray menu").into());
+                let text = if tr("zh", "") == "zh" {
+                    format!("一直留着最近 {secs} 秒，用 {how} 存下来")
+                } else {
+                    format!("The last {secs} seconds are kept; {how} saves them")
+                };
+                self.tell(b, Icon::Film, &text);
+            }
+            Err(e) => self.tell(b, Icon::Close, &e.to_string()),
+        }
+    }
+
+    pub(super) fn end_replay(&mut self, b: &mut dyn Backend) {
+        if let Some(mut r) = self.replay.take() {
+            let _ = writeln!(r.to, "drop").and_then(|_| r.to.flush());
+            self.spawn(move || _ = r.child.wait());
+            self.tell(b, Icon::Check, tr("不再留着了，内存里的也丢掉了", "No longer kept, and what was is gone"));
+        }
+    }
+
+    fn replay_news(&mut self, b: &mut dyn Backend, what: &str, rest: &str) {
+        let Some(r) = &self.replay else { return };
+        match what {
+            "saved" => {
+                let (about, size) = (r.about.clone(), r.size);
+                self.film_done(b, PathBuf::from(rest), about, size);
+            }
+            "no" => self.tell(b, Icon::Close, rest),
+            "end" => self.replay = None,
+            _ => {}
+        }
+    }
+}

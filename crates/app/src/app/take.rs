@@ -98,3 +98,69 @@ pub fn serve(words: &[&str]) -> Result<()> {
     }
     Ok(())
 }
+
+/// `hands`: says in lines what mouse and keyboard do, for rings and names of keys.
+pub fn watch_hands() -> Result<()> {
+    use jie_core::config::Hotkey;
+    use jie_core::film::press_name;
+    use jie_core::input::{Key, Mods};
+    use std::time::{Duration, Instant};
+    let mut eyes = film::hands()?;
+    // Ends with whoever listens.
+    std::thread::spawn(|| {
+        let mut l = String::new();
+        while std::io::stdin().read_line(&mut l).is_ok_and(|n| n > 0) {}
+        std::process::exit(0);
+    });
+    let mut out = std::io::stdout().lock();
+    let mut old = eyes.look();
+    let (mut typed, mut since) = (String::new(), Instant::now());
+    loop {
+        std::thread::sleep(Duration::from_millis(12));
+        let now = eyes.look();
+        let (was, is) = (old.main || old.other, now.main || now.other);
+        if is && !was {
+            writeln!(out, "down {} {} {}", now.at.x, now.at.y, now.other as u8)?;
+        } else if was && !is {
+            writeln!(out, "up {} {}", now.at.x, now.at.y)?;
+        } else if is && now.at != old.at {
+            writeln!(out, "at-hand {} {}", now.at.x, now.at.y)?;
+        }
+        for k in now.keys.iter().filter(|k| !old.keys.contains(k)) {
+            let plain = !now.mods.ctrl && !now.mods.alt && !now.meta;
+            let letter = match k {
+                Key::Char(c) if plain => Some(if now.mods.shift { c.to_ascii_uppercase() } else { *c }),
+                Key::Space if plain => Some(' '),
+                _ => None,
+            };
+            let text = match letter {
+                // What somebody types is shown only when it is surely no password.
+                Some(_) if eyes.secret() != Some(false) => continue,
+                Some(c) => {
+                    if since.elapsed() > Duration::from_millis(1200) {
+                        typed.clear();
+                    }
+                    typed.push(c);
+                    if typed.chars().count() > 24 {
+                        typed.remove(0);
+                    }
+                    typed.trim_start().to_string()
+                }
+                None => {
+                    typed.clear();
+                    press_name(&Hotkey {
+                        mods: if plain { Mods { shift: now.mods.shift, ..Mods::default() } } else { now.mods },
+                        meta: now.meta,
+                        key: *k,
+                    })
+                }
+            };
+            since = Instant::now();
+            if !text.is_empty() {
+                writeln!(out, "key {text}")?;
+            }
+        }
+        out.flush()?;
+        old = now;
+    }
+}

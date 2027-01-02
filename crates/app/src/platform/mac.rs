@@ -1065,9 +1065,12 @@ fn pixels(img: &CGImage, w: i32, h: i32) -> Result<Image> {
 }
 
 /// Visible windows, topmost first.
-fn windows(ds: &[Display]) -> Vec<WinInfo> {
-    let what = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
-    let Some(list) = CGWindowListCopyWindowInfo(what, kCGNullWindowID) else { return Vec::new() };
+fn windows(ds: &[Display], one: Option<u32>) -> Vec<WinInfo> {
+    let what = match one {
+        Some(_) => CGWindowListOption::OptionIncludingWindow,
+        None => CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+    };
+    let Some(list) = CGWindowListCopyWindowInfo(what, one.unwrap_or(kCGNullWindowID)) else { return Vec::new() };
     // SAFETY: documented to be an array of dictionaries with string keys.
     let list: &CFArray<CFDictionary<CFString, CFType>> = unsafe { list.cast_unchecked() };
     let me = std::process::id() as i64;
@@ -1097,7 +1100,8 @@ fn windows(ds: &[Display]) -> Vec<WinInfo> {
         if r.w >= 24 && r.h >= 16 && !sheet {
             let title = d.get(unsafe { kCGWindowName }).and_then(|v| v.downcast::<CFString>().ok()).map_or_else(String::new, |s| s.to_string());
             let app = d.get(unsafe { kCGWindowOwnerName }).and_then(|v| v.downcast::<CFString>().ok()).map_or_else(String::new, |s| s.to_string());
-            out.push(WinInfo { rect: r, title, app });
+            let id = unsafe { num(&d, kCGWindowNumber) }.unwrap_or(0.0) as u64;
+            out.push(WinInfo { id, rect: r, title, app });
         }
     }
     out
@@ -1112,7 +1116,7 @@ impl Backend for Mac {
             with(|s| s.displays = ds.clone());
         }
         let pointer = self.pointer();
-        let wins = windows(&ds);
+        let wins = windows(&ds, None);
         let without = Self::left_out(skip).unwrap_or_default();
         let mut shots = Vec::new();
         for d in &ds {
@@ -1177,7 +1181,7 @@ impl Backend for Mac {
             Role::Overlay => NSScreenSaverWindowLevel,
             Role::Menu => NSPopUpMenuWindowLevel + 1,
             Role::Panel | Role::Mark => NSPopUpMenuWindowLevel,
-            Role::Pin | Role::Corner => NSStatusWindowLevel,
+            Role::Pin | Role::Corner | Role::Ghost => NSStatusWindowLevel,
             Role::Window => NSFloatingWindowLevel,
         });
         win.setHidesOnDeactivate(false);
@@ -1188,11 +1192,11 @@ impl Backend for Mac {
                 | NSWindowCollectionBehavior::IgnoresCycle,
         );
         win.setAnimationBehavior(NSWindowAnimationBehavior::None);
-        win.setHasShadow(!matches!(role, Role::Overlay | Role::Mark));
+        win.setHasShadow(!matches!(role, Role::Overlay | Role::Mark | Role::Ghost));
         win.setAcceptsMouseMovedEvents(true);
-        win.setIgnoresMouseEvents(role == Role::Mark);
+        win.setIgnoresMouseEvents(matches!(role, Role::Mark | Role::Ghost));
         // The tool window of a long screenshot must not take the keyboard from the page.
-        win.setBecomesKeyOnlyIfNeeded(matches!(role, Role::Panel | Role::Corner));
+        win.setBecomesKeyOnlyIfNeeded(matches!(role, Role::Panel | Role::Corner | Role::Ghost));
         // Nothing to see until the first picture is in place.
         win.setOpaque(false);
         win.setBackgroundColor(Some(&NSColor::clearColor()));
@@ -1315,6 +1319,15 @@ impl Backend for Mac {
         if let Some((win, _)) = self.view(id) {
             win.setIgnoresMouseEvents(on);
         }
+    }
+
+    fn window(&mut self, id: u64) -> Option<Rect> {
+        with(|s| windows(&s.displays, Some(id as u32))).first().map(|w| w.rect)
+    }
+
+    fn leave_out(&mut self, _id: WinId) -> bool {
+        // The recorder does it, told their numbers.
+        true
     }
 
     fn warp(&mut self, p: Point) {

@@ -3,8 +3,9 @@
 
 use crate::annot::{Annot, Kind, Scene, Stroke, fp};
 use crate::canvas::{Canvas, mix, with_alpha};
+use crate::config::Hotkey;
 use crate::geom::{Point, Rect, rect};
-use crate::input::{Button, Input};
+use crate::input::{Button, Input, Key};
 use crate::text::Fonts;
 use crate::ui::{Icon, icon, theme, tr};
 use std::rc::Rc;
@@ -106,6 +107,8 @@ pub enum BarCmd {
 pub enum Stage {
     /// Nothing runs yet: choose what goes in.
     Ready,
+    /// Counting down, and until the first picture is there.
+    Soon,
     Running,
     Paused,
     /// The file is being finished.
@@ -127,7 +130,7 @@ pub struct Bar {
     pub hover: Option<BarCmd>,
 }
 
-const RED: u32 = 0xFFE5484D;
+pub const RED: u32 = 0xFFE5484D;
 
 impl Bar {
     fn u(&self, v: f32) -> i32 {
@@ -184,7 +187,11 @@ impl Bar {
     }
 
     pub fn at(&self, p: Point) -> Option<BarCmd> {
-        self.places().iter().find(|b| b.2.contains(p)).map(|b| b.0).filter(|_| self.stage != Stage::Ending)
+        self.places().iter().find(|b| b.2.contains(p)).map(|b| b.0).filter(|c| match self.stage {
+            Stage::Ending => false,
+            Stage::Soon => *c == BarCmd::Close,
+            _ => true,
+        })
     }
 
     fn is_on(&self, c: BarCmd) -> Option<bool> {
@@ -246,8 +253,9 @@ impl Bar {
             f.put(c, &f.fit(&self.words(h), wide, px), x as f32, mid(px), px, t.text);
         } else if self.stage == Stage::Ready {
             f.put(c, &format!("{} × {}", self.area.0, self.area.1), x as f32, mid(px), px, t.faint);
-        } else if self.stage == Stage::Ending {
-            f.put(c, tr("正在存…", "Saving…"), x as f32, mid(px), px, t.faint);
+        } else if matches!(self.stage, Stage::Soon | Stage::Ending) {
+            let text = if self.stage == Stage::Soon { tr("马上开始", "About to begin") } else { tr("正在存…", "Saving…") };
+            f.put(c, text, x as f32, mid(px), px, t.faint);
         } else {
             let d = self.u(9.0);
             let dot = rect(x, all.y + (all.h - d) / 2, d, d);
@@ -442,6 +450,27 @@ pub fn ring(c: &mut Canvas, at: Point, scale: f32, t: f32, other: bool) {
 /// The radius that a ring takes at most.
 pub fn ring_room(scale: f32) -> i32 {
     (30.0 * scale) as i32
+}
+
+/// What a pressed key is called on the screen, with what is held beside it.
+pub fn press_name(h: &Hotkey) -> String {
+    let word = match h.key {
+        Key::Esc => "Esc",
+        Key::Enter => "Enter",
+        Key::Tab => "Tab",
+        Key::Back => "Backspace",
+        Key::Delete => "Delete",
+        Key::Left => "←",
+        Key::Right => "→",
+        Key::Up => "↑",
+        Key::Down => "↓",
+        Key::Home => "Home",
+        Key::End => "End",
+        Key::PageUp => "PageUp",
+        Key::PageDown => "PageDown",
+        _ => "",
+    };
+    h.show() + word
 }
 
 /// Keys that are pressed, in a box of this size.

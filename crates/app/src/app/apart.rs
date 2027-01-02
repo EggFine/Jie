@@ -51,7 +51,7 @@ fn here(img: &Image) -> Said {
     said
 }
 
-fn start(args: &[&str]) -> Result<Child> {
+pub fn start(args: &[&str]) -> Result<Child> {
     let language = if jie_core::ui::tr("zh", "") == "zh" { "zh" } else { "en" };
     Ok(Command::new(std::env::current_exe()?).arg("--apart").arg(language).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?)
 }
@@ -195,6 +195,7 @@ pub fn serve(args: &[String]) {
                 to.write_all(&platform::encode(&take(&mut from)?, f)?)?;
             }
             ["take", ref rest @ ..] => super::take::serve(rest)?,
+            ["hands"] => super::take::watch_hands()?,
             ["formats"] => {
                 let all: Vec<&str> = platform::can_encode().iter().map(|f| f.ext()).collect();
                 to.write_all(all.join(" ").as_bytes())?;

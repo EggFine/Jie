@@ -13,6 +13,8 @@ pub const HELP: &str = "\
   jie last            the same area as last time
   jie screen          the whole screen
   jie scroll          long screenshot of a scrolling area
+  jie record          record an area; once more to finish
+  jie replay          keep the last seconds from now on; once more to save them
   jie ocr [FILE...]   read text, QR and bar codes from an area, or from pictures
   jie pin [FILE...]   float pictures, or the clipboard, above other windows
   jie edit FILE       draw on a picture
@@ -45,6 +47,8 @@ pub fn parse(args: &[String]) -> Result<Ask, String> {
             "scroll" => a.job = Some(Job::Scroll),
             "window" => a.job = Some(Job::Window),
             "last" => a.job = Some(Job::Last),
+            "record" => a.job = Some(Job::Record),
+            "replay" => a.job = Some(Job::Replay),
             // For the tray's menu.
             "later" => (a.job, a.later) = (Some(Job::Shot), true),
             "choose" => a.choose = true,
@@ -99,7 +103,10 @@ fn address(words: &str) -> Result<Ask, String> {
 
 /// Relative paths mean something only to the program they were given to.
 pub fn absolute(mut args: Vec<String>) -> Vec<String> {
-    let known = ["open", "shot", "window", "last", "screen", "scroll", "ocr", "pin", "edit", "history", "settings", "solid", "unpin", "quit"];
+    let known = [
+        "open", "shot", "window", "last", "screen", "scroll", "record", "replay", "ocr", "pin", "edit", "history", "settings", "solid", "unpin",
+        "quit",
+    ];
     let mut after_out = false;
     for a in &mut args {
         let is_file = after_out || !(a.starts_with('-') || a.starts_with("jie:") || known.contains(&a.as_str()) || a.parse::<u32>().is_ok());

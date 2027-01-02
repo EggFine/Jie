@@ -295,6 +295,47 @@ impl super::linux::film::Camera for Watch {
     }
 }
 
+/// Mouse and keyboard, asked again and again.
+pub struct Looker {
+    conn: Rc<RustConnection>,
+    root: Window,
+    first: u8,
+    wide: usize,
+    syms: Vec<u32>,
+}
+
+pub fn hands() -> Result<Looker> {
+    let (conn, screen, _) = connect()?;
+    let setup = conn.setup();
+    let (root, first, last) = (setup.roots[screen].root, setup.min_keycode, setup.max_keycode);
+    let map = conn.get_keyboard_mapping(first, last - first + 1)?.reply()?;
+    Ok(Looker { conn, root, first, wide: map.keysyms_per_keycode as usize, syms: map.keysyms })
+}
+
+impl super::Hands for Looker {
+    fn look(&mut self) -> super::Held {
+        let (p, k) = (self.conn.query_pointer(self.root), self.conn.query_keymap());
+        let mut h = super::Held::default();
+        if let Some(p) = p.ok().and_then(|c| c.reply().ok()) {
+            let on = |m: KeyButMask| u16::from(p.mask) & u16::from(m) != 0;
+            h.at = pt(p.root_x as i32, p.root_y as i32);
+            (h.main, h.other) = (on(KeyButMask::BUTTON1), on(KeyButMask::BUTTON2) || on(KeyButMask::BUTTON3));
+            h.mods = X11::mods(p.mask);
+            h.meta = on(KeyButMask::MOD4);
+        }
+        let down = k.ok().and_then(|c| c.reply().ok()).map_or([0; 32], |r| r.keys);
+        for code in (self.first..=255).filter(|c| down[*c as usize / 8] >> (c % 8) & 1 == 1) {
+            let n = (code - self.first) as usize * self.wide;
+            let Some(all) = self.syms.get(n..n + self.wide) else { continue };
+            let key = linux::key_from_syms(all[0], all.iter().copied().find(|s| (0x21..0x7F).contains(s)));
+            if !matches!(key, Key::Shift | Key::Other) {
+                h.keys.push(key);
+            }
+        }
+        h
+    }
+}
+
 pub fn run(mut app: App, ask: Ask, listen: bool) -> Result<()> {
     let mut x = X11::new(listen)?;
     app.start(&mut x);
@@ -450,7 +491,7 @@ impl X11 {
     }
 
     /// Visible windows, topmost first, without invisible shadow borders.
-    fn windows(&self) -> Vec<WinInfo> {
+    fn windows(&self, only: Option<Window>) -> Vec<WinInfo> {
         let c = &self.conn;
         let list = |w: Window, p: Atom| -> Vec<u32> {
             c.get_property(false, w, p, AtomEnum::ANY, 0, 4096)
@@ -464,6 +505,9 @@ impl X11 {
         let managed: Vec<Window> = ids.iter().map(|i| i.0).collect();
         if let Some(t) = c.query_tree(self.root).ok().and_then(|r| r.reply().ok()) {
             ids.extend(t.children.iter().filter(|w| !managed.contains(w)).map(|w| (*w, false)));
+        }
+        if let Some(w) = only {
+            ids = vec![(w, true)];
         }
         let asked: Vec<_> = ids
             .iter()
@@ -485,7 +529,7 @@ impl X11 {
             })
             .collect();
         let mut out = Vec::new();
-        for (_, managed, attr, geo, at, frame, gtk, name, class, old_name) in asked {
+        for (id, managed, attr, geo, at, frame, gtk, name, class, old_name) in asked {
             let (Ok(attr), Ok(geo), Ok(at)) = (attr, geo, at) else { continue };
             let (Ok(attr), Ok(geo), Ok(at)) = (attr.reply(), geo.reply(), at.reply()) else { continue };
             if attr.map_state != MapState::VIEWABLE || attr.class == WindowClass::INPUT_ONLY || (!managed && !attr.override_redirect) {
@@ -507,7 +551,7 @@ impl X11 {
             // Two names, each with a zero at its end; the second is the program's.
             let class = class.ok().and_then(|n| n.reply().ok()).map(|n| String::from_utf8_lossy(&n.value).into_owned()).unwrap_or_default();
             let app = linux::app_name(class.split('\0').nth(1).unwrap_or_default());
-            out.push(WinInfo { rect: r, title, app });
+            out.push(WinInfo { id: id as u64, rect: r, title, app });
         }
         out
     }
@@ -1068,7 +1112,7 @@ impl Backend for X11 {
     fn capture(&mut self, skip: Skip) -> Result<Capture> {
         let scale = self.scale;
         let pointer = self.pointer();
-        let wins = self.windows();
+        let wins = self.windows(None);
         let own: Vec<Window> = if skip.own { self.wins.iter().filter(|w| w.1.r.x > -10000).map(|w| *w.0).collect() } else { Vec::new() };
         let icons = if skip.icons { self.icons() } else { Vec::new() };
         for w in own.iter().chain(&icons) {
@@ -1138,7 +1182,7 @@ impl Backend for X11 {
         }
         let mut aux =
             CreateWindowAux::new().background_pixmap(x11rb::NONE).border_pixel(0).override_redirect(role.is_popup() as u32).event_mask(mask);
-        let soft = if matches!(role, Role::Menu | Role::Panel | Role::Window | Role::Corner) { self.soft() } else { None };
+        let soft = if matches!(role, Role::Menu | Role::Panel | Role::Window | Role::Corner | Role::Ghost) { self.soft() } else { None };
         if let Some((_, map)) = soft {
             aux = aux.colormap(map);
         }
@@ -1176,10 +1220,19 @@ impl Backend for X11 {
             d.extend(&icon.px);
             c.change_property32(PropMode::REPLACE, id, self.a._NET_WM_ICON, AtomEnum::CARDINAL, &d)?;
         }
-        if role == Role::Mark {
+        if matches!(role, Role::Mark | Role::Ghost) {
             c.shape_rectangles(shape::SO::SET, shape::SK::INPUT, ClipOrdering::UNSORTED, id, 0, 0, &[])?;
         }
+        if role == Role::Ghost && soft.is_none() {
+            // Nothing to see until something is painted.
+            c.shape_rectangles(shape::SO::SET, shape::SK::BOUNDING, ClipOrdering::UNSORTED, id, 0, 0, &[])?;
+        }
         c.map_window(id)?;
+        if role == Role::Ghost {
+            for w in self.wins.iter().filter(|w| w.1.role == Role::Panel) {
+                c.configure_window(*w.0, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
+            }
+        }
         self.wins.insert(id, Win { role, r, soft: soft.is_some(), buf: None, cursor: None, opacity: 1.0 });
         if matches!(role, Role::Overlay | Role::Menu | Role::Window) {
             self.focus.push(id);
@@ -1234,9 +1287,22 @@ impl Backend for X11 {
             let mut c = Canvas::new(buf.px(), r.w as usize, r);
             c.clip = a.intersect(&r);
             f(&mut c);
-            if w.soft {
+            if w.soft && w.role != Role::Ghost {
                 linux::round_corners(buf.px(), r.w, r.h, 10.0 * self.scale, a.intersect(&r).offset(-r.x, -r.y));
             }
+        }
+        if w.role == Role::Ghost && !w.soft {
+            // Nobody mixes windows here: only what can be seen is there at all, in whole rows
+            // of pixels.
+            let mut there = Vec::new();
+            for (y, row) in buf.px().chunks(r.w.max(1) as usize).enumerate() {
+                let mut x = 0;
+                while let Some(from) = row[x..].iter().position(|p| p >> 24 >= 128).map(|n| n + x) {
+                    x = row[from..].iter().position(|p| p >> 24 < 128).map_or(row.len(), |n| n + from);
+                    there.push(Rectangle { x: from as i16, y: y as i16, width: (x - from) as u16, height: 1 });
+                }
+            }
+            let _ = conn.shape_rectangles(shape::SO::SET, shape::SK::BOUNDING, ClipOrdering::UNSORTED, id, 0, 0, &there);
         }
         self.put(id, areas);
         // The server reads the shared memory later: wait before drawing again.
@@ -1317,6 +1383,10 @@ impl Backend for X11 {
         } else {
             let _ = self.conn.shape_mask(shape::SO::SET, shape::SK::INPUT, id, 0, 0, x11rb::NONE);
         }
+    }
+
+    fn window(&mut self, id: u64) -> Option<Rect> {
+        self.windows(Some(id as Window)).first().map(|w| w.rect)
     }
 
     fn warp(&mut self, p: Point) {

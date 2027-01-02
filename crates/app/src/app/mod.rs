@@ -3,6 +3,7 @@
 
 pub mod apart;
 mod corner;
+mod film;
 mod history;
 mod pins;
 mod scroll;
@@ -13,6 +14,7 @@ use crate::platform::{Backend, Event, Result, Role, Skip, WinId};
 use crate::store::{self, About};
 use apart::Said;
 use corner::Corner;
+use film::{Filming, Replay};
 use jie_core::canvas::Canvas;
 use jie_core::config::{Choice, Config, Hotkey, JOBS, Job};
 use jie_core::editor::{Editor, Reading, hex, is_link};
@@ -20,7 +22,7 @@ use jie_core::formats::Format;
 use jie_core::gallery::Gallery;
 use jie_core::geom::{Point, Rect, pt, rect};
 use jie_core::image::Image;
-use jie_core::input::{Action, Button, Cursor, Input, Key, Mods};
+use jie_core::input::{Action, Button, Cursor, Input, Key, Mods, WinInfo};
 use jie_core::look::{Dress, Ground, Look, Paper};
 use jie_core::panels::{Menu, ScrollCmd, ScrollPanel, Toast};
 use jie_core::settings::{Page, Settings, Wish};
@@ -52,6 +54,7 @@ const T_SCROLL: u32 = 2;
 const T_DELAY: u32 = 3;
 const T_START_SCROLL: u32 = 4;
 const T_QUIT: u32 = 5;
+const T_FILM: u32 = 6;
 /// With the number of the corner picture it is for.
 const T_CORNER: u32 = 1 << 16;
 
@@ -131,6 +134,7 @@ enum Do {
     Open,
     Settings,
     Quit,
+    EndReplay,
     SolidPins,
     ClosePins,
     PinCopy,
@@ -163,6 +167,9 @@ enum Found {
     Paper(Option<Image>),
     /// The history has changed.
     Kept,
+    /// A line from the process that records, or from the one that watches the hands; with
+    /// the number of the recording.
+    Film(u32, String),
     /// What the system writes besides the formats of our own.
     Formats(Vec<Format>),
 }
@@ -199,6 +206,10 @@ pub struct App {
     session: Option<Session>,
     pins: Vec<Pin>,
     scrolling: Option<Scrolling>,
+    filming: Option<Filming>,
+    replay: Option<Replay>,
+    /// How many recordings there have been.
+    films: u32,
     popup: Option<Popup>,
     settings: Option<Win<Settings>>,
     gallery: Option<Win<Gallery>>,
@@ -235,6 +246,9 @@ impl App {
             session: None,
             pins: Vec::new(),
             scrolling: None,
+            filming: None,
+            replay: None,
+            films: 0,
             popup: None,
             settings: None,
             gallery: None,
@@ -357,6 +371,8 @@ impl App {
             Event::Tray(menu, at) => {
                 if menu {
                     self.tray_menu(b, at);
+                } else if self.is_filming() {
+                    self.next_film(b);
                 } else {
                     self.ask(b, Ask::job(Job::Shot));
                 }
@@ -374,6 +390,8 @@ impl App {
         let busy = self.session.is_some()
             || !self.pins.is_empty()
             || self.scrolling.is_some()
+            || self.filming.is_some()
+            || self.replay.is_some()
             || self.popup.is_some()
             || self.settings.is_some()
             || self.gallery.is_some()
@@ -454,10 +472,13 @@ impl App {
             Some(Job::PinClipboard) => self.pin_clipboard(b),
             Some(Job::Screen) => self.whole_screen(b),
             Some(Job::History) => self.open_gallery(b),
+            Some(Job::Record) if self.filming.is_some() => self.next_film(b),
+            Some(Job::Replay) => self.replay(b),
             Some(j) => {
                 self.quick = match j {
                     Job::Scroll => Some(Action::Scroll),
                     Job::Ocr => Some(Action::Ocr),
+                    Job::Record => Some(Action::Record),
                     _ => None,
                 };
                 if let Some(s) = &mut self.session {
@@ -640,6 +661,14 @@ impl App {
         if self.scrolling.as_ref().is_some_and(|s| s.panel == w) {
             return self.scroll_input(b, i);
         }
+        if let Some(f) = &self.filming {
+            if f.bar_win() == Some(w) {
+                return self.bar_input(b, i);
+            }
+            if f.board_win() == Some(w) {
+                return self.board_input(b, i);
+            }
+        }
         if let Some(n) = self.pins.iter().position(|p| p.win == w) {
             return self.pin_input(b, n, i);
         }
@@ -757,6 +786,11 @@ impl App {
                 let (area, about) = (s.editor.selection(), about(&s.editor));
                 self.close_session(b);
                 self.begin_scroll(b, area, about);
+            }
+            Action::Record => {
+                let (area, about, window) = (s.editor.selection(), about(&s.editor), s.editor.subject().cloned());
+                self.close_session(b);
+                self.begin_film(b, area, about, window);
             }
             Action::Ocr | Action::Cover => {
                 let (img, at) = (s.editor.plain(), s.editor.selection());
@@ -990,6 +1024,7 @@ impl App {
                 }
                 Found::Small(id, img) => self.small_ready(b, id, img),
                 Found::Kept => self.refill_gallery(b),
+                Found::Film(n, line) => self.film_news(b, n, &line),
                 Found::Formats(v) => self.formats_known(b, v),
             }
         }
@@ -1031,6 +1066,8 @@ impl App {
             self.close_gallery(b);
         } else if self.corner.as_ref().is_some_and(|s| s.win == w) {
             self.corner_left(b);
+        } else if self.filming.as_ref().is_some_and(|f| f.bar_win() == Some(w)) {
+            self.bar_left(b);
         } else if let Some(n) = self.pins.iter().position(|p| p.win == w)
             && self.pins[n].hover
         {
@@ -1043,6 +1080,7 @@ impl App {
         match t {
             T_TOAST => self.close_toast(b),
             T_START_SCROLL | T_SCROLL => self.scroll_tick(b),
+            T_FILM => self.film_tick(b),
             T_DELAY => {
                 if let Some(a) = self.pending.take() {
                     self.ask(b, a);

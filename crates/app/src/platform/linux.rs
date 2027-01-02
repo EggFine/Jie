@@ -62,10 +62,10 @@ pub fn fonts() -> Fonts {
     Fonts::new(found.iter().filter_map(|(f, i)| Some((map_file(f)?, *i))))
 }
 
-pub fn pictures() -> Option<PathBuf> {
+pub fn user_folder(what: &str) -> Option<PathBuf> {
     let cfg = std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home().join(".config"), PathBuf::from);
     let text = std::fs::read_to_string(cfg.join("user-dirs.dirs")).ok()?;
-    let line = text.lines().find_map(|l| l.strip_prefix("XDG_PICTURES_DIR="))?.trim_matches('"');
+    let line = text.lines().find_map(|l| l.strip_prefix(&format!("XDG_{what}_DIR=")))?.trim_matches('"');
     Some(match line.strip_prefix("$HOME/") {
         Some(rest) => home().join(rest),
         None => PathBuf::from(line),
@@ -282,7 +282,7 @@ pub fn encode(img: &Image, f: Format) -> Result<Vec<u8>> {
 
 pub fn ask_picture() -> Option<PathBuf> {
     let title = tr("打开图片", "Open a picture");
-    let at = pictures().unwrap_or_else(home).display().to_string();
+    let at = user_folder("PICTURES").unwrap_or_else(home).display().to_string();
     let filter = "*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff *.heic *.avif";
     let z = vec!["--file-selection".into(), format!("--filename={at}/"), format!("--title={title}"), format!("--file-filter={title} | {filter}")];
     let k = vec!["--getopenfilename".into(), at, filter.into(), "--title".into(), title.into()];

@@ -6,7 +6,7 @@ use jie_core::editor::Shot;
 use jie_core::formats::Format;
 use jie_core::geom::{Point, Rect};
 use jie_core::image::Image;
-use jie_core::input::{Cursor, Input, WinInfo};
+use jie_core::input::{Cursor, Input, Key, Mods, WinInfo};
 use jie_core::ui::tr;
 use jie_core::words::{Row, in_rows};
 use std::path::{Path, PathBuf};
@@ -54,6 +54,9 @@ pub enum Role {
     Window,
     /// Coloured strip that lets clicks through.
     Mark,
+    /// See-through where nothing is painted, below the panels. Lets clicks through until
+    /// told not to.
+    Ghost,
     /// The finished picture in a corner: above others, without taking the keyboard. Where
     /// Jie may not choose the place, an ordinary small window.
     Corner,
@@ -82,6 +85,27 @@ pub struct Spec {
     pub hevc: bool,
     /// Windows that are left out, where the recorder has to do that.
     pub without: Vec<u32>,
+}
+
+/// Mouse and keyboard as they are right now, in whatever program.
+#[derive(Default, Debug)]
+pub struct Held {
+    pub at: Point,
+    /// The main button, and any other.
+    pub main: bool,
+    pub other: bool,
+    pub mods: Mods,
+    pub meta: bool,
+    /// Keys that are down, without the modifiers.
+    pub keys: Vec<Key>,
+}
+
+pub trait Hands {
+    fn look(&mut self) -> Held;
+    /// Whether what is typed goes into a field for passwords. None where nobody can tell.
+    fn secret(&mut self) -> Option<bool> {
+        None
+    }
 }
 
 /// The screen at one moment.
@@ -134,6 +158,14 @@ pub trait Backend {
         false
     }
     fn warp(&mut self, p: Point);
+    /// Where a window is by now that a capture listed, while it can be seen.
+    fn window(&mut self, _id: u64) -> Option<Rect> {
+        None
+    }
+    /// Keep a window of ours out of recordings. False where that cannot be.
+    fn leave_out(&mut self, _id: WinId) -> bool {
+        false
+    }
 
     fn copy_image(&mut self, img: &Image) -> Result<()>;
     fn copy_text(&mut self, s: &str) -> Result<()>;

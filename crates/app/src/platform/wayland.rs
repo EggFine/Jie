@@ -967,10 +967,14 @@ impl Wl {
             let keys = match role {
                 Role::Overlay | Role::Menu => 1,
                 Role::Pin | Role::Window => 2,
-                Role::Panel | Role::Mark | Role::Corner => 0,
+                Role::Panel | Role::Mark | Role::Corner | Role::Ghost => 0,
             };
             let whole = role == Role::Overlay && r == self.outs[out].px;
-            return Ok((self.layer(surface, out, (!whole).then_some(r), keys), 0));
+            let id = self.layer(surface, out, (!whole).then_some(r), keys);
+            if role == Role::Ghost && self.g.layers.1 >= 2 && self.wins.values().any(|w| w.role == Role::Panel && w.r.intersects(&r)) {
+                self.w.send(id, 8, [U(2)]);
+            }
+            return Ok((id, 0));
         }
         if self.g.wm == 0 {
             return Err("this desktop cannot open windows".into());
@@ -1425,7 +1429,7 @@ impl Backend for Wl {
         let (id, viewport) = self.surface();
         let parent = self.wins.iter().find(|w| w.1.role == Role::Pin && w.1.r.contains(pt(r.x, r.y))).map_or(0, |w| *w.0);
         let (shell, top) = self.attach(role, r, out, id)?;
-        if role == Role::Mark {
+        if matches!(role, Role::Mark | Role::Ghost) {
             self.no_input(id);
         }
         let w = Win {

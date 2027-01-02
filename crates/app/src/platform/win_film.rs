@@ -2,8 +2,9 @@
 //! sound from the mixer. None of it is loaded into the program that only waits.
 
 use super::Surface;
-use crate::platform::{Result, Spec};
+use crate::platform::{Hands, Held, Result, Spec};
 use jie_core::geom::{Point, Rect, pt, rect};
+use jie_core::input::{Key, Mods};
 use jie_film::mp4::{Codec, Track};
 use jie_film::nal;
 use jie_film::take::{Eye, Heard, Kept, Press, RATE, TICKS};
@@ -23,6 +24,8 @@ use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInst
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{GUID, HRESULT, Interface, PCSTR};
 
@@ -739,5 +742,47 @@ pub fn ear(mic: bool) -> Result<Receiver<Heard>> {
             Err(jie_core::ui::tr("用不了麦克风，看看系统设置里有没有允许", "The microphone cannot be used; see whether Windows allows it").into())
         }
         _ => Err(jie_core::ui::tr("听不到电脑的声音", "The sound of the computer cannot be heard").into()),
+    }
+}
+
+// ---- mouse and keyboard, for those who watch the film -----------------------------------------
+
+struct Looker {
+    asks: Option<IUIAutomation>,
+}
+
+pub fn hands() -> Result<Box<dyn Hands>> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        Ok(Box::new(Looker { asks: CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL).ok() }))
+    }
+}
+
+impl Hands for Looker {
+    fn look(&mut self) -> Held {
+        let down = |k: VIRTUAL_KEY| unsafe { GetAsyncKeyState(k.0 as i32) } < 0;
+        // The buttons as they are used: left-handers swap them.
+        let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+        let (main, other) = if swapped { (VK_RBUTTON, VK_LBUTTON) } else { (VK_LBUTTON, VK_RBUTTON) };
+        let mut h = Held {
+            at: super::cursor_pos(),
+            main: down(main),
+            other: down(other) || down(VK_MBUTTON),
+            mods: Mods { ctrl: down(VK_CONTROL), shift: down(VK_SHIFT), alt: down(VK_MENU) },
+            meta: down(VK_LWIN) || down(VK_RWIN),
+            keys: Vec::new(),
+        };
+        for vk in (8..=0xFEu16).filter(|k| !matches!(k, 0x10..=0x12 | 0x14 | 0x5B | 0x5C | 0x90 | 0x91 | 0xA0..=0xA5)) {
+            if down(VIRTUAL_KEY(vk)) {
+                h.keys.push(super::key_of(vk as u32));
+            }
+        }
+        h.keys.retain(|k| *k != Key::Other);
+        h
+    }
+
+    fn secret(&mut self) -> Option<bool> {
+        let a = self.asks.as_ref()?;
+        unsafe { a.GetFocusedElement().and_then(|e| e.CurrentIsPassword()).ok().map(|b| b.as_bool()) }
     }
 }
