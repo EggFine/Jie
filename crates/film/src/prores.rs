@@ -163,7 +163,7 @@ fn put(b: &mut Bits, way: u8, v: u32) {
 
 fn numbers(blocks: &[[i32; 64]]) -> Vec<u8> {
     let mut b = Bits::default();
-    let fold = |v: i32| (v * 2 ^ v >> 31) as u32;
+    let fold = |v: i32| ((v * 2) ^ (v >> 31)) as u32;
     let (mut old, mut way, mut sign) = (blocks[0][0], 5, 0);
     put(&mut b, 0xB8, fold(old));
     for k in &blocks[1..] {

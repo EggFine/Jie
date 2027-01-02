@@ -5,6 +5,7 @@ pub mod bits;
 pub mod cut;
 pub mod flac;
 pub mod h264;
+pub mod make;
 pub mod mp4;
 pub mod nal;
 pub mod prores;

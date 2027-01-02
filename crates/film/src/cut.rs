@@ -138,47 +138,86 @@ impl Play for Plain {
 
 // ---- sound -------------------------------------------------------------------------------------
 
-/// Faster or slower, in hundredths, without changing how high it sounds: short bits are laid
-/// over each other where they fit best.
-pub fn stretch(s: &[i16], speed: u32) -> Vec<i16> {
-    if speed == 100 || s.is_empty() {
-        return s.to_vec();
+/// Faster or slower without changing how high it sounds: short bits are laid over each other
+/// where they fit best.
+pub struct Stretch {
+    /// In hundredths.
+    speed: u32,
+    /// What came in and is still needed, and how much went before it.
+    src: Vec<(f32, f32)>,
+    gone: usize,
+    /// The end of what goes out, which the next bit is laid over, and how much went before it.
+    out: Vec<(f32, f32)>,
+    made: usize,
+    /// Where the last bit would have gone on by itself.
+    on: usize,
+}
+
+const LONG: usize = RATE as usize / 25;
+const LAP: usize = LONG / 4;
+const SEEK: usize = RATE as usize / 90;
+
+impl Stretch {
+    pub fn new(speed: u32) -> Stretch {
+        Stretch { speed: speed.clamp(10, 1000), src: Vec::new(), gone: 0, out: Vec::new(), made: 0, on: 0 }
     }
-    const LONG: usize = RATE as usize / 25;
-    const LAP: usize = LONG / 4;
-    const SEEK: usize = RATE as usize / 90;
-    let n = s.len() / 2;
-    let at = |i: usize| if i < n { (s[i * 2] as f32, s[i * 2 + 1] as f32) } else { (0.0, 0.0) };
-    let both = |i: usize| at(i).0 + at(i).1;
-    let want = (n as u64 * 100 / speed as u64) as usize;
-    let mut out: Vec<(f32, f32)> = (0..LONG.min(want)).map(at).collect();
-    // Where the last bit would have gone on by itself.
-    let mut on = LONG;
-    while out.len() < want {
-        let near = (out.len() - LAP.min(out.len())) * speed as usize / 100;
-        let from = near.saturating_sub(SEEK);
-        // How alike the two are: every few places is enough to tell.
-        let fit = |k: usize| -> f32 {
-            let (mut sum, mut all) = (0.0, 1.0f32);
-            for i in (0..LAP).step_by(6) {
-                let (a, b) = (both(on - LAP + i), both(k + i));
-                sum += a * b;
-                all += b * b;
-            }
-            sum / all.sqrt()
-        };
-        let best = (from..near + SEEK).step_by(4).map(|k| (fit(k), k)).fold((f32::MIN, near), |a, b| if b.0 > a.0 { b } else { a }).1;
-        let start = out.len() - LAP.min(out.len());
-        for i in 0..LAP {
-            let t = i as f32 / LAP as f32;
-            let (a, b) = (at(on - LAP + i), at(best + i));
-            out[start + i] = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+
+    /// More sound, two channels; `last` when there is no more.
+    pub fn put(&mut self, s: &[i16], last: bool) -> Vec<i16> {
+        if self.speed == 100 {
+            return s.to_vec();
         }
-        out.extend((best + LAP..best + LONG).map(at));
-        on = best + LONG;
+        self.src.extend(s.as_chunks::<2>().0.iter().map(|c| (c[0] as f32, c[1] as f32)));
+        let all = self.gone + self.src.len();
+        let want = if last { (all as u64 * 100 / self.speed as u64) as usize } else { usize::MAX };
+        let gone = self.gone;
+        let src = &self.src;
+        // Silence where there is no more.
+        let at = |i: usize| i.checked_sub(gone).and_then(|i| src.get(i)).copied().unwrap_or_default();
+        let both = |i: usize| at(i).0 + at(i).1;
+        if self.on == 0 {
+            if !last && all < LONG {
+                return Vec::new();
+            }
+            self.out = (0..LONG).map(at).collect();
+            self.on = LONG;
+        }
+        while self.made + self.out.len() < want {
+            let near = ((self.made + self.out.len() - LAP) as u64 * self.speed as u64 / 100) as usize;
+            if !last && near.max(self.on) + SEEK + LONG > all {
+                break;
+            }
+            // How alike the two are: every few places is enough to tell.
+            let fit = |k: usize| -> f32 {
+                let (mut sum, mut all) = (0.0, 1.0f32);
+                for i in (0..LAP).step_by(6) {
+                    let (a, b) = (both(self.on - LAP + i), both(k + i));
+                    sum += a * b;
+                    all += b * b;
+                }
+                sum / all.sqrt()
+            };
+            let from = near.saturating_sub(SEEK);
+            let best = (from..near + SEEK).step_by(4).map(|k| (fit(k), k)).fold((fit(near), near), |a, b| if b.0 > a.0 { b } else { a }).1;
+            let start = self.out.len() - LAP;
+            for i in 0..LAP {
+                let t = i as f32 / LAP as f32;
+                let (a, b) = (at(self.on - LAP + i), at(best + i));
+                self.out[start + i] = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+            }
+            self.out.extend((best + LAP..best + LONG).map(at));
+            self.on = best + LONG;
+        }
+        let n = if last { want.saturating_sub(self.made).min(self.out.len()) } else { self.out.len().saturating_sub(LAP) };
+        self.made += n;
+        let ready = self.out.drain(..n).flat_map(|(l, r)| [l as i16, r as i16]).collect();
+        // Nothing before these is looked at again.
+        let next = ((self.made as u64 * self.speed as u64 / 100) as usize).saturating_sub(SEEK).min(self.on.saturating_sub(LAP));
+        let old = next.saturating_sub(self.gone).min(self.src.len());
+        self.src.drain(..old);
+        self.gone += old;
+        ready
     }
-    out.truncate(want);
-    out.into_iter().flat_map(|(l, r)| [l as i16, r as i16]).collect()
 }
 
 #[cfg(test)]
@@ -190,7 +229,13 @@ mod tests {
         let tone = |n: usize| -> Vec<i16> { (0..n).flat_map(|i| [((i as f32 * 440.0 * 6.2832 / RATE as f32).sin() * 9000.0) as i16; 2]).collect() };
         let crossings = |s: &[i16]| s.chunks(2).map(|c| c[0]).collect::<Vec<_>>().windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count();
         for speed in [50, 150, 200, 400] {
-            let out = stretch(&tone(RATE as usize * 2), speed);
+            let (mut s, mut out) = (Stretch::new(speed), Vec::new());
+            let all = tone(RATE as usize * 2);
+            for part in all.chunks(10_000) {
+                out.extend(s.put(part, false));
+            }
+            assert!(s.src.len() < RATE as usize / 5);
+            out.extend(s.put(&[], true));
             let secs = out.len() as f32 / 2.0 / RATE as f32;
             assert!((secs - 200.0 / speed as f32).abs() < 0.01, "{speed}: {secs} s");
             let high = crossings(&out) as f32 / secs;

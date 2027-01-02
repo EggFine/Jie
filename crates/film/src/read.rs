@@ -110,7 +110,9 @@ impl Film {
             }
             _ => Vec::new(),
         };
-        self.tracks.push(Track { codec, setup, rate, size: if sound { (two(16).0, 0) } else { two(24) }, name: "" });
+        let called = find(t, &[b"mdia", b"hdlr"]).and_then(|d| d.get(24..)).unwrap_or_default();
+        let name = ["mix", "system", "mic"].into_iter().find(|n| called.windows(n.len()).any(|w| w == n.as_bytes())).unwrap_or("");
+        self.tracks.push(Track { codec, setup, rate, size: if sound { (two(16).0, 0) } else { two(24) }, name });
         let mut all = Vec::new();
         // Times, one after the other.
         let d = find(table, &[b"stts"])?;

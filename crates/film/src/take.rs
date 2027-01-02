@@ -190,6 +190,13 @@ impl Line {
     }
 }
 
+/// Two loud ones together stay within bounds without cracking.
+pub fn soft(sum: i32) -> i16 {
+    let (a, room) = (sum.abs(), i16::MAX as i32 - 24_000);
+    let soft = if a <= 24_000 { a } else { 24_000 + (a - 24_000) * room / (a - 24_000 + room) };
+    (soft * sum.signum()) as i16
+}
+
 /// Add up what the other lines have by now; how far that goes.
 fn mix(all: &mut [Line]) -> u64 {
     let end = all.iter().filter(|l| l.from.is_some()).map(Line::end).min().unwrap_or(0);
@@ -198,10 +205,7 @@ fn mix(all: &mut [Line]) -> u64 {
         let from = m.end();
         m.wait.extend((from * 2..end * 2).map(|i| {
             let sum: i32 = rest.iter().map(|l| l.wait[(i - l.done * 2) as usize] as i32).sum();
-            // Two loud ones together stay within bounds without cracking.
-            let (a, room) = (sum.abs(), i16::MAX as i32 - 24_000);
-            let soft = if a <= 24_000 { a } else { 24_000 + (a - 24_000) * room / (a - 24_000 + room) };
-            (soft * sum.signum()) as i16
+            soft(sum)
         }));
     }
     end
