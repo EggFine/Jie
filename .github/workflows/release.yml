@@ -1,0 +1,41 @@
+# Started by hand. Takes the files that the build workflow made from this very commit, looks at
+# them, and puts them into a draft that only the owners see. Nothing is public and no tag is
+# there until somebody presses "Publish release" on that draft.
+name: release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Take what was built from this commit
+        run: |
+          run=$(gh api "repos/$GH_REPO/actions/workflows/build.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
+          [ -n "$run" ] || { echo "build.yml has not finished well for $GITHUB_SHA yet"; exit 1; }
+          echo "built by run $run from $GITHUB_SHA"
+          gh run download "$run" -D got
+      - name: Look at the files and pack them
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "version=$version" >> "$GITHUB_ENV"
+          python3 packaging/release.py got out "docs/releases/$version.md"
+      - name: Start the Linux one from its package
+        run: |
+          mkdir try && tar -xzf out/jie-linux-x64.tar.gz -C try && try/jie-linux-x64/jie --version
+      - name: Put them into a draft
+        run: |
+          if gh api "repos/$GH_REPO/git/ref/tags/v$version" >/dev/null 2>&1; then echo "v$version is out already"; exit 1; fi
+          page="docs/releases/$version.md"
+          tail -n +3 "$page" > page.md
+          gh release create "v$version" out/* --draft --target "$GITHUB_SHA" --title "$(head -1 "$page" | cut -c3-)" --notes-file page.md
+          gh api "repos/$GH_REPO/releases?per_page=5" --jq '.[] | select(.draft) | "draft \(.id) for \(.target_commitish)", (.assets[] | "\(.name) \(.size) \(.digest)")'
