@@ -12,7 +12,7 @@ A small, fast tool for screenshots and screen recordings on Windows, macOS and L
 
 </div>
 
-One file: 1.92 MB on Windows, 2.95 MB on Linux, 4.03 MB on a Mac with both chips inside. Nothing to install, no interface framework. It stays offline unless you turn translation on, and then goes online only when you translate. Pure Rust, and every pixel of the interface is its own.
+One file: 2.04 MB on Windows, 3.09 MB on Linux, 4.20 MB on a Mac with both chips inside. Windows and Linux have an ARM build too. Nothing to install, no interface framework. It stays offline unless you turn translation on, and then goes online only when you translate. Pure Rust, and every pixel of the interface is its own.
 
 > It is brand new and few people have used it. It has run for real on all three systems; [what was tried where](#systems) is listed below.
 
@@ -33,6 +33,8 @@ One file: 1.92 MB on Windows, 2.95 MB on Linux, 4.03 MB on a Mac with both chips
 - **Reads text and QR codes** with the recogniser of Windows or macOS, or tesseract on Linux. Pictures stay on your computer.
 - **Translates in place**: T takes the text out and puts the translation where it was, in the same size and colour. Hold Alt for the original, click a text to change or copy it, or keep both side by side. 21 languages, Arabic from right to left included. Simplified and Traditional Chinese turn into each other offline. [How it works and what leaves your computer](#translation).
 - **Colour picker**: C copies the colour under the magnifier, Shift changes the format.
+- **Works by keyboard alone**: Tab goes to every button, the arrows choose, Enter presses. Screen readers (Narrator, VoiceOver, Orca) say what each button is. It follows the system's dark mode, high contrast and reduced motion, in English, Japanese, and simplified and traditional Chinese.
+- **HDR screens**: colours come out right instead of washed out. Turn it on under Save, and JPG files (HEIC too on a Mac) keep what was brighter than white: bright again on an HDR screen, as usual on any other.
 - **Saves as** PNG, JPG, WebP, TIFF and PDF, and as HEIC or AVIF where the system can write them. File names follow your pattern, folders by program or date included.
 - **Mosaic that cannot be undone**: detail is thrown away before anything is drawn, and saved files hold no cropped parts or hidden data.
 
@@ -42,15 +44,15 @@ Measured on one Linux machine at 1920 × 1080 on 2 January 2027; times are the m
 
 | | Program | Idle memory | Start to ready | Already running |
 |---|---|---|---|---|
-| **Jie** | **2.95 MB** | **5.6 MB** | **48 ms** | **32 ms** |
+| **Jie** | **3.09 MB** | **6.1 MB** | **55 ms** | **29 ms** |
 | Flameshot 12.1.0 | 3 MB plus 22 MB of Qt | 34 MB | 120 ms | 110 ms |
 | ksnip 1.10.1 | 2.9 MB plus Qt | 108 MB | 111 ms | 55 ms |
 
-The other two come from the system's package source and are not their newest versions. Jie for Windows is 1.92 MB and takes 11.8 MB while it waits; on a Mac 4.03 MB and 9.9 MB. Recording and cutting run in a second copy of the program that ends afterwards, so the waiting one stays small. Every change is measured and fails above a limit; see [docs/SIZE.md](docs/SIZE.md).
+The other two come from the system's package source and are not their newest versions. Jie for Windows is 2.04 MB and takes 10.9 MB while it waits; on a Mac 4.20 MB and 9.9 MB. Recording and cutting run in a second copy of the program that ends afterwards, so the waiting one stays small. Every change is measured and fails above a limit; see [docs/SIZE.md](docs/SIZE.md).
 
 ## What others do better
 
-Going by their own web pages on 1 January 2027, ShareX uploads by itself, and Snipaste groups pins and brings them back. Jie is brand new, few people have used it, and it does nothing special for HDR screens yet.
+Going by their own web pages on 1 January 2027, ShareX uploads by itself, and Snipaste groups pins and brings them back. Jie is brand new, and few people have used it.
 
 ## Use
 
@@ -73,9 +75,9 @@ None of this has been tried with a real account yet: asking and answering ran ag
 
 ## Systems
 
-- **Windows 10 and 11**: reads text with the system's own recogniser, in the languages installed there. Run for real on Windows Server 2025, the same generation as Windows 11. Recordings use the system's encoders; HEVC is offered where there is one. Not tried: reading Chinese (that machine had no Chinese), a real camera and microphone, encoders in graphics cards, scaled high-resolution screens, several screens, input methods.
-- **macOS 12 and later**: asks for the Screen Recording permission once. Recording needs 12.3, and 13 for what the Mac plays; microphone, camera and showing keys are asked for when you turn them on. Run for real on macOS 26. Not tried: older systems, Intel chips, Retina screens, several screens, a real camera.
-- **Linux, X11**: install tesseract to read text. Recording needs nothing else; with ffmpeg installed sound becomes AAC, which plays everywhere, and HEVC is offered. Without it sound is FLAC, which some players do not know.
+- **Windows 10 and 11**: reads text with the system's own recogniser, in the languages installed there. Run for real on Windows Server 2025, the same generation as Windows 11, and on Windows 11 for ARM. Recordings use the system's encoders; HEVC is offered where there is one. Not tried: a real HDR screen (a grey was taken for white on a usual one instead), reading Chinese (that machine had no Chinese), a real camera and microphone, encoders in graphics cards, scaled high-resolution screens, several screens, input methods.
+- **macOS 12 and later**: asks for the Screen Recording permission once. Recording needs 12.3, and 13 for what the Mac plays; microphone, camera and showing keys are asked for when you turn them on. Keeping what is brighter than white needs macOS 15 and Apple's own chips. Run for real on macOS 15 and 26. Not tried: a real HDR screen (the system was asked for the picture as such a screen would show it), older systems, Intel chips, Retina screens, several screens, a real camera.
+- **Linux, X11**: install tesseract to read text. Recording needs nothing else; with ffmpeg installed sound becomes AAC, which plays everywhere, and HEVC is offered. Without it sound is FLAC, which some players do not know. Linux has no common way to hand an HDR picture to programs yet, so what is brighter than white is lost.
 - **Linux, Wayland**: everything works on desktops such as Sway and Hyprland. GNOME and KDE hand out one picture at a time, so there are no long screenshots there, and the desktop manages the shortcuts; recording works, and the desktop asks once. Wayland does not tell programs where other windows are or which keys are pressed: a recording cannot follow a window, and showing clicks and keys needs your user in the `input` group. Desktops such as Sway do not say where the pointer is either, so there keys are shown but clicks have no rings. Run for real on Sway and GNOME; KDE was not tried.
 
 ## Build
