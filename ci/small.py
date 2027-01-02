@@ -1,11 +1,14 @@
 """Small is a promise: measures the built program and how much it takes while it waits, and
 fails above the limits. small.py PROGRAM linux|windows|mac"""
-import os, re, subprocess, sys, time
+import os, platform, re, subprocess, sys, time
 
 # MB of the file, and MB in memory once it waits in the background.
-LIMITS = {"linux": (3.5, 8.0), "windows": (3.0, 12.5), "mac": (5.0, 14.0)}
+LIMITS = {"linux": (3.5, 8.0), "windows": (3.0, 11.5), "mac": (5.0, 14.0)}
 
 exe, what = os.path.abspath(sys.argv[1]), sys.argv[2]
+if what == "windows" and platform.machine() == "ARM64":
+    # The same parts of Windows are larger there, those that every program has.
+    LIMITS[what] = (3.0, 14.0)
 size = os.path.getsize(exe) / 1e6
 # The translator of macOS is opened from a small library beside the program.
 beside = os.path.join(os.path.dirname(exe), "../Frameworks")

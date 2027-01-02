@@ -8,7 +8,13 @@ permissions:
   contents: read
 jobs:
   linux:
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { on: ubuntu-22.04, name: linux-x64 }
+          - { on: ubuntu-22.04-arm, name: linux-arm64 }
+    runs-on: ${{ matrix.on }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update && rustup component add clippy
@@ -18,12 +24,12 @@ jobs:
       - name: Look at the screen once
         run: |
           sudo apt-get update && sudo apt-get install -y xvfb
-          xvfb-run -s "-screen 0 1280x800x24" sh -c 'target/release/jie shot & sleep 2; target/release/jie screen -o overlay.png'
-          xvfb-run -s "-screen 0 1280x800x24" python3 ci/small.py target/release/jie linux
+          xvfb-run -a -s "-screen 0 1280x800x24" sh -c 'target/release/jie shot & sleep 2; target/release/jie screen -o overlay.png'
+          xvfb-run -a -s "-screen 0 1280x800x24" python3 ci/small.py target/release/jie linux
           ls -l target/release/jie overlay.png
       - uses: actions/upload-artifact@v4
         with:
-          name: linux-x64
+          name: ${{ matrix.name }}
           path: |
             target/release/jie
             LICENSE
@@ -31,7 +37,13 @@ jobs:
             THIRD-PARTY.txt
             overlay.png
   windows:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { on: windows-latest, name: windows-x64 }
+          - { on: windows-11-arm, name: windows-arm64 }
+    runs-on: ${{ matrix.on }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update
@@ -51,7 +63,7 @@ jobs:
       - run: python ci/small.py target/release/jie.exe windows
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-x64
+          name: ${{ matrix.name }}
           path: |
             target/release/jie.exe
             LICENSE
