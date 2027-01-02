@@ -192,6 +192,8 @@ fn write(said: &Said) -> String {
 pub fn serve(args: &[String]) {
     jie_core::ui::set_english(args.first().is_none_or(|l| l != "zh"));
     let words: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
+    #[cfg(windows)]
+    platform::win::settled();
     let (mut from, mut to) = (std::io::stdin(), std::io::stdout());
     let mut go = |to: &mut std::io::Stdout| -> Result<()> {
         match words[..] {

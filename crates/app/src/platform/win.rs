@@ -657,6 +657,19 @@ fn show_tray(h: HWND, on: bool) {
 
 // ---- running ------------------------------------------------------------------------
 
+/// While a program starts, Windows turns the pointer into a busy one until it asks for its
+/// first message. The second copy never would, and the busy pointer would be in the film.
+pub fn settled() {
+    unsafe {
+        let mut m = MSG::default();
+        // There is a place for messages only once somebody has looked.
+        let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE);
+        if PostThreadMessageW(GetCurrentThreadId(), WM_NULL, WPARAM(0), LPARAM(0)).is_ok() {
+            let _ = GetMessageW(&mut m, None, 0, 0);
+        }
+    }
+}
+
 pub fn send_to_running(args: &[String]) -> bool {
     unsafe {
         let Ok(h) = FindWindowW(HELPER, RUNNING) else { return false };
