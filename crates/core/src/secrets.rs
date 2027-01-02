@@ -12,7 +12,7 @@ pub fn find(s: &str) -> Vec<Range<usize>> {
     labelled(s, &mut v);
     numbers(s, &mut v);
     misread(s, &mut v);
-    v.sort_by_key(|r| (r.start, usize::MAX - r.end));
+    crate::order(&mut v, |r| crate::both(r.start as i32, -(r.end as i32)));
     let mut out: Vec<Range<usize>> = Vec::new();
     for r in v {
         match out.last_mut() {

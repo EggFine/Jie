@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/app"]
+members = ["crates/core", "crates/app", "crates/g2p"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,6 +9,9 @@ rust-version = "1.88"
 # Jie is dual-licensed: GPL-3.0-only, or a commercial license from
 # EggFine; see LICENSE and COMMERCIAL.md.
 license = "GPL-3.0-only"
+
+[patch.crates-io]
+g2p = { path = "crates/g2p" }
 
 [profile.release]
 opt-level = "z"

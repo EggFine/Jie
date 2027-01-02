@@ -121,7 +121,7 @@ impl Gallery {
                 None => v.push((i.app.clone(), 1)),
             }
         }
-        v.sort_by_key(|a| std::cmp::Reverse(a.1));
+        crate::order(&mut v, |a| -(a.1 as i64));
         v
     }
 

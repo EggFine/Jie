@@ -556,7 +556,7 @@ fn corners(c: &mut Canvas, r: Rect, rad: f32, behind: impl Fn(Point) -> u32) {
             continue;
         }
         let mut cov = vec![0u8; (n * n) as usize];
-        p.fill(q, |y, x0, x1, a| {
+        p.fill(q, &mut |y, x0, x1, a| {
             let i = (y - q.y) * n - q.x;
             cov[(i + x0) as usize..(i + x1) as usize].fill(a);
         });

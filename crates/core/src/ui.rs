@@ -311,7 +311,7 @@ fn render_icon(art: &str, size: i32) -> Mask {
     let cut = fills.iter().any(|f| f.1);
     for (p, _) in &fills {
         let b = m.r;
-        p.fill(b, |y, x0, x1, c| {
+        p.fill(b, &mut |y, x0, x1, c| {
             let i = ((y - b.y) * b.w - b.x) as usize;
             for a in &mut m.a[i + x0 as usize..i + x1 as usize] {
                 *a = (*a).max(c);

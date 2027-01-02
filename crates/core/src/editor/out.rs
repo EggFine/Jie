@@ -85,7 +85,7 @@ impl Editor {
         let mut rs = self.areas();
         // Side by side if that is how they stand, else below each other.
         let beside = rs.iter().all(|a| rs.iter().all(|b| a.bottom().min(b.bottom()) - a.y.max(b.y) > a.h.min(b.h) / 2));
-        rs.sort_by_key(|r| if beside { (r.x, r.y) } else { (r.y, r.x) });
+        crate::order(&mut rs, |r| if beside { crate::both(r.x, r.y) } else { crate::both(r.y, r.x) });
         let gap = (10.0 * self.scale()) as i32;
         let more = gap * (rs.len() as i32 - 1);
         let sum = |f: fn(&Rect) -> i32| rs.iter().map(f).sum::<i32>();

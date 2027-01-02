@@ -222,7 +222,7 @@ pub fn read_text(img: &Image) -> Result<Vec<Row>> {
     // This one is quick and choosy: a first look tells how small the text is.
     let first = read(img, 1)?;
     let mut tall: Vec<i32> = first.iter().map(|l| l.r.h).collect();
-    tall.sort_unstable();
+    jie_core::order(&mut tall, |h| *h as i64);
     let k = most(tall.get(tall.len() / 2).map_or(2, |h| (50 + h / 2) / h.max(&1)).clamp(1, 4));
     Ok(in_rows(if k == 1 { first } else { read(img, k)? }))
 }

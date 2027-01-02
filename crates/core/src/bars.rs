@@ -37,7 +37,7 @@ fn across(img: &Image) -> Vec<(Rect, String)> {
     }
     // One row can read anything into a page of text; several that agree do not.
     hits.retain(|h| h.rows >= 3);
-    hits.sort_by_key(|h| std::cmp::Reverse(h.rows));
+    crate::order(&mut hits, |h| -(h.rows as i64));
     let mut out: Vec<(Rect, String)> = Vec::new();
     for h in hits {
         if !out.iter().any(|o| o.0.intersects(&h.r)) {

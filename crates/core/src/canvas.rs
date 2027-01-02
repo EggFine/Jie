@@ -224,7 +224,7 @@ impl Path {
 
     /// Exact-area scan conversion. Calls `span(y, x0, x1, coverage)` for every
     /// run of equally covered pixels, left to right, inside `clip`.
-    pub fn fill(&self, clip: Rect, mut span: impl FnMut(i32, i32, i32, u8)) {
+    pub fn fill(&self, clip: Rect, span: &mut dyn FnMut(i32, i32, i32, u8)) {
         let area = self.bounds().intersect(&clip);
         if area.is_empty() {
             return;
@@ -275,7 +275,7 @@ impl Path {
     pub fn to_mask(&self) -> Mask {
         let r = self.bounds();
         let mut m = Mask::new(r);
-        self.fill(r, |y, x0, x1, c| {
+        self.fill(r, &mut |y, x0, x1, c| {
             let i = (y - r.y) as usize * r.w as usize;
             m.a[i + (x0 - r.x) as usize..i + (x1 - r.x) as usize].fill(c);
         });
@@ -484,7 +484,7 @@ impl<'a> Canvas<'a> {
     pub fn fill(&mut self, path: &Path, c: Color) {
         let s = premul(c);
         let clip = self.clip;
-        path.fill(clip, |y, x0, x1, cov| {
+        path.fill(clip, &mut |y, x0, x1, cov| {
             let s = if cov == 255 { s } else { scale_px(s, cov as u32) };
             if s >> 24 == 255 {
                 self.span(y, x0, x1).fill(s);
@@ -642,7 +642,7 @@ mod tests {
         let whole = p.to_mask();
         for clip in [rect(0, 0, 50, 50), rect(20, 20, 7, 3), rect(-30, 10, 200, 1), rect(59, 0, 40, 90)] {
             let mut part = Mask::new(clip);
-            p.fill(clip, |y, x0, x1, c| {
+            p.fill(clip, &mut |y, x0, x1, c| {
                 for x in x0..x1 {
                     part.a[((y - clip.y) * clip.w + x - clip.x) as usize] = c;
                 }

@@ -131,7 +131,7 @@ impl Edges {
                 }
             }
         }
-        found.sort_by_key(|r| r.area());
+        crate::order(&mut found, |r| r.area());
         found.dedup();
         let mut out: Vec<Rect> = Vec::new();
         for r in found {

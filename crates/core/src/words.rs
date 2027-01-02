@@ -2,6 +2,7 @@
 //! pointer is on, and how it reads once it is no longer a picture.
 
 use crate::geom::{Point, Rect, rect};
+use crate::{both, order};
 
 /// One row of text.
 #[derive(Clone, Debug, PartialEq)]
@@ -147,7 +148,7 @@ impl Row {
 
 /// Recognisers hand out one visual row in several pieces: put them together again.
 pub fn in_rows(mut pieces: Vec<Row>) -> Vec<Row> {
-    pieces.sort_by_key(|l| l.r.center().y);
+    order(&mut pieces, |l| l.r.center().y as i64);
     let mut lines: Vec<Vec<Row>> = Vec::new();
     for p in pieces {
         match lines.last_mut() {
@@ -157,7 +158,7 @@ pub fn in_rows(mut pieces: Vec<Row>) -> Vec<Row> {
     }
     let mut out: Vec<Row> = Vec::new();
     for mut line in lines {
-        line.sort_by_key(|l| l.r.x);
+        order(&mut line, |l| l.r.x as i64);
         let first = out.len();
         for p in line {
             match out.get_mut(first..).and_then(|o| o.last_mut()) {
@@ -276,10 +277,10 @@ impl Page {
 
     /// Row numbers by visual line, top to bottom, left to right.
     fn lines(&self) -> Vec<Vec<usize>> {
-        let mut order: Vec<usize> = (0..self.rows.len()).collect();
-        order.sort_by_key(|&i| self.rows[i].r.center().y);
+        let mut down: Vec<usize> = (0..self.rows.len()).collect();
+        order(&mut down, |&i| self.rows[i].r.center().y as i64);
         let mut lines: Vec<Vec<usize>> = Vec::new();
-        for i in order {
+        for i in down {
             let r = self.rows[i].r;
             match lines.last_mut() {
                 Some(l) if (self.rows[l[0]].r.center().y - r.center().y).abs() < self.rows[l[0]].r.h.min(r.h) / 2 => l.push(i),
@@ -287,7 +288,7 @@ impl Page {
             }
         }
         for l in &mut lines {
-            l.sort_by_key(|&i| self.rows[i].r.x);
+            order(l, |&i| self.rows[i].r.x as i64);
         }
         lines
     }
@@ -309,7 +310,7 @@ impl Page {
                 }
                 let mut next = cols.clone();
                 next.extend(l.iter().map(|&c| (self.rows[c].r.x, self.rows[c].r.right())));
-                next.sort_unstable();
+                order(&mut next, |c| both(c.0, c.1));
                 let mut merged: Vec<(i32, i32)> = Vec::new();
                 for c in next {
                     match merged.last_mut() {
@@ -329,7 +330,7 @@ impl Page {
             }
             // Columns of running text stand below each other too, but their rows are long.
             let mut lens: Vec<i32> = lines[i..best].iter().flatten().map(|&c| self.rows[c].r.w / self.rows[c].r.h.max(1)).collect();
-            lens.sort_unstable();
+            order(&mut lens, |l| *l as i64);
             if best - i >= 2 && lens[lens.len() / 2] <= if cols.len() > 2 { 14 } else { 9 } {
                 out.push((i, best));
             }
@@ -403,7 +404,7 @@ impl Page {
 
     fn table(&self, lines: &[Vec<usize>]) -> String {
         let mut cols: Vec<(i32, i32)> = lines.iter().flatten().map(|&i| (self.rows[i].r.x, self.rows[i].r.right())).collect();
-        cols.sort_unstable();
+        order(&mut cols, |c| both(c.0, c.1));
         let mut merged: Vec<(i32, i32)> = Vec::new();
         for c in cols {
             match merged.last_mut() {

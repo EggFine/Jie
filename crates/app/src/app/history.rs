@@ -4,6 +4,7 @@ use crate::platform::Result;
 use crate::store;
 use jie_core::config::Config;
 use jie_core::image::Image;
+use jie_core::order;
 use jie_core::shelf::{Book, Info, pack, peek, unpack};
 use std::fs;
 use std::io::{Read, Write};
@@ -43,12 +44,12 @@ pub fn list() -> Vec<Info> {
 fn read_list() -> Vec<Info> {
     let Ok(there) = fs::read_dir(dir()) else { return Vec::new() };
     let mut ids: Vec<u64> = there.flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".png")?.parse().ok()).collect();
-    ids.sort_unstable();
+    order(&mut ids, |i| *i as i64);
     let text = fs::read_to_string(index()).unwrap_or_default();
     // A later line about the same picture replaces an earlier one.
     let mut known: Vec<Info> = text.lines().rev().filter_map(Info::from_line).collect();
     let lines = known.len();
-    known.sort_by_key(|i| i.id);
+    order(&mut known, |i| i.id as i64);
     known.dedup_by_key(|i| i.id);
     known.retain(|i| ids.binary_search(&i.id).is_ok());
     let missing: Vec<u64> = ids.into_iter().filter(|id| known.binary_search_by_key(id, |i| i.id).is_err()).collect();
@@ -60,7 +61,7 @@ fn read_list() -> Vec<Info> {
         i.bytes = fs::metadata(file(id)).map_or(0, |m| m.len());
         known.push(i);
     }
-    known.sort_by_key(|i| std::cmp::Reverse(i.id));
+    order(&mut known, |i| -(i.id as i64));
     if stale {
         write_list(&known);
     }

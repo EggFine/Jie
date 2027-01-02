@@ -172,7 +172,7 @@ impl Look {
         let mut path = Path::new();
         path.rrect(pic.x as f32, pic.y as f32, pic.right() as f32, pic.bottom() as f32, rad, false);
         for (k, img) in squares.iter().zip(&kept) {
-            path.fill(k.intersect(&c.clip), |y, x0, x1, cov| {
+            path.fill(k.intersect(&c.clip), &mut |y, x0, x1, cov| {
                 let row = &img.row(y - k.y)[(x0 - k.x) as usize..(x1 - k.x) as usize];
                 c.blend_row(row, pt(x0, y), cov);
             });

@@ -1043,7 +1043,7 @@ impl Settings {
             path.rrect(r.x as f32, r.y as f32, r.right() as f32, r.bottom() as f32, 7.0 * s, false);
             let clip = c.clip;
             // Corner to corner.
-            path.fill(clip, |y, x0, x1, a| {
+            path.fill(clip, &mut |y, x0, x1, a| {
                 for x in x0..x1 {
                     let k = (x - r.x + y - r.y).clamp(0, 2 * r.w) * 255 / (2 * r.w);
                     c.fill_rect(rect(x, y, 1, 1), with_alpha(mix(from, to, k as u32), a as u32));

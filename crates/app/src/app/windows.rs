@@ -42,7 +42,7 @@ impl App {
         let Some(s) = &mut self.settings else { return };
         s.view.formats.retain(|f| !f.is_borrowed());
         s.view.formats.extend(more);
-        s.view.formats.sort_by_key(|f| *f as u8);
+        jie_core::order(&mut s.view.formats, |f| *f as i64);
         self.paint_settings(b);
     }
 

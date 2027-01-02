@@ -46,7 +46,7 @@ fn lengths(freq: &[u32], max: u32) -> Vec<u8> {
     loop {
         // Two queues: leaves by weight, and the nodes made from them.
         let mut leaves: Vec<(u32, usize)> = used.iter().map(|&i| (freq[i].max(floor), i)).collect();
-        leaves.sort_unstable();
+        crate::order(&mut leaves, |l| l.0 as i64);
         let n = leaves.len();
         let mut weight: Vec<u64> = leaves.iter().map(|l| l.0 as u64).collect();
         let mut parent = vec![0usize; 2 * n - 1];

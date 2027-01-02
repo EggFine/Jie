@@ -558,7 +558,7 @@ impl Annot {
         c.shadow(g, rad, 16.0, 4, 110);
         let mut p = Path::new();
         p.rrect(g.x as f32, g.y as f32, g.right() as f32, g.bottom() as f32, rad, false);
-        p.fill(c.clip.intersect(&g), |y, x0, x1, a| {
+        p.fill(c.clip.intersect(&g), &mut |y, x0, x1, a| {
             let row = &img.row(y - g.y)[(x0 - g.x) as usize..(x1 - g.x) as usize];
             c.blend_row(row, pt(x0, y), a);
         });
