@@ -95,6 +95,8 @@ fn shape(word: &str, px: f32) -> Option<(Mask, f32)> {
         let (w, h) = (m.r.w as usize, m.r.h as usize);
         // Nothing but coverage: one byte for each pixel.
         let c = CGBitmapContextCreate(m.a.as_mut_ptr().cast(), w, h, 8, w, None, CGImageAlphaInfo::Only.0)?;
+        // It would make them bolder than all the letters that Jie draws itself.
+        CGContext::set_allows_font_smoothing(Some(&c), false);
         CGContext::set_text_position(Some(&c), pad as f64, down as f64);
         CTLineDraw(&line, &c);
         drop(c);

@@ -165,7 +165,9 @@ fn shape(word: &str, px: f32) -> Option<(Mask, f32)> {
             let old = SelectObject(s.dc, font.into());
             SetBkMode(s.dc, TRANSPARENT);
             SetTextColor(s.dc, COLORREF(0xFF_FFFF));
-            SetTextAlign(s.dc, TA_BASELINE | TA_LEFT);
+            // A comma at the end of an Arabic word belongs on its left.
+            let back = if jie_core::script::has_right(word) { TA_RTLREADING } else { TA_LEFT };
+            SetTextAlign(s.dc, TA_BASELINE | back);
             let _ = TextOutW(s.dc, pad * FINE, up * FINE, &text);
             let _ = GdiFlush();
             SelectObject(s.dc, old);
