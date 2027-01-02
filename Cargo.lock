@@ -199,6 +199,7 @@ version = "0.1.0"
 dependencies = [
  "block2",
  "jie-core",
+ "jie-film",
  "libc",
  "objc2",
  "objc2-app-kit",

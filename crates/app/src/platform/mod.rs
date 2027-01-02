@@ -30,6 +30,13 @@ mod x11;
 #[cfg(target_os = "linux")]
 mod xkb;
 
+#[cfg(target_os = "linux")]
+pub use linux::film;
+#[cfg(target_os = "macos")]
+pub use mac::film;
+#[cfg(windows)]
+pub use win::film;
+
 pub type Result<T> = jie_core::codec::Result<T>;
 pub type WinId = u32;
 
@@ -59,6 +66,20 @@ pub struct Skip {
     pub icons: bool,
     /// Jie's own windows, pins above all.
     pub own: bool,
+}
+
+/// What to record.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Spec {
+    /// None for sound alone. Even numbers of pixels.
+    pub area: Option<Rect>,
+    pub fps: u32,
+    pub pointer: bool,
+    /// What the computer plays, and the microphone.
+    pub system: bool,
+    pub mic: bool,
+    /// The newer codec: smaller files, understood by fewer programs.
+    pub hevc: bool,
 }
 
 /// The screen at one moment.

@@ -41,6 +41,8 @@ use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
 #[path = "win_files.rs"]
 pub mod files;
+#[path = "win_film.rs"]
+pub mod film;
 
 const CLASS: PCWSTR = w!("JieWindow");
 const HELPER: PCWSTR = w!("JieHelper");

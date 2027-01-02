@@ -599,7 +599,10 @@ pub fn run(ask: Ask, resident: bool) -> Result<()> {
     if on_wayland() { super::wayland::run(app, ask, listen) } else { super::x11::run(app, ask, listen) }
 }
 
-fn on_wayland() -> bool {
+#[path = "linux_film.rs"]
+pub mod film;
+
+pub fn on_wayland() -> bool {
     let set = |v: &str| std::env::var_os(v).is_some_and(|v| !v.is_empty());
     set("WAYLAND_DISPLAY") && !set("JIE_X11")
 }

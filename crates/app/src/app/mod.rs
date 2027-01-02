@@ -6,6 +6,7 @@ mod corner;
 mod history;
 mod pins;
 mod scroll;
+mod take;
 mod windows;
 
 use crate::platform::{Backend, Event, Result, Role, Skip, WinId};

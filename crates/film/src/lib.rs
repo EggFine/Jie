@@ -7,6 +7,7 @@ pub mod h264;
 pub mod mp4;
 pub mod nal;
 pub mod read;
+pub mod take;
 pub mod yuv;
 
 pub type Result<T> = jie_core::codec::Result<T>;

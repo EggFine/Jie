@@ -34,6 +34,8 @@ use std::time::{Duration, Instant};
 
 #[path = "mac_files.rs"]
 pub mod files;
+#[path = "mac_film.rs"]
+pub mod film;
 
 // ---- what the system prefers ------------------------------------------------------
 

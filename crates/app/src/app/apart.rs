@@ -194,6 +194,7 @@ pub fn serve(args: &[String]) {
                 let f = Format::from_ext(f).ok_or("no such format")?;
                 to.write_all(&platform::encode(&take(&mut from)?, f)?)?;
             }
+            ["take", ref rest @ ..] => super::take::serve(rest)?,
             ["formats"] => {
                 let all: Vec<&str> = platform::can_encode().iter().map(|f| f.ext()).collect();
                 to.write_all(all.join(" ").as_bytes())?;

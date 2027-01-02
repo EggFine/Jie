@@ -153,6 +153,41 @@ struct Wl {
     synced: Option<u32>,
     tray: Option<super::tray::Tray>,
     shortcuts: Option<Shortcuts>,
+    /// Memory that a capture was copied into, with what it is like.
+    spare: Option<((i32, i32, i32, u32), Shared, u32)>,
+    watching: bool,
+}
+
+/// Looks at one area of the screen again and again.
+pub struct Watch {
+    x: Wl,
+    r: Rect,
+    pointer: bool,
+}
+
+pub fn watch(r: Rect, pointer: bool) -> Result<Watch> {
+    let mut x = Wl::new(Hub::new(false))?;
+    if x.g.screencopy == 0 && (x.g.copier == 0 || x.g.sources == 0) {
+        return Err(jie_core::ui::tr("这个桌面不让软件看着屏幕", "This desktop does not let programs watch the screen").into());
+    }
+    x.watching = true;
+    Ok(Watch { x, r, pointer })
+}
+
+impl linux::film::Camera for Watch {
+    fn shoot(&mut self, into: &mut Vec<u32>) -> Result<()> {
+        self.x.pump(false)?;
+        let n = self.x.out_at(self.r.center());
+        let p = self.x.outs[n].px;
+        let img = self.x.shoot(n, self.pointer)?;
+        *into = if self.r == p { img.px } else { img.crop(self.r.offset(-p.x, -p.y)).px };
+        Ok(())
+    }
+
+    fn follow(&mut self, x: i32, y: i32) {
+        let p = self.x.outs[self.x.out_at(self.r.center())].px;
+        (self.r.x, self.r.y) = (x.clamp(p.x, (p.right() - self.r.w).max(p.x)), y.clamp(p.y, (p.bottom() - self.r.h).max(p.y)));
+    }
 }
 
 pub fn run(mut app: App, ask: Ask, listen: bool) -> Result<()> {
@@ -266,6 +301,8 @@ impl Wl {
             synced: None,
             tray: None,
             shortcuts: None,
+            spare: None,
+            watching: false,
         };
         let registry = x.w.object(Kind::Registry);
         x.w.send(1, 1, [U(registry)]);
@@ -1102,18 +1139,18 @@ impl Wl {
 
     // ---- pictures -----------------------------------------------------------------------------------
 
-    fn shoot(&mut self, n: usize) -> Result<Image> {
+    fn shoot(&mut self, n: usize, pointer: bool) -> Result<Image> {
         let o = self.outs[n].clone();
         self.grab = Grab { format: 0xFFFF_FFFF, ..Grab::default() };
         let mut extra = Vec::new();
         if self.g.screencopy != 0 {
             self.grab.id = self.w.object(Kind::Frame);
-            self.w.send(self.g.screencopy, 0, [U(self.grab.id), I(0), U(o.id)]);
+            self.w.send(self.g.screencopy, 0, [U(self.grab.id), I(pointer as i32), U(o.id)]);
         } else if self.g.copier != 0 && self.g.sources != 0 {
             let src = self.w.object(Kind::Quiet);
             self.w.send(self.g.sources, 0, [U(src), U(o.id)]);
             let session = self.w.object(Kind::CopySession);
-            self.w.send(self.g.copier, 0, [U(session), U(src), U(0)]);
+            self.w.send(self.g.copier, 0, [U(session), U(src), U(pointer as u32)]);
             extra = vec![(session, 1), (src, 0)];
         } else {
             return Err("no way to see the screen".into());
@@ -1126,11 +1163,22 @@ impl Wl {
             return Err("the desktop refused to show the screen".into());
         }
         let bytes = (stride * h) as usize;
-        let (mem, fd) = Shared::new(bytes)?;
-        let (pool, buf) = (self.w.object(Kind::Quiet), self.w.object(Kind::Quiet));
-        self.w.send(self.g.shm, 0, [U(pool), Fd(fd), I(bytes as i32)]);
-        self.w.send(pool, 0, [U(buf), I(0), I(w), I(h), I(stride), U(self.grab.format)]);
-        self.w.send(pool, 1, []);
+        let like = (w, h, stride, self.grab.format);
+        // Who watches the screen uses the same piece of memory again.
+        let (mem, buf) = match self.spare.take() {
+            Some((old, mem, buf)) if old == like => (mem, buf),
+            other => {
+                if let Some((_, _, buf)) = other {
+                    self.w.end(buf, 0);
+                }
+                let (mem, fd) = Shared::new(bytes)?;
+                let (pool, buf) = (self.w.object(Kind::Quiet), self.w.object(Kind::Quiet));
+                self.w.send(self.g.shm, 0, [U(pool), Fd(fd), I(bytes as i32)]);
+                self.w.send(pool, 0, [U(buf), I(0), I(w), I(h), I(stride), U(self.grab.format)]);
+                self.w.send(pool, 1, []);
+                (mem, buf)
+            }
+        };
         if extra.is_empty() {
             self.w.send(self.grab.id, 0, [U(buf)]);
             extra.push((self.grab.id, 1));
@@ -1148,8 +1196,8 @@ impl Wl {
         for (id, op) in extra {
             self.w.end(id, op);
         }
-        self.w.end(buf, 0);
         if self.grab.done != Some(true) {
+            self.w.end(buf, 0);
             return Err("the desktop could not copy the screen".into());
         }
         let convert = reader(self.grab.format).ok_or("the screen uses a colour format Jie does not know")?;
@@ -1160,6 +1208,11 @@ impl Wl {
             for (d, s) in img.row_mut(y).iter_mut().zip(line) {
                 *d = convert(*s);
             }
+        }
+        if self.watching {
+            self.spare = Some((like, mem, buf));
+        } else {
+            self.w.end(buf, 0);
         }
         Ok(upright(img, self.grab.turn.unwrap_or(o.turn)))
     }
@@ -1182,7 +1235,7 @@ impl Wl {
     /// What is on the screens now.
     fn look(&mut self) -> Result<Capture> {
         let direct = self.g.screencopy != 0 || self.g.copier != 0;
-        let imgs = if direct { (0..self.outs.len()).map(|n| self.shoot(n)).collect::<Result<Vec<_>>>()? } else { self.ask_portal()? };
+        let imgs = if direct { (0..self.outs.len()).map(|n| self.shoot(n, false)).collect::<Result<Vec<_>>>()? } else { self.ask_portal()? };
         let shots = imgs.into_iter().zip(&self.outs).map(|(i, o)| {
             let i = if (i.w, i.h) == (o.px.w, o.px.h) { i } else { i.resized(o.px.w, o.px.h) };
             Shot::new(i, pt(o.px.x, o.px.y), o.k as f32)
@@ -1350,7 +1403,7 @@ impl Backend for Wl {
     fn grab(&mut self, r: Rect) -> Result<Image> {
         let n = self.out_at(r.center());
         let p = self.outs[n].px;
-        let img = if self.g.screencopy != 0 || self.g.copier != 0 { self.shoot(n)? } else { self.ask_portal()?.swap_remove(n) };
+        let img = if self.g.screencopy != 0 || self.g.copier != 0 { self.shoot(n, false)? } else { self.ask_portal()?.swap_remove(n) };
         Ok(img.crop(r.offset(-p.x, -p.y)))
     }
 

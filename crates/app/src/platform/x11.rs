@@ -20,6 +20,7 @@ use x11rb::protocol::Event as XEvent;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::shm::{self, ConnectionExt as _};
+use x11rb::protocol::xfixes;
 use x11rb::protocol::xproto::{self, *};
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
@@ -242,6 +243,56 @@ fn connect() -> Result<(Rc<RustConnection>, usize, Atoms)> {
     let (conn, screen) = RustConnection::connect(None).map_err(|e| format!("no X11 display: {e}"))?;
     let a = Atoms::new(&conn)?.reply()?;
     Ok((Rc::new(conn), screen, a))
+}
+
+/// Looks at one area of the screen again and again.
+pub struct Watch {
+    conn: Rc<RustConnection>,
+    root: Window,
+    size: (i32, i32),
+    r: Rect,
+    buf: Pixels,
+    pointer: bool,
+    shape: Option<xfixes::GetCursorImageReply>,
+}
+
+pub fn watch(r: Rect, pointer: bool) -> Result<Watch> {
+    let (conn, screen, _) = connect()?;
+    let s = &conn.setup().roots[screen];
+    let (root, size) = (s.root, (s.width_in_pixels as i32, s.height_in_pixels as i32));
+    let pointer = pointer && xfixes::query_version(&conn, 4, 0).is_ok_and(|c| c.reply().is_ok());
+    let buf = Pixels::new(&conn, r.area() as usize);
+    Ok(Watch { conn, root, size, r, buf, pointer, shape: None })
+}
+
+impl super::linux::film::Camera for Watch {
+    fn shoot(&mut self, into: &mut Vec<u32>) -> Result<()> {
+        let (c, len) = (&self.conn, self.r.area() as usize);
+        let (x, y, w, h) = (self.r.x as i16, self.r.y as i16, self.r.w as u16, self.r.h as u16);
+        // Both asked at once, so that the pointer is where the picture shows it.
+        let look = if self.pointer { Some(xfixes::get_cursor_image(c)?) } else { None };
+        into.clear();
+        if let Some(seg) = self.buf.seg {
+            c.shm_get_image(self.root, x, y, w, h, !0, ImageFormat::Z_PIXMAP.into(), seg, 0)?.reply()?;
+            into.extend_from_slice(&self.buf.px()[..len]);
+        } else {
+            let d = c.get_image(ImageFormat::Z_PIXMAP, self.root, x, y, w, h, !0)?.reply()?.data;
+            into.extend(d.as_chunks::<4>().0.iter().map(|c| u32::from_ne_bytes(*c)));
+        }
+        if let Some(l) = look.and_then(|l| l.reply().ok()) {
+            self.shape = Some(l);
+        }
+        if let Some(s) = &self.shape {
+            let img = Image { w: s.width as i32, h: s.height as i32, px: s.cursor_image.clone() };
+            let at = pt(s.x as i32 - s.xhot as i32, s.y as i32 - s.yhot as i32);
+            Canvas::new(into, self.r.w as usize, self.r).blend(&img, at, 255);
+        }
+        Ok(())
+    }
+
+    fn follow(&mut self, x: i32, y: i32) {
+        (self.r.x, self.r.y) = (x.clamp(0, (self.size.0 - self.r.w).max(0)), y.clamp(0, (self.size.1 - self.r.h).max(0)));
+    }
 }
 
 pub fn run(mut app: App, ask: Ask, listen: bool) -> Result<()> {

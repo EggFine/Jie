@@ -124,10 +124,7 @@ impl<W: Write + Seek> Writer<W> {
     /// Samples of a track come in the order they are decoded, which here is also the order
     /// they are shown.
     pub fn push(&mut self, s: Sample) -> Result<()> {
-        // A piece begins with a picture that needs no other.
-        let long = self.piece.iter().find(|p| p.track == s.track).is_some_and(|p| s.at > p.at + self.tracks[s.track].rate as u64);
-        let first = s.key && !self.tracks[s.track].is_sound() || self.tracks.iter().all(Track::is_sound);
-        if long && (first || self.piece.len() > 600) {
+        if self.piece.iter().find(|p| p.track == s.track).is_some_and(|p| s.at > p.at + self.tracks[s.track].rate as u64) {
             self.flush()?;
         }
         self.piece.push(s);
