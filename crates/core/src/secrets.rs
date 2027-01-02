@@ -36,10 +36,22 @@ fn mails(s: &str, out: &mut Vec<Range<usize>>) {
             a = back(&l[..a - 1]);
         }
         let b = r + s[r..].chars().take_while(|c| host(*c)).count();
+        // So is one after the last dot.
+        let b = if s[r..b].ends_with('.') && s[b..].starts_with(" c") { b + 1 + s[b + 1..].chars().take_while(|c| host(*c)).count() } else { b };
         let domain = s[r..b].trim_end_matches(['.', '-']);
-        let end = domain.rsplit('.').next().unwrap_or("");
-        if a < l.len() && domain.contains('.') && end.len() >= 2 && end.chars().all(|c| c.is_ascii_alphabetic()) {
+        // Names with a sign before them are not addresses, and nothing else has one inside.
+        if l.len() - a >= 2 && domain.len() >= 3 || a < l.len() && domain.contains('.') {
             out.push(a..r + domain.len());
+        }
+    }
+    // The sign is a hard one to read: a capital among small letters may have been one.
+    for w in s.split_whitespace() {
+        let t = w.trim_end_matches([',', ';', ')', '>', '.']);
+        let c: Vec<char> = t.chars().collect();
+        let odd = c.windows(3).filter(|c| c[0].is_ascii_lowercase() && "GQ©®".contains(c[1]) && c[2].is_ascii_lowercase()).count() == 1;
+        if odd && [".com", ".cn", ".net", ".org", ".io", ".edu", ".me"].iter().any(|e| t.ends_with(e)) {
+            let at = w.as_ptr() as usize - s.as_ptr() as usize;
+            out.push(at..at + t.len());
         }
     }
 }
@@ -110,7 +122,7 @@ fn is_random(t: &str) -> bool {
     num >= 3 && up >= 3 && low >= 3 && turns * 4 >= body.len()
 }
 
-const LABELS: [&str; 20] = [
+const LABELS: [&str; 24] = [
     "password",
     "passwd",
     "pwd",
@@ -131,6 +143,10 @@ const LABELS: [&str; 20] = [
     "驗證碼",
     "パスワード",
     "pin",
+    "mail",
+    "邮箱",
+    "邮件",
+    "郵箱",
 ];
 
 /// What follows "password:" and the like.
@@ -145,7 +161,8 @@ fn labelled(s: &str, out: &mut Vec<Range<usize>>) {
             let t = rest.trim_start_matches(['"', '\'', ' ']);
             let Some(t) = t.strip_prefix([':', '：', '=']).or(t.strip_prefix("是 ")) else { continue };
             let v = t.trim_start_matches([' ', '"', '\'']);
-            let n = v.find(|c: char| c.is_whitespace() || "\"',;，；。".contains(c)).unwrap_or(v.len());
+            let mail = l == "mail" || l.contains('邮') || l.contains('郵');
+            let n = v.find(|c: char| c.is_whitespace() && !mail || "\"',;，；。".contains(c)).unwrap_or(v.len());
             let from = s.len() - v.len();
             // Dots stand for a password that is hidden already.
             if n >= 3 && !v[..n].chars().all(|c| !c.is_alphanumeric()) {
@@ -225,12 +242,27 @@ fn misread(s: &str, out: &mut Vec<Range<usize>>) {
         }
     }
     // Four groups of about four, the last of a longer number too.
-    let group = |w: &str| (4..=5).contains(&w.chars().count()) && digits(w) >= 3 && w.chars().count() - digits(w) <= 1;
+    let group = |w: &str| (3..=6).contains(&w.chars().count()) && digits(w) >= 3 && w.chars().count() - digits(w) <= 1;
     for run in words.windows(4) {
         let first = run[0].1.as_bytes();
         let years = run.iter().all(|w| w.1.starts_with("20") || w.1.starts_with("19"));
         if run.iter().all(|w| group(w.1)) && matches!(first[0], b'3'..=b'6') && first.len() == 4 && !years {
             out.push(run[0].0..run[3].0 + run[3].1.len());
+        }
+    }
+    // A long number that says itself that it is a card, however it was read.
+    for (i, (_, w)) in words.iter().enumerate() {
+        let low = w.to_lowercase();
+        if low.starts_with("card") || ["卡号", "银行卡", "信用卡", "储蓄卡", "卡號"].iter().any(|l| w.contains(l)) {
+            let after = words[i..].iter().skip(1).take_while(|w| digits(w.1) >= 3 && digits(w.1) + 2 >= w.1.chars().count());
+            let (mut n, mut end, mut from) = (0, 0, None);
+            for (at, w) in after {
+                from = from.or(Some(*at));
+                (n, end) = (n + digits(w), at + w.len());
+            }
+            if let Some(from) = from.filter(|_| (12..=21).contains(&n)) {
+                out.push(from..end);
+            }
         }
     }
 }
@@ -306,7 +338,8 @@ mod tests {
         assert_eq!(hits("03-3123-4567"), ["03-3123-4567"]);
         assert_eq!(hits("400-810-8888"), ["400-810-8888"]);
         assert_eq!(hits("4111 1111 1111 1111"), ["4111 1111 1111 1111"]);
-        assert_eq!(hits("卡号 6222021234567890127"), [] as [&str; 0]);
+        assert_eq!(hits("编号 6222021234567890127"), [] as [&str; 0]);
+        assert_eq!(hits("卡号 6222021234567890127"), ["6222021234567890127"]);
         assert_eq!(hits("11010519491231002X"), ["11010519491231002X"]);
         assert_eq!(hits("key sk-proj-abcdEFGH1234ijklMNOP"), ["sk-proj-abcdEFGH1234ijklMNOP"]);
         assert_eq!(hits("AKIAIOSFODNN7EXAMPLE"), ["AKIAIOSFODNN7EXAMPLE"]);
@@ -318,6 +351,12 @@ mod tests {
     #[test]
     fn finds_it_when_it_was_read_wrong() {
         assert_eq!(hits("Card 4111 #1111 #1111 41111"), ["4111 #1111 #1111 41111"]);
+        assert_eq!(hits("Card 4111 1111 #12111 #1111"), ["4111 1111 #12111 #1111"]);
+        assert_eq!(hits("Card 4111 1111 111 1111, due"), ["4111 1111 111 1111,"]);
+        assert_eq!(hits("Mail: Lin. xiaoyuGexample. com"), ["Lin. xiaoyuGexample. com"]);
+        assert_eq!(hits("ask lin@example. com today"), ["lin@example. com"]);
+        assert_eq!(hits("写给 xiaoyuGexample.com 吧"), ["xiaoyuGexample.com"]);
+        assert_eq!(hits("Lin. xiaoyu@example."), ["Lin. xiaoyu@example"]);
         assert_eq!(hits("身份证 11010519491231OO2X"), ["11010519491231OO2X"]);
         assert_eq!(hits("Phone 13812345678"), ["13812345678"]);
         assert_eq!(hits("key sk-proj-Ab3dEf6h Ij9kLm2nOp5qRs8tUv1w and so on"), ["sk-proj-Ab3dEf6h", "Ij9kLm2nOp5qRs8tUv1w"]);

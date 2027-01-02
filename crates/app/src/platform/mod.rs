@@ -230,7 +230,11 @@ pub fn read_text(img: &Image) -> Result<Vec<Row>> {
     }
     #[cfg(target_os = "linux")]
     {
-        read(img, most(2)).map(in_rows)
+        // Made for letters of about this height.
+        let k = jie_core::words::usual_height(img).map_or(2, |h| (42 + h / 2) / h).clamp(1, 4);
+        #[cfg(debug_assertions)]
+        eprintln!("letters {:?}, {k} times", jie_core::words::usual_height(img));
+        read(img, most(k)).map(in_rows)
     }
     #[cfg(windows)]
     {

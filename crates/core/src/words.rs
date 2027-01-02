@@ -2,6 +2,7 @@
 //! pointer is on, and how it reads once it is no longer a picture.
 
 use crate::geom::{Point, Rect, rect};
+use crate::image::Image;
 use crate::{both, order};
 
 /// One row of text.
@@ -176,6 +177,33 @@ pub fn in_rows(mut pieces: Vec<Row>) -> Vec<Row> {
     // Icons and lines read as stray dashes.
     out.retain(|l| l.text.chars().any(char::is_alphanumeric));
     out
+}
+
+/// How high the lines of text in a picture usually are, without reading any: the height of
+/// the bands that have something in them, seen through narrow strips.
+pub fn usual_height(img: &Image) -> Option<i32> {
+    const WIDE: usize = 160;
+    let w = img.w as usize;
+    let light = |p: u32| ((p >> 16 & 255) * 2 + (p >> 8 & 255) * 5 + (p & 255)) as i32 / 8;
+    let mut high: Vec<i32> = Vec::new();
+    for x in (0..w).step_by(WIDE) {
+        let (to, mut band) = ((x + WIDE).min(w), 0);
+        for y in 0..=img.h as usize {
+            // Letters change from dark to light again and again; the edge of a box once.
+            let busy =
+                img.px.get(y * w + x..y * w + to).is_some_and(|row| row.windows(2).filter(|p| (light(p[0]) - light(p[1])).abs() > 48).count() >= 5);
+            if busy {
+                band += 1;
+            } else {
+                if (6..=90).contains(&band) {
+                    high.push(band);
+                }
+                band = 0;
+            }
+        }
+    }
+    crate::order(&mut high, |h| *h as i64);
+    high.get(high.len() / 2).copied()
 }
 
 /// The same picture read twice: first by one that knows Chinese, then by one that knows the

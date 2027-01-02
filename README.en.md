@@ -12,31 +12,37 @@ A small, fast screenshot tool for Windows, macOS and Linux
 
 </div>
 
-One file: 1.3 MB on Windows, 2 MB on Linux, 2.5 MB on a Mac with both chips inside. Nothing to install, no interface framework, never goes online. Pure Rust, and every pixel of the interface is its own.
+One file: 1.5 MB on Windows, 2.3 MB on Linux, 3 MB on a Mac with both chips inside. Nothing to install, no interface framework, never goes online. Pure Rust, and every pixel of the interface is its own.
 
-> This is the first version and few people have used it. It has run for real on all three systems; [what was tried where](#systems) is listed below.
+> It is brand new and few people have used it. It has run for real on all three systems; [what was tried where](#systems) is listed below.
 
 ## What it does
 
 - **Finds edges by itself**: windows, pictures, buttons and paragraphs are outlined as you point at them. It looks at the picture, so it needs no accessibility permission.
-- **Drawings stay editable**: box, ellipse, arrow, pen, marker, text, numbers, mosaic, spotlight. Select, move, resize or recolour them at any time.
+- **Drawings stay editable**: box, ellipse, straight and curved arrows, pen, marker, text, numbers, mosaic, spotlight, magnifier. Select, move, resize or recolour them at any time.
+- **Covers private things for you**: press A and mail addresses, phone and card numbers, identity numbers and keys are covered. Recognisers make mistakes, so look again before you send it.
+- **Finished looks**: F adds round corners, a shadow and a backdrop: a gradient, your wallpaper or a picture of yours. Keep them as presets.
+- **History**: what you captured stays on this computer, can be found by program, title and the words in the picture, and can be edited again. Choose how long, how much, and which programs never; or turn it off.
+- **A small picture in the corner** for a few seconds: drag it into another program, copy, save, pin or share it, or click to go on drawing.
+- **Ruler**: M measures from one edge to the next.
 - **Long screenshots**: scroll yourself or let it scroll. Fixed headers and footers appear once, and it goes back by itself when the page moved too far.
 - **Pins**: float a picture above other windows; zoom, turn, mirror, fade, click through, or keep drawing on it.
 - **Reads text and QR codes** with the recogniser of Windows or macOS, or tesseract on Linux. Pictures stay on your computer.
 - **Colour picker**: C copies the colour under the magnifier, Shift changes the format.
+- **Saves as** PNG, JPG, WebP, TIFF and PDF, and as HEIC or AVIF where the system can write them. File names follow your pattern, folders by program or date included.
 - **Mosaic that cannot be undone**: detail is thrown away before anything is drawn, and saved files hold no cropped parts or hidden data.
 
 ## Size and speed
 
-Measured on one Linux machine at 1920 × 1080 on 1 January 2027:
+Measured on one Linux machine at 1920 × 1080 on 2 January 2027; times are the middle of three to five tries:
 
 | | Program | Idle memory | Start to ready | Already running |
 |---|---|---|---|---|
-| **Jie 0.1.0** | **1.98 MB** | **5.7 MB** | **52 ms** | **26 ms** |
-| Flameshot 12.1.0 | 3 MB plus 22 MB of Qt | 34 MB | 97 ms | 100 ms |
-| ksnip 1.10.1 | 2.9 MB plus Qt | 113 MB | 84 ms | 54 ms |
+| **Jie** | **2.26 MB** | **5.4 MB** | **54 ms** | **31 ms** |
+| Flameshot 12.1.0 | 3 MB plus 22 MB of Qt | 34 MB | 120 ms | 110 ms |
+| ksnip 1.10.1 | 2.9 MB plus Qt | 108 MB | 111 ms | 55 ms |
 
-The other two come from the system's package source and are not their newest versions. Jie for Windows is 1.31 MB.
+The other two come from the system's package source and are not their newest versions. Jie for Windows is 1.5 MB and takes 11 MB while it waits; on a Mac 3 MB and 10 MB. Every change is measured and fails above a limit; see [docs/SIZE.md](docs/SIZE.md).
 
 ## What others do better
 
