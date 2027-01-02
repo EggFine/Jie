@@ -11,6 +11,7 @@ use std::os::unix::fs::OpenOptionsExt;
 const QUERYCAP: c_ulong = 0x8068_5600;
 const ENUM_FMT: c_ulong = 0xC040_5602;
 const S_FMT: c_ulong = 0xC0D0_5605;
+const S_PARM: c_ulong = 0xC0CC_5616;
 const REQBUFS: c_ulong = 0xC014_5608;
 const QUERYBUF: c_ulong = 0xC058_5609;
 const QBUF: c_ulong = 0xC058_560F;
@@ -85,6 +86,8 @@ fn open(n: u32) -> Result<Option<Cam>> {
     // Large enough for a small window, and something every camera does thirty times a second.
     let mut r = Record::<52>::new(&[(0, CAPTURE), (2, 640), (3, 480), (4, u32::from_le_bytes(**kind)), (5, 1)]);
     r.ask(&f, S_FMT)?;
+    // As often as it likes up to thirty times a second; not every camera can be told.
+    let _ = Record::<51>::new(&[(0, CAPTURE), (3, 1), (4, 30)]).ask(&f, S_PARM);
     let kind = r.0[4].to_le_bytes();
     if !KINDS.contains(&&kind) {
         return Ok(None);

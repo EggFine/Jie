@@ -166,13 +166,15 @@ pub struct Watch {
     pointer: bool,
 }
 
-pub fn watch(r: Rect, pointer: bool) -> Result<Watch> {
+pub fn watch(r: Rect, pointer: bool) -> Result<Box<dyn linux::film::Camera>> {
     let mut x = Wl::new(Hub::new(false))?;
-    if x.g.screencopy == 0 && (x.g.copier == 0 || x.g.sources == 0) {
-        return Err(jie_core::ui::tr("这个桌面不让软件看着屏幕", "This desktop does not let programs watch the screen").into());
+    let none = x.g.screencopy == 0 && (x.g.copier == 0 || x.g.sources == 0);
+    if none || std::env::var_os("JIE_CAST").is_some() {
+        let outs: Vec<_> = x.outs.iter().map(|o| ((o.at.x, o.at.y), o.px)).collect();
+        return Ok(Box::new(super::cast::watch(r, pointer, &outs)?));
     }
     x.watching = true;
-    Ok(Watch { x, r, pointer })
+    Ok(Box::new(Watch { x, r, pointer }))
 }
 
 impl linux::film::Camera for Watch {

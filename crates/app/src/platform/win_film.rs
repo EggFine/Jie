@@ -851,7 +851,7 @@ impl Press for Aac {
     }
 
     fn early(&self) -> usize {
-        1
+        0
     }
 }
 

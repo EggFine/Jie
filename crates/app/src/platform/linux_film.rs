@@ -67,7 +67,7 @@ impl Eye for Soft {
 }
 
 pub fn eye(s: &Spec, r: Rect) -> Result<Box<dyn Eye>> {
-    let from: Box<dyn Camera> = if on_wayland() { Box::new(wayland::watch(r, s.pointer)?) } else { Box::new(x11::watch(r, s.pointer)?) };
+    let from: Box<dyn Camera> = if on_wayland() { wayland::watch(r, s.pointer)? } else { Box::new(x11::watch(r, s.pointer)?) };
     let (w, h) = (r.w as usize, r.h as usize);
     Ok(Box::new(Soft { from, w, h, old: Vec::new(), now: Vec::new(), enc: Encoder::new(w, h, 20), setup: None }))
 }
