@@ -101,13 +101,6 @@ struct Hand;
 
 impl IDropSource_Impl for Hand_Impl {
     fn QueryContinueDrag(&self, esc: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
-        #[cfg(debug_assertions)]
-        unsafe {
-            let (c, mut class) = (GetCapture(), [0u16; 60]);
-            let n = GetClassNameW(c, &mut class) as usize;
-            let k = [VK_ESCAPE, VK_RBUTTON, VK_MBUTTON, VK_RETURN].map(|k| (GetKeyState(k.0 as i32), GetAsyncKeyState(k.0 as i32)));
-            eprintln!("hand: {} {:x} capture {c:?} {} {k:?}", esc.as_bool(), keys.0, String::from_utf16_lossy(&class[..n]));
-        }
         match () {
             _ if esc.as_bool() => DRAGDROP_S_CANCEL,
             _ if keys.0 & MK_LBUTTON.0 == 0 => DRAGDROP_S_DROP,
@@ -122,7 +115,7 @@ impl IDropSource_Impl for Hand_Impl {
 
 /// Carry a file with the pointer. The shell could make the picture that goes with it, but
 /// takes its time to, and by then the button may be up again.
-pub fn drag(from: HWND, f: &Path, small: &Image) -> Result<bool> {
+pub fn drag(f: &Path, small: &Image) -> Result<bool> {
     unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(f.as_os_str()), None)?;
         let data: IDataObject = item.BindToHandler(None, &BHID_DataObject)?;
@@ -141,27 +134,9 @@ pub fn drag(from: HWND, f: &Path, small: &Image) -> Result<bool> {
                 let _ = DeleteObject(pic.hbmpDragImage.into());
             }
         }
-        #[cfg(debug_assertions)]
-        let way = std::env::var("JIE_DRAG").unwrap_or_default();
-        #[cfg(not(debug_assertions))]
-        let way = "";
-        // A program in the background only hears of the mouse above its own windows, and the
-        // system takes that for a drag given up.
-        let front = GetForegroundWindow();
-        if way != "plain" {
-            let _ = SetForegroundWindow(from);
-        }
-        #[cfg(debug_assertions)]
-        eprintln!("hand: front {front:?} now {:?}", GetForegroundWindow());
         let _ = ReleaseCapture();
         let mut done = DROPEFFECT_NONE;
-        let r = DoDragDrop(&data, &IDropSource::from(Hand), DROPEFFECT_COPY, &mut done);
-        #[cfg(debug_assertions)]
-        eprintln!("hand: {way} {r:?} {done:?} left {:x} {:x}", GetKeyState(1), GetAsyncKeyState(1));
-        if done == DROPEFFECT_NONE {
-            let _ = SetForegroundWindow(front);
-        }
-        r.ok()?;
+        DoDragDrop(&data, &IDropSource::from(Hand), DROPEFFECT_COPY, &mut done).ok()?;
         Ok(done != DROPEFFECT_NONE)
     }
 }
