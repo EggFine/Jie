@@ -224,6 +224,8 @@ pub trait Backend {
     fn cursor(&mut self, id: WinId, c: Cursor);
     /// Turn text input on at this caret position, or off.
     fn text_input(&mut self, id: WinId, caret: Option<Rect>);
+    /// Give the keyboard to a panel, or back to whoever had it.
+    fn focus(&mut self, id: WinId, on: bool);
     fn opacity(&mut self, id: WinId, a: f32);
     fn click_through(&mut self, id: WinId, on: bool);
     /// Start moving the window with the pointer, if the system does that itself.

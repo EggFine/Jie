@@ -271,7 +271,7 @@ C 复制	C copies	C でコピー
 选完直接识别文字，T 是翻译	Read the next area; T translates it	選んですぐ文字を読む、T は翻訳
 选完直接长截图，V 是录屏	Scroll the next area; V records it	選んですぐスクロール、V は録画
 用上一次的区域	Use the last area again	前回と同じ範囲
-选标注工具	Pick a tool	道具を選ぶ
+选标注工具，Tab 走到每个按钮	Pick a tool; Tab goes to every button	ツールを選ぶ、Tab で各ボタンへ
 移动画面，加 Ctrl 调粗细	Move the picture, with Ctrl line size	画像を動かす、Ctrl で太さ
 调粗细和字号	Line and text size	線の太さと文字の大きさ
 按住 Shift	Hold Shift	Shift を押す
@@ -558,3 +558,15 @@ macOS 26 起能用；语言在“系统设置 > 通用 > 语言与地区 > 翻�
 分文件夹	Folder	フォルダー
 国际	International	海外
 中国	China	中国
+红	Red	赤
+橙	Orange	オレンジ
+黄	Yellow	黄
+绿	Green	緑
+蓝	Blue	青
+紫	Purple	紫
+黑	Black	黒
+白	White	白
+播放	Play	再生
+时间轴	Timeline	タイムライン
+左右方向键挪动，I 剪掉前面，O 剪掉后面	Arrows move it; I cuts what lies before, O what lies after	左右キーで移動、I で前を、O で後ろを切り落とします
+宽和高	Width and height	幅と高さ

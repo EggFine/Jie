@@ -5,8 +5,8 @@ use jie_core::panels::{Card, CardCmd};
 
 pub struct Corner {
     pub win: WinId,
-    r: Rect,
-    card: Card,
+    pub r: Rect,
+    pub card: Card,
     done: Done,
     /// Where it was saved, if it was.
     file: Option<PathBuf>,

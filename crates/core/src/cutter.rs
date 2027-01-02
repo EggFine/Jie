@@ -7,6 +7,7 @@ use crate::geom::{Point, Rect, pt, rect};
 use crate::image::Image;
 use crate::input::{Button, Cursor, Input, Key};
 use crate::look::{Dress, Look, Paper, tone_of};
+use crate::stops::{Kind, Stop, View};
 use crate::text::Fonts;
 use crate::ui::{Icon, icon, theme, tr};
 use std::rc::Rc;
@@ -1030,6 +1031,45 @@ impl Cutter {
             _ => (self.note.as_str(), t.accent),
         };
         f.put(c, &f.fit(text, room.w as f32, px), room.x as f32, top, px, ink);
+    }
+}
+
+impl View for Cutter {
+    fn stops(&self, f: &Fonts) -> Vec<Stop> {
+        let mut v = vec![Stop::new(Kind::Text, rect(self.u(EDGE), self.u(8.0), self.size.0 / 2, self.u(36.0)), &self.name)];
+        let busy = self.work.is_some();
+        let play = if self.playing { tr("暂停", "Pause") } else { tr("播放", "Play") };
+        v.push(Stop::new(Kind::Button, self.play_button(), play).off(busy));
+        let c = &self.choice;
+        let left = format!("{} {} – {}", Self::moment(self.now), Self::moment(c.from), Self::moment(c.to));
+        let help = tr("左右方向键挪动，I 剪掉前面，O 剪掉后面", "Arrows move it; I cuts what lies before, O what lies after");
+        v.push(Stop::new(Kind::Slider, self.time_line(), tr("时间轴", "Timeline")).value(left).help(help).off(busy));
+        // Each row begins with the word for what it is about.
+        let mut group = "";
+        for (spot, r, text) in self.chips(f) {
+            let Some(s) = spot else {
+                group = text;
+                continue;
+            };
+            let on = self.is_on(s);
+            v.push(
+                match s {
+                    Spot::Loud(i) => {
+                        let at = self.choice.loud[i];
+                        Stop { track: Some((r.x, r.right(), at as f32 / 200.0)), ..Stop::new(Kind::Slider, r, group).value(format!("{at}%")) }
+                    }
+                    Spot::Crop | Spot::Uncrop => Stop::new(Kind::Button, r, text),
+                    _ => Stop::new(Kind::Choice, r, format!("{group}{}{text}", tr("：", ": "))).on(on),
+                }
+                .off(busy),
+            );
+        }
+        if !self.note.is_empty() {
+            v.push(Stop::new(Kind::Text, rect(self.u(EDGE), self.size.1 - self.u(52.0), self.size.0 / 2, self.u(36.0)), &self.note));
+        }
+        v.extend(self.deeds(f).into_iter().map(|(s, _, r, text)| Stop::new(Kind::Button, r, text).off(busy && s != Spot::Save)));
+        v.push(Stop::new(Kind::Button, self.close_button(), tr("关闭", "Close")));
+        v
     }
 }
 

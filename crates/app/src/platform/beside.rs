@@ -127,6 +127,11 @@ impl Beside {
         self.x.flush();
     }
 
+    pub fn focus(&mut self, id: WinId, on: bool) {
+        self.x.focus(id, on);
+        self.x.flush();
+    }
+
     pub fn opacity(&mut self, id: WinId, a: f32) {
         self.x.opacity(id, a);
         self.x.flush();

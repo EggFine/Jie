@@ -13,6 +13,7 @@ mod scroll;
 mod take;
 mod talk;
 mod tools;
+mod walk;
 mod windows;
 
 use crate::platform::{Backend, Event, Result, Role, Skip, WinId};
@@ -256,6 +257,8 @@ pub struct App {
     quitting: bool,
     /// For whom a translation is being made now, and what ends that.
     talking: (Option<For>, Hold),
+    /// What the Tab key is on.
+    walk: Option<walk::Walk>,
     /// Keys that this computer has no place to keep, for as long as Jie runs; by host.
     keys: HashMap<String, String>,
     /// How to say how much to think, by model.
@@ -297,6 +300,7 @@ impl App {
             found: channel(),
             threads: Vec::new(),
             copied: false,
+            walk: None,
             quitting: false,
             talking: Default::default(),
             keys: HashMap::new(),
@@ -699,6 +703,13 @@ impl App {
     }
 
     fn on_input(&mut self, b: &mut dyn Backend, w: WinId, i: Input) {
+        if !self.walk(b, w, &i) {
+            self.put_in(b, w, i);
+        }
+        self.see_ring(b);
+    }
+
+    fn put_in(&mut self, b: &mut dyn Backend, w: WinId, i: Input) {
         if self.popup.as_ref().is_some_and(|p| p.win == w) {
             return self.popup_input(b, i);
         }

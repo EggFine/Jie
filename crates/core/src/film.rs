@@ -7,6 +7,7 @@ use crate::config::Hotkey;
 use crate::geom::{Point, Rect, rect};
 use crate::image::Image;
 use crate::input::{Button, Input, Key};
+use crate::stops::{self, Stop, View};
 use crate::text::Fonts;
 use crate::ui::{Icon, icon, theme, tr};
 use std::rc::Rc;
@@ -314,7 +315,15 @@ impl Bar {
 
     /// What the thing under the pointer does.
     fn words(&self, c: BarCmd) -> String {
-        let what = match c {
+        let what = self.name(c);
+        match self.is_on(c) {
+            Some(on) if !matches!(c, BarCmd::Pen(_)) => format!("{what}{}{}", tr("：", ": "), if on { tr("开", "on") } else { tr("关", "off") }),
+            _ => what,
+        }
+    }
+
+    fn name(&self, c: BarCmd) -> String {
+        match c {
             BarCmd::System => tr("电脑的声音", "Sound of the computer"),
             BarCmd::Mic => tr("麦克风", "Microphone"),
             BarCmd::Camera => tr("摄像头小窗", "Camera"),
@@ -322,24 +331,23 @@ impl Bar {
             BarCmd::Keys => tr("显示按键", "Show keys"),
             BarCmd::Pointer => tr("录进鼠标", "Mouse pointer"),
             BarCmd::Speed => return format!("{} {}", self.film.fps, tr("帧每秒，点一下换", "pictures a second")),
-            BarCmd::Start => return tr("开始", "Begin").into(),
-            BarCmd::Close if self.stage == Stage::Ready => return tr("不录了", "Close").into(),
-            BarCmd::Close => return tr("扔掉这一段", "Throw it away").into(),
-            BarCmd::Pause if self.stage == Stage::Paused => return tr("继续录", "Go on").into(),
-            BarCmd::Pause => return tr("暂停", "Pause").into(),
-            BarCmd::Again => return tr("从头重录", "Begin anew").into(),
+            BarCmd::Start => tr("开始", "Begin"),
+            BarCmd::Close if self.stage == Stage::Ready => tr("不录了", "Close"),
+            BarCmd::Close => tr("扔掉这一段", "Throw it away"),
+            BarCmd::Pause if self.stage == Stage::Paused => tr("继续录", "Go on"),
+            BarCmd::Pause => tr("暂停", "Pause"),
+            BarCmd::Again => tr("从头重录", "Begin anew"),
             BarCmd::Draw => tr("在画面上画", "Draw on the screen"),
-            BarCmd::Pen(Nib::Pen) => return tr("画笔", "Pen").into(),
-            BarCmd::Pen(Nib::Arrow) => return tr("箭头", "Arrow").into(),
-            BarCmd::Pen(Nib::Frame) => return tr("方框", "Rectangle").into(),
-            BarCmd::Pen(Nib::Marker) => return tr("荧光笔", "Highlighter").into(),
-            BarCmd::Ink => return tr("换颜色", "Another colour").into(),
-            BarCmd::Undo => return tr("撤销一笔", "Undo").into(),
-            BarCmd::Wipe => return tr("全擦掉", "Wipe it all").into(),
-            BarCmd::Stop => return tr("录完了", "Finish").into(),
-        };
-        let on = self.is_on(c).unwrap_or(false);
-        format!("{what}{}{}", tr("：", ": "), if on { tr("开", "on") } else { tr("关", "off") })
+            BarCmd::Pen(Nib::Pen) => tr("画笔", "Pen"),
+            BarCmd::Pen(Nib::Arrow) => tr("箭头", "Arrow"),
+            BarCmd::Pen(Nib::Frame) => tr("方框", "Rectangle"),
+            BarCmd::Pen(Nib::Marker) => tr("荧光笔", "Highlighter"),
+            BarCmd::Ink => tr("换颜色", "Another colour"),
+            BarCmd::Undo => tr("撤销一笔", "Undo"),
+            BarCmd::Wipe => tr("全擦掉", "Wipe it all"),
+            BarCmd::Stop => tr("录完了", "Finish"),
+        }
+        .into()
     }
 
     pub fn paint(&self, c: &mut Canvas, f: &Fonts) {
@@ -611,6 +619,18 @@ pub fn paint_count(c: &mut Canvas, f: &Fonts, n: u8, scale: f32) {
     let r = c.bounds;
     c.fill_rrect(r, r.w as f32 / 2.0, 0xC8181B20);
     f.put_centered(c, &n.to_string(), r, 68.0 * scale, 0xFFFFFFFF);
+}
+
+impl View for Bar {
+    fn stops(&self, _: &Fonts) -> Vec<Stop> {
+        let one = |(cmd, _, r): (BarCmd, Icon, Rect)| {
+            let on = self.is_on(cmd);
+            Stop::new(if on.is_some() { stops::Kind::Toggle } else { stops::Kind::Button }, r, self.name(cmd))
+                .on(on == Some(true))
+                .off(self.at(r.center()).is_none())
+        };
+        self.places().into_iter().map(one).collect()
+    }
 }
 
 #[cfg(test)]

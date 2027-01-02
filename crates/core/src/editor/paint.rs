@@ -37,6 +37,9 @@ impl Editor {
         if let Some((t, r)) = self.tip() {
             z(K_TIP, r.grow(2), sig(&t));
         }
+        if let Some(r) = self.ring {
+            z(K_RING, r.grow((5.0 * s) as i32 + 1), (r.x as u64) << 32 ^ r.y as u64);
+        }
         if let Some(t) = &self.toast {
             z(K_TOAST, panel_bounds(self.toast_rect(t), s), sig(t));
         }
@@ -245,6 +248,9 @@ impl Editor {
         self.paint_bars(c, s);
         self.paint_reading(c, s);
         self.paint_talk(c, s);
+        if let Some(r) = self.ring {
+            crate::stops::paint_ring(c, r, s);
+        }
         if let Some((text, r)) = self.tip()
             && c.sees(r)
         {
@@ -485,13 +491,10 @@ impl Editor {
         0xFF000000 | f(16) | f(8) | f(0)
     }
 
-    pub(super) fn paint_help(&self, c: &mut Canvas) {
-        let mon = self.screen_at(self.pointer);
-        let s = self.scale();
-        let t = theme();
-        let u = |v: f32| (v * s).round() as i32;
+    /// The keys and what they do: before an area is chosen, and after.
+    pub(super) fn help_rows(&self) -> [[(&'static str, &'static str); 13]; 2] {
         let mac = cfg!(target_os = "macos");
-        let left: [(&str, &str); 13] = [
+        let left: [(&'static str, &'static str); 13] = [
             (tr("拖动", "Drag"), tr("框选任意区域", "Choose any area")),
             (tr("单击", "Click"), tr("选中高亮的窗口或区块", "Take the highlighted window or block")),
             (tr("滚轮", "Wheel"), tr("换成更大或更小的区块", "Larger or smaller block")),
@@ -506,8 +509,8 @@ impl Editor {
             ("R", tr("用上一次的区域", "Use the last area again")),
             ("F", tr("整个屏幕", "Whole screen")),
         ];
-        let right: [(&str, &str); 13] = [
-            ("1 - 0", tr("选标注工具", "Pick a tool")),
+        let right: [(&'static str, &'static str); 13] = [
+            ("1 - 0", tr("选标注工具，Tab 走到每个按钮", "Pick a tool; Tab goes to every button")),
             if self.view.is_some() {
                 (tr("滚轮", "Wheel"), tr("移动画面，加 Ctrl 调粗细", "Move the picture, with Ctrl line size"))
             } else {
@@ -529,6 +532,15 @@ impl Editor {
             ("S", tr("保存，P 或中键贴在屏幕上", "Save; P or middle click pins it")),
             ("Esc", tr("退一步，没东西可退就退出", "One step back, then leave")),
         ];
+        [left, right]
+    }
+
+    pub(super) fn paint_help(&self, c: &mut Canvas) {
+        let mon = self.screen_at(self.pointer);
+        let s = self.scale();
+        let t = theme();
+        let u = |v: f32| (v * s).round() as i32;
+        let [left, right] = self.help_rows();
         let (w, h) = (u(760.0).min(mon.w - 20), u(536.0));
         let r = rect(mon.center().x - w / 2, mon.center().y - h / 2, w, h);
         panel(c, r, 16.0 * s, s);

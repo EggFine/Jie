@@ -20,6 +20,7 @@ mod bars;
 mod out;
 mod paint;
 mod reading;
+mod stops;
 mod talking;
 mod tools;
 
@@ -136,6 +137,7 @@ const K_HELP: u32 = 12;
 const K_BACK: u32 = 13;
 const K_BOARD: u32 = 14;
 const K_RULER: u32 = 15;
+const K_RING: u32 = 16;
 const K_TALK: u32 = 20;
 const K_AREA: u32 = 100;
 const K_ANNOT: u32 = 1000;
@@ -188,6 +190,8 @@ pub struct Editor {
     leaving: bool,
     toast: Option<String>,
     help: bool,
+    /// What the Tab key is on.
+    ring: Option<Rect>,
     zones: Vec<Zone>,
     damage: Damage,
 }
@@ -234,6 +238,7 @@ impl Editor {
             leaving: false,
             toast: None,
             help: false,
+            ring: None,
             zones: Vec::new(),
             damage: Damage::default(),
         };

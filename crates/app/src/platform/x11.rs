@@ -229,6 +229,8 @@ pub struct X11 {
     scale: f32,
     hub: Hub,
     wins: HashMap<WinId, Win>,
+    /// A panel that has the keyboard, and the window it is from.
+    lent: (WinId, Window),
     /// Windows that hold the keyboard, newest last.
     focus: Vec<WinId>,
     grabbed: bool,
@@ -451,6 +453,7 @@ impl X11 {
             scale,
             hub,
             wins: HashMap::new(),
+            lent: (0, 0),
             focus: Vec::new(),
             grabbed: false,
             cursors: HashMap::new(),
@@ -1430,6 +1433,24 @@ impl Backend for X11 {
                 })
                 .build();
             let _ = x.set_ic_values(self.ime.im, self.ime.ic, nested);
+        }
+    }
+
+    fn focus(&mut self, id: WinId, on: bool) {
+        let to = if on {
+            // Not seen yet, it would be refused.
+            let _ = self.conn.sync();
+            let had = self.conn.get_input_focus().ok().and_then(|f| f.reply().ok()).map_or(0, |f| f.focus);
+            self.lent = (id, if self.wins.contains_key(&had) { 0 } else { had });
+            id
+        } else if self.lent.0 == id {
+            std::mem::take(&mut self.lent).1
+        } else {
+            return;
+        };
+        // Zero would turn the keyboard off.
+        if to != 0 {
+            let _ = self.conn.set_input_focus(InputFocus::PARENT, to, x11rb::CURRENT_TIME);
         }
     }
 

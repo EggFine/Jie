@@ -6,6 +6,7 @@ use crate::geom::{Point, Rect, pt, rect};
 use crate::image::Image;
 use crate::input::{Button, Cursor, Input, Key};
 use crate::shelf::Info;
+use crate::stops::{Kind, Stop, View};
 use crate::text::Fonts;
 use crate::ui::{ACCENT, Icon, icon, theme, tr};
 use std::collections::HashMap;
@@ -547,6 +548,46 @@ impl Gallery {
             }
             icon(c, ic, r, self.u(16.0), if d == Deed::Delete && on { 0xFFE5484D } else { t.text });
         }
+    }
+}
+
+impl View for Gallery {
+    fn stops(&self, f: &Fonts) -> Vec<Stop> {
+        let mut v = vec![Stop::new(Kind::Field, self.search_rect(), self.search.hint).value(&self.search.text).here(self.picked.is_none())];
+        v.extend(self.app_parts(f).into_iter().map(|(_, r, text, on)| Stop::new(Kind::Choice, r, text).on(on)));
+        let room = self.list_area();
+        for (n, &i) in self.shown.iter().enumerate() {
+            let Some(cell) = self.cell(n).filter(|c| c.intersects(&room)) else { continue };
+            let (info, day, time) = &self.all[i];
+            let name = [&info.app, &info.title].into_iter().filter(|t| !t.is_empty()).map(String::as_str).collect::<Vec<_>>().join(", ");
+            let size = format!("{day} {time}  {} × {}", info.w, info.h);
+            let picked = self.picked == Some(info.id);
+            // One of them is what the Tab key stops at; the arrows go to the others.
+            let first = self.picked.is_none() && v.iter().all(|s: &Stop| s.kind != Kind::Picture);
+            let kind = if picked || first { Kind::Picture } else { Kind::Row };
+            v.push(
+                Stop::new(kind, self.frame(cell), if name.is_empty() { tr("图片", "Pictures").into() } else { name })
+                    .value(size)
+                    .on(picked)
+                    .here(picked),
+            );
+            if picked {
+                v.extend(self.deeds(n, cell).into_iter().map(|d| Stop::new(Kind::Button, d.2, d.3)));
+            }
+        }
+        if self.shown.is_empty() {
+            let text = if self.all.is_empty() {
+                tr("还没有图。截一张，它就会出现在这里", "Nothing yet. Take a screenshot and it shows up here")
+            } else {
+                tr("没找到", "Nothing found")
+            };
+            v.push(Stop::new(Kind::Text, room, text));
+        }
+        if !self.note.is_empty() {
+            v.push(Stop::new(Kind::Text, rect(room.x, room.bottom() - self.u(40.0), room.w, self.u(40.0)), &self.note));
+        }
+        v.push(Stop::new(Kind::Button, rect(self.size.0 - self.u(46.0), self.u(12.0), self.u(34.0), self.u(34.0)), tr("关闭", "Close")));
+        v
     }
 }
 

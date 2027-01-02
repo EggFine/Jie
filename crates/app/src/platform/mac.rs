@@ -1410,6 +1410,18 @@ impl Backend for Mac {
         }
     }
 
+    fn focus(&mut self, id: WinId, on: bool) {
+        let Some((win, view)) = self.view(id) else { return };
+        if on {
+            win.makeKeyWindow();
+            win.makeFirstResponder(Some(&view));
+        } else if win.isKeyWindow() {
+            // The program in front has it again once this one is gone for a moment.
+            win.orderOut(None);
+            win.orderFrontRegardless();
+        }
+    }
+
     fn opacity(&mut self, id: WinId, a: f32) {
         if let Some((win, _)) = self.view(id) {
             win.setAlphaValue(a as f64);

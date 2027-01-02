@@ -53,6 +53,12 @@ impl Talk {
         self.own[i].as_deref().or(self.told.texts[i].as_deref()).filter(|t| !t.is_empty())
     }
 
+    /// The chosen text, as it was and as it became.
+    pub(super) fn picked(&self) -> Option<(&str, &str)> {
+        let i = self.pick?;
+        Some((&self.told.blocks[i].text, self.text(i).unwrap_or_default()))
+    }
+
     pub(super) fn was(&self) -> &[Arc<Image>] {
         &self.was
     }

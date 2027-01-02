@@ -21,7 +21,7 @@ pub struct Filming {
     /// When it was seen moving, while the frame is out of the way for that.
     moving: Option<Instant>,
     marks: Vec<WinId>,
-    bar: Option<(WinId, Rect)>,
+    pub bar: Option<(WinId, Rect)>,
     /// Where the bar was pulled to, by its middle, and what is being pulled.
     spot: Option<Point>,
     grab: Option<(Point, Rect)>,
@@ -181,18 +181,27 @@ impl App {
                 if let Ok(id) = b.open(Role::Panel, r) {
                     b.leave_out(id);
                     f.bar = Some((id, r));
+                    self.paint_bar(b);
+                    // Until it records, the keys are for the bar.
+                    if self.filming.as_ref().is_some_and(|f| f.view.stage == Stage::Ready) {
+                        b.focus(id, true);
+                    }
+                    return;
                 }
             }
         }
         self.paint_bar(b);
     }
 
-    fn paint_bar(&mut self, b: &mut dyn Backend) {
+    pub(super) fn paint_bar(&mut self, b: &mut dyn Backend) {
         if let Some(f) = &self.filming
             && let Some((id, r)) = f.bar
         {
-            let fonts = self.fonts.clone();
-            b.paint(id, &[r], &mut |c| f.view.paint(c, &fonts));
+            let (fonts, ring) = (self.fonts.clone(), self.ringed(id));
+            b.paint(id, &[r], &mut |c| {
+                f.view.paint(c, &fonts);
+                ring(c);
+            });
         }
     }
 
@@ -227,6 +236,8 @@ impl App {
                 }
             }
             Input::Up { button: Button::Left, .. } => f.grab = None,
+            Input::Key(Key::Enter, _) if f.view.stage == Stage::Ready => self.bar_do(b, BarCmd::Start),
+            Input::Key(Key::Esc, _) if f.view.stage == Stage::Ready => self.bar_do(b, BarCmd::Close),
             _ => {}
         }
     }
@@ -339,6 +350,10 @@ impl App {
             return;
         }
         (f.view.stage, f.view.hover) = (Stage::Soon, None);
+        if let Some(id) = f.bar_win() {
+            self.walk = None;
+            b.focus(id, false);
+        }
         self.listen_in(b);
         let Some(f) = &mut self.filming else { return };
         let (screen, scale) = b.screen_at(f.area.center());
@@ -513,6 +528,9 @@ impl App {
     }
 
     fn drop_film(&mut self, b: &mut dyn Backend) {
+        if let Some(id) = self.filming.as_ref().and_then(|f| f.bar_win()) {
+            b.focus(id, false);
+        }
         self.order("drop");
         self.close_film(b);
     }

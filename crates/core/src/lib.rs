@@ -14,6 +14,7 @@ pub mod panels;
 pub mod secrets;
 pub mod settings;
 pub mod shelf;
+pub mod stops;
 pub mod talk;
 pub mod ui;
 pub mod words;

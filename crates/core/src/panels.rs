@@ -4,6 +4,7 @@
 use crate::canvas::{Canvas, mix};
 use crate::geom::{Point, Rect, pt, rect};
 use crate::image::Image;
+use crate::stops::{Kind, Stop, View};
 use crate::text::Fonts;
 use crate::ui::{ACCENT, Icon, icon, theme, tr};
 
@@ -29,7 +30,7 @@ pub struct Item<T> {
 pub struct Menu<T> {
     pub items: Vec<Item<T>>,
     pub hover: Option<usize>,
-    scale: f32,
+    pub scale: f32,
 }
 
 impl<T: Clone> Menu<T> {
@@ -301,6 +302,50 @@ impl Card {
             }
             icon(c, ic, r, self.u(17.0), if hot { t.accent } else { t.text });
         }
+    }
+}
+
+impl<T: Clone> View for Menu<T> {
+    fn stops(&self, _: &Fonts) -> Vec<Stop> {
+        let wide = self.u(200.0);
+        let one = |(i, it): (usize, &Item<T>)| {
+            Stop::new(Kind::Row, Rect { w: wide, ..self.row(i) }, &it.text).help(&it.key).on(it.on).here(self.hover == Some(i))
+        };
+        self.items.iter().enumerate().map(one).collect()
+    }
+}
+
+impl View for ScrollPanel {
+    fn stops(&self, _: &Fonts) -> Vec<Stop> {
+        let (w, h) = self.size();
+        let mut v =
+            vec![Stop::new(Kind::Text, rect(0, 0, w, h - self.u(50.0)), tr("长截图", "Scrolling capture")).value(format!("{} px", self.height))];
+        v.extend(self.buttons().into_iter().map(|(cmd, r)| match cmd {
+            ScrollCmd::Cancel => Stop::new(Kind::Button, r, tr("退出", "Cancel")),
+            ScrollCmd::Auto => Stop::new(Kind::Toggle, r, tr("自动", "Auto")).on(self.auto).off(!self.can_auto),
+            ScrollCmd::Done => Stop::new(Kind::Button, r, tr("完成", "Done")),
+            ScrollCmd::Sideways => Stop::new(Kind::Toggle, r, tr("横着滚", "Across")).on(self.sideways),
+        }));
+        v
+    }
+}
+
+impl View for Card {
+    fn stops(&self, _: &Fonts) -> Vec<Stop> {
+        let (w, h) = self.size();
+        let mut v = vec![Stop::new(Kind::Text, rect(0, 0, w, h - self.u(42.0)), &self.text)];
+        v.extend(self.buttons().into_iter().map(|(cmd, _, r)| {
+            let name = match cmd {
+                CardCmd::Edit => tr("接着画", "Draw on it"),
+                CardCmd::Copy => tr("复制", "Copy"),
+                CardCmd::Save => tr("保存", "Save"),
+                CardCmd::Pin => tr("贴在屏幕上", "Pin to the screen"),
+                CardCmd::Share => tr("分享", "Share"),
+                CardCmd::Close => tr("关闭", "Close"),
+            };
+            Stop::new(Kind::Button, r, name)
+        }));
+        v
     }
 }
 

@@ -274,6 +274,8 @@ struct Window {
 struct State {
     queue: VecDeque<Event>,
     wins: HashMap<WinId, Window>,
+    /// A panel that has the keyboard, and the window it is from.
+    lent: (WinId, isize),
     typing: Option<(WinId, Rect)>,
     /// First half of a character outside the basic plane.
     half: u16,
@@ -1279,6 +1281,18 @@ impl Backend for Win {
             let _ = ImmSetCompositionWindow(imc, &COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: at, rcArea: area });
             let _ = ImmSetCandidateWindow(imc, &CANDIDATEFORM { dwIndex: 0, dwStyle: CFS_EXCLUDE, ptCurrentPos: at, rcArea: area });
             let _ = ImmReleaseContext(h, imc);
+        }
+    }
+
+    fn focus(&mut self, id: WinId, on: bool) {
+        unsafe {
+            if on {
+                let had = GetForegroundWindow();
+                with(|s| s.lent = (id, if s.wins.contains_key(&(had.0 as usize as WinId)) { 0 } else { had.0 as isize }));
+                take_keyboard(hwnd(id));
+            } else if with(|s| s.lent.0 == id) && GetForegroundWindow() == hwnd(id) {
+                let _ = SetForegroundWindow(HWND(with(|s| std::mem::take(&mut s.lent)).1 as *mut c_void));
+            }
         }
     }
 

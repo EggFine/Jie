@@ -29,6 +29,7 @@ pub enum Page {
     General,
 }
 
+mod stops;
 mod talk;
 
 pub const PAGES: [Page; 8] = [Page::Keys, Page::Shot, Page::Look, Page::Film, Page::Talk, Page::Save, Page::History, Page::General];
@@ -724,6 +725,13 @@ impl Settings {
         *[What::Name, What::Caption, What::Skip, What::SavePreset].iter().chain(&talk::BOXES).nth(n).unwrap_or(&What::Name)
     }
 
+    /// The Tab key leaves the field that is being typed into.
+    pub fn leave_field(&mut self) -> Option<Wish> {
+        let n = self.focus()?;
+        self.fields[n].focus = false;
+        Some(if n == talk::KEY && !self.fields[n].text.trim().is_empty() { Wish::KeepKey } else { Wish::Repaint })
+    }
+
     fn focus(&self) -> Option<usize> {
         self.fields.iter().position(|f| f.focus)
     }
@@ -807,9 +815,10 @@ impl Settings {
             Input::Key(k, m) if self.listening.is_some() => Some(self.record(*k, *m, false)),
             Input::Key(Key::Esc, _) if self.focus().is_none() => Some(Wish::Close),
             Input::Key(Key::Char('w'), m) if m.ctrl => Some(Wish::Close),
-            Input::Key(Key::Tab, _) => {
+            Input::Key(Key::Tab, m) if m.ctrl => {
                 let i = PAGES.iter().position(|p| *p == self.page)?;
-                Some(self.turn_to(PAGES[(i + 1) % PAGES.len()]))
+                let n = PAGES.len();
+                Some(self.turn_to(PAGES[(i + if m.shift { n - 1 } else { 1 }) % n]))
             }
             _ => {
                 let n = self.focus()?;
@@ -1296,14 +1305,8 @@ impl Settings {
         c.blend(&small, pt(well.center().x - small.w / 2, well.center().y - small.h / 2), 255);
     }
 
-    fn paint_welcome(&self, c: &mut Canvas, f: &Fonts, o: Point) {
-        let t = theme();
-        let s = self.scale;
-        let x = o.x + self.u(40.0);
-        logo(c, rect(x, o.y + self.u(34.0), self.u(40.0), self.u(40.0)));
-        f.put(c, tr("截，装好了", "Jie is ready"), (x + self.u(54.0)) as f32, o.y + self.u(32.0), 20.0 * s, t.text);
-        let sub = tr("三件事，看完就会用", "Three things, and you know it all");
-        f.put(c, sub, (x + self.u(54.0)) as f32, o.y + self.u(58.0), 12.5 * s, t.faint);
+    /// What the first window says: how far down, and its two lines.
+    fn greeting(&self) -> Vec<(f32, &'static str, &'static str)> {
         let place = if cfg!(target_os = "macos") {
             tr("它住在屏幕顶上的菜单栏里", "It lives in the menu bar at the top")
         } else if cfg!(windows) {
@@ -1325,7 +1328,18 @@ impl Settings {
             tr("让 Jie 看屏幕", "Let Jie see the screen"),
             tr("系统要你点一次允许，不然只能截到壁纸", "macOS asks once; without it only the wallpaper is captured"),
         );
-        for (i, (y, a, b)) in rows.into_iter().chain(self.locked.then_some(permit)).enumerate() {
+        rows.into_iter().chain(self.locked.then_some(permit)).collect()
+    }
+
+    fn paint_welcome(&self, c: &mut Canvas, f: &Fonts, o: Point) {
+        let t = theme();
+        let s = self.scale;
+        let x = o.x + self.u(40.0);
+        logo(c, rect(x, o.y + self.u(34.0), self.u(40.0), self.u(40.0)));
+        f.put(c, tr("截，装好了", "Jie is ready"), (x + self.u(54.0)) as f32, o.y + self.u(32.0), 20.0 * s, t.text);
+        let sub = tr("三件事，看完就会用", "Three things, and you know it all");
+        f.put(c, sub, (x + self.u(54.0)) as f32, o.y + self.u(58.0), 12.5 * s, t.faint);
+        for (i, (y, a, b)) in self.greeting().into_iter().enumerate() {
             let y = o.y + self.u(y);
             c.circle((x + self.u(13.0)) as f32, (y + self.u(15.0)) as f32, 13.0 * s, t.soft_accent);
             f.put_centered(c, &(i + 1).to_string(), rect(x, y + self.u(2.0), self.u(26.0), self.u(26.0)), 13.5 * s, t.accent);

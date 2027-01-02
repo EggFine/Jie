@@ -51,8 +51,11 @@ impl App {
 
     pub(super) fn paint_settings(&mut self, b: &mut dyn Backend) {
         if let Some(s) = &self.settings {
-            let f = self.fonts.clone();
-            b.paint(s.id, &[s.r], &mut |c| s.view.paint(c, &f));
+            let (f, ring) = (self.fonts.clone(), self.ringed(s.id));
+            b.paint(s.id, &[s.r], &mut |c| {
+                s.view.paint(c, &f);
+                ring(c);
+            });
         }
     }
 
@@ -257,11 +260,15 @@ impl App {
         }
     }
 
-    fn paint_gallery(&mut self, b: &mut dyn Backend) {
+    pub(super) fn paint_gallery(&mut self, b: &mut dyn Backend) {
+        let Some(id) = self.gallery.as_ref().map(|g| g.id) else { return };
+        let (f, ring) = (self.fonts.clone(), self.ringed(id));
         let Some(g) = &mut self.gallery else { return };
         let need = g.view.needs();
-        let f = self.fonts.clone();
-        b.paint(g.id, &[g.r], &mut |c| g.view.paint(c, &f));
+        b.paint(id, &[g.r], &mut |c| {
+            g.view.paint(c, &f);
+            ring(c);
+        });
         if need.is_empty() {
             return;
         }

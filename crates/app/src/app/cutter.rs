@@ -161,10 +161,13 @@ impl App {
         self.paint_cutter(b);
     }
 
-    fn paint_cutter(&mut self, b: &mut dyn Backend) {
+    pub(super) fn paint_cutter(&mut self, b: &mut dyn Backend) {
         if let Some(k) = &self.cutting {
-            let f = self.fonts.clone();
-            b.paint(k.win.id, &[k.win.r], &mut |c| k.win.view.paint(c, &f));
+            let (f, ring) = (self.fonts.clone(), self.ringed(k.win.id));
+            b.paint(k.win.id, &[k.win.r], &mut |c| {
+                k.win.view.paint(c, &f);
+                ring(c);
+            });
         }
     }
 

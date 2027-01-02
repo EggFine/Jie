@@ -217,7 +217,8 @@ impl Editor {
         }
         if !matches!(t, Tool::Spotlight) && (t != Tool::Hide || p.how == Hide::Solid) {
             let now = p.colors[t.palette()];
-            let mut c: Vec<_> = SWATCHES.iter().map(|&c| (Cmd::Color(c), Face::Swatch(c), now == c, String::new())).collect();
+            let mut c: Vec<_> =
+                SWATCHES.iter().enumerate().map(|(i, &c)| (Cmd::Color(c), Face::Swatch(c), now == c, ui::swatch_name(i).into())).collect();
             if !SWATCHES.contains(&now) {
                 c.push((Cmd::Color(now), Face::Swatch(now), true, hex(now)));
             }

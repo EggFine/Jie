@@ -1610,6 +1610,16 @@ impl Backend for Wl {
         }
     }
 
+    fn focus(&mut self, id: WinId, on: bool) {
+        if let Some(b) = self.beside_has(id) {
+            return b.focus(id, on);
+        }
+        if let Some(shell) = self.wins.get(&id).map(|w| w.shell).filter(|_| self.g.layers.0 != 0) {
+            self.w.send(shell, 4, [U(on as u32)]);
+            self.w.send(id, 6, []);
+        }
+    }
+
     fn opacity(&mut self, id: WinId, a: f32) {
         if let Some(b) = self.beside_has(id) {
             return b.opacity(id, a);

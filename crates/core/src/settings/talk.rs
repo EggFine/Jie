@@ -347,6 +347,10 @@ impl Settings {
         (0..o.all.len()).filter(|i| o.what != What::TalkModel || o.all[*i].0.to_lowercase().contains(&find)).collect()
     }
 
+    pub(super) fn item_text(&self, n: usize) -> String {
+        self.open.as_ref().and_then(|o| o.all.get(n)).map_or(String::new(), |t| format!("{} {}", t.0, t.1).trim().into())
+    }
+
     /// Where the list lies, its box for words, and its rows.
     pub(super) fn list(&self) -> Option<Lies> {
         let o = self.open.as_ref()?;

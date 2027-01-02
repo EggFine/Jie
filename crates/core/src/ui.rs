@@ -166,6 +166,19 @@ pub fn theme() -> Theme {
 /// Annotation colours, tuned to stay readable on light and dark pictures.
 pub const SWATCHES: [Color; 8] = [0xFFEF3340, 0xFFFF8A00, 0xFFFFC917, 0xFF1DB954, 0xFF1E88FF, 0xFF8B46FF, 0xFF1F2328, 0xFFFFFFFF];
 
+pub fn swatch_name(n: usize) -> &'static str {
+    match n {
+        0 => tr("红", "Red"),
+        1 => tr("橙", "Orange"),
+        2 => tr("黄", "Yellow"),
+        3 => tr("绿", "Green"),
+        4 => tr("蓝", "Blue"),
+        5 => tr("紫", "Purple"),
+        6 => tr("黑", "Black"),
+        _ => tr("白", "White"),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Icon {
     Rect,
