@@ -6,6 +6,7 @@ pub mod config;
 pub mod detect;
 pub mod editor;
 pub mod field;
+pub mod film;
 pub mod formats;
 pub mod gallery;
 pub mod geom;

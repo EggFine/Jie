@@ -392,6 +392,8 @@ fn whole_numbers(channels: u32) -> Kind {
 #[repr(C)]
 struct Buffers {
     n: u32,
+    /// What follows begins at a pointer's distance.
+    gap: u32,
     channels: u32,
     bytes: u32,
     data: *mut c_void,
@@ -418,7 +420,7 @@ unsafe extern "C" fn feed(_: *mut c_void, n: *mut u32, to: *mut Buffers, _: *mut
             return EMPTY;
         };
         *n = b.len() as u32 / 2;
-        *to = Buffers { n: 1, channels: 2, bytes: b.len() as u32 * 2, data: b.as_ptr().cast_mut().cast() };
+        *to = Buffers { n: 1, gap: 0, channels: 2, bytes: b.len() as u32 * 2, data: b.as_ptr().cast_mut().cast() };
         0
     }
 }
@@ -456,7 +458,7 @@ impl Press for Aac {
         let mut from = Some(block);
         loop {
             let mut d = vec![0u8; 2048];
-            let mut to = Buffers { n: 1, channels: 2, bytes: d.len() as u32, data: d.as_mut_ptr().cast() };
+            let mut to = Buffers { n: 1, gap: 0, channels: 2, bytes: d.len() as u32, data: d.as_mut_ptr().cast() };
             let mut n = 1;
             // Where the packet begins, how many moments it has, how long it is.
             let mut about = [0u64; 2];

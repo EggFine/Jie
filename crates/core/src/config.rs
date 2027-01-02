@@ -1,5 +1,6 @@
 //! Settings: one short text file, editable by hand.
 
+use crate::film::Film;
 use crate::formats::Format;
 use crate::geom::{Rect, rect};
 use crate::input::{Key, Mods, Prefs};
@@ -119,9 +120,14 @@ pub enum Job {
     /// The same area as last time, at once.
     Last,
     History,
+    /// Record an area; once more to finish.
+    Record,
+    /// Keep the last while from now on; once more to save it.
+    Replay,
 }
 
-pub const JOBS: [Job; 8] = [Job::Shot, Job::PinClipboard, Job::Scroll, Job::Ocr, Job::Screen, Job::Window, Job::Last, Job::History];
+pub const JOBS: [Job; 10] =
+    [Job::Shot, Job::PinClipboard, Job::Scroll, Job::Ocr, Job::Screen, Job::Window, Job::Last, Job::History, Job::Record, Job::Replay];
 
 impl Job {
     pub fn word(self) -> &'static str {
@@ -134,6 +140,8 @@ impl Job {
             Job::Window => "window",
             Job::Last => "last",
             Job::History => "history",
+            Job::Record => "record",
+            Job::Replay => "replay",
         }
     }
 }
@@ -173,6 +181,7 @@ pub struct Config {
     /// "Copy text from picture" in the file manager's menu.
     pub file_menu: bool,
     pub prefs: Prefs,
+    pub film: Film,
     pub last_area: Option<Rect>,
     pub seen_help: bool,
     pub guided: bool,
@@ -210,6 +219,7 @@ impl Default for Config {
             print_key: false,
             file_menu: false,
             prefs: Prefs::default(),
+            film: Film::default(),
             last_area: None,
             seen_help: false,
             guided: false,
@@ -306,6 +316,7 @@ impl Config {
                     c.prefs = Prefs::from_line(v);
                     old_backdrop = c.prefs.backdrop;
                 }
+                "film" => c.film = Film::from_line(v).unwrap_or_default(),
                 "seen_help" => c.seen_help = v == "yes",
                 "last_area" => {
                     let n: Vec<i32> = v.split(' ').filter_map(|x| x.parse().ok()).collect();
@@ -356,6 +367,7 @@ impl Config {
         s += &format!("language = {}\n", self.language.word("zh", "en"));
         s += &format!("theme = {}\n", self.theme.word("light", "dark"));
         s += &format!("tools = {}\n", self.prefs.to_line());
+        s += &format!("film = {}\n", self.film.to_line());
         s += &format!("seen_help = {}\n", yes(self.seen_help));
         if let Some(r) = self.last_area {
             s += &format!("last_area = {} {} {} {}\n", r.x, r.y, r.w, r.h);
@@ -377,6 +389,7 @@ mod tests {
         c.name = "{app}/{date}".into();
         c.look.dress = Dress::Clear;
         c.looks = vec![("给 PPT 用".into(), Look { ratio: 4, caption: "a = b".into(), ..Look::default() })];
+        c.film.mic = true;
         c.skip = vec!["KeePassXC".into(), "网银".into()];
         assert_eq!(Config::parse(&c.store()), c);
         let d = Config::default();

@@ -80,6 +80,8 @@ pub enum Action {
     Pin,
     /// Start a long screenshot of the selection.
     Scroll,
+    /// Record it.
+    Record,
     Ocr,
     /// Text for the clipboard, and whether that ends the screenshot.
     CopyText(String, bool),
@@ -111,6 +113,8 @@ pub enum Cursor {
 
 #[derive(Clone, Debug)]
 pub struct WinInfo {
+    /// What the system calls it, to find it again.
+    pub id: u64,
     pub rect: Rect,
     pub title: String,
     /// The program it belongs to, as its user knows it.

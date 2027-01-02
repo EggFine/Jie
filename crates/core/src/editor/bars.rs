@@ -64,6 +64,7 @@ impl Editor {
         main[1].push((Cmd::Redo, Icon::Redo, false, self.redo.is_empty(), format!("{}  {CTRL}Y", tr("重做", "Redo"))));
         if self.view.is_none() {
             main[2].push((Cmd::Scroll, Icon::Scroll, false, false, format!("{}  {CTRL}L", tr("长截图", "Scrolling capture"))));
+            main[2].push((Cmd::Record, Icon::Film, false, false, format!("{}  V", tr("录屏", "Record"))));
         }
         main[2].push((
             Cmd::Ocr,

@@ -94,6 +94,7 @@ pub enum Cmd {
     Undo,
     Redo,
     Scroll,
+    Record,
     Ocr,
     Pin,
     Save,

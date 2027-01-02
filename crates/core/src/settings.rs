@@ -430,6 +430,8 @@ impl Settings {
             Job::Window => tr("只选窗口", "Pick a window"),
             Job::Last => tr("再截一次上次的区域", "The last area again"),
             Job::History => tr("打开历史", "Open the history"),
+            Job::Record => tr("录屏，再按一次录完", "Record; again to finish"),
+            Job::Replay => tr("存下刚过去的一段", "Save what just happened"),
         };
         let sub = match (self.taken[i], self.by_desktop) {
             (false, _) => String::new(),

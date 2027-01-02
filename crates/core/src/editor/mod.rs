@@ -940,11 +940,11 @@ impl Editor {
                 }
                 None
             }
-            Key::Char(c @ ('o' | 'l')) if self.choosing => {
-                let (act, text) = if c == 'o' {
-                    (Action::Ocr, tr("框住要识别的文字", "Choose the text to read"))
-                } else {
-                    (Action::Scroll, tr("框住要滚动的区域", "Choose the part that scrolls"))
+            Key::Char(c @ ('o' | 'l' | 'v')) if self.choosing => {
+                let (act, text) = match c {
+                    'o' => (Action::Ocr, tr("框住要识别的文字", "Choose the text to read")),
+                    'l' => (Action::Scroll, tr("框住要滚动的区域", "Choose the part that scrolls")),
+                    _ => (Action::Record, tr("框住要录的区域", "Choose the part to record")),
                 };
                 self.quick = (self.quick.as_ref() != Some(&act)).then_some(act);
                 self.toast = self.quick.is_some().then(|| text.into());
@@ -1010,6 +1010,7 @@ impl Editor {
                 'p' => Some(Action::Pin),
                 'o' => Some(Action::Ocr),
                 'l' if self.view.is_none() => Some(Action::Scroll),
+                'v' if self.view.is_none() => Some(Action::Record),
                 'f' => self.exec(Cmd::NextLook),
                 'a' => self.exec(Cmd::Cover),
                 'd' => {
@@ -1074,6 +1075,7 @@ impl Editor {
                 self.active = None;
             }
             Cmd::Scroll => return Some(Action::Scroll),
+            Cmd::Record => return Some(Action::Record),
             Cmd::Ocr => return Some(Action::Ocr),
             Cmd::Pin => return Some(Action::Pin),
             Cmd::Save => return Some(Action::Save),
