@@ -119,6 +119,9 @@ impl Clock {
     }
 }
 
+/// A sound that is heard, by its name, and who writes it down.
+pub type Sound = (&'static str, Option<Receiver<Heard>>, Box<dyn Press>);
+
 /// Makes one unbroken line of the bits of sound that come in.
 struct Line {
     name: &'static str,
@@ -221,13 +224,7 @@ pub struct Plan {
 /// What the other process is told.
 pub type Tell<'a> = &'a mut dyn FnMut(&str);
 
-pub fn run(
-    plan: &Plan,
-    mut eye: Option<Box<dyn Eye>>,
-    sounds: Vec<(&'static str, Option<Receiver<Heard>>, Box<dyn Press>)>,
-    orders: &Receiver<String>,
-    tell: Tell,
-) -> Result<()> {
+pub fn run(plan: &Plan, mut eye: Option<Box<dyn Eye>>, sounds: Vec<Sound>, orders: &Receiver<String>, tell: Tell) -> Result<()> {
     let mut lines: Vec<Line> =
         sounds.into_iter().map(|(name, from, press)| Line { name, from, press, done: 0, wait: Vec::new(), blocks: 0, loud: 0 }).collect();
     let into = plan.last.map_or_else(|| Into::File(plan.file.clone()), |s| Into::Last(Duration::from_secs(s as u64)));

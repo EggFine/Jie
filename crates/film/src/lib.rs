@@ -2,6 +2,7 @@
 //! and what is done to them afterwards. Nothing here knows about any desktop.
 
 pub mod bits;
+pub mod cut;
 pub mod flac;
 pub mod h264;
 pub mod mp4;
