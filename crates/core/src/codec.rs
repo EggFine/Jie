@@ -77,6 +77,20 @@ pub fn encode_png(img: &Image, effort: Effort) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Always four bytes a pixel, as the pictures of one animation have to be alike.
+pub fn encode_png_rgba(img: &Image) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, img.w as u32, img.h as u32);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.set_compression(png::Compression::Balanced);
+    enc.set_filter(png::Filter::Adaptive);
+    let mut wr = enc.write_header()?;
+    wr.write_image_data(&rgba(img))?;
+    wr.finish()?;
+    Ok(out)
+}
+
 /// The image's colours, most used first, if there are no more than 256.
 fn palette(img: &Image) -> Option<(Vec<u32>, Vec<u8>)> {
     let mut map: HashMap<u32, u8, Mix> = HashMap::with_capacity_and_hasher(512, Mix);
