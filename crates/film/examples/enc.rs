@@ -1,6 +1,7 @@
 //! Runs the small encoder over raw pictures: `enc W H QP IN.bgra OUT.h264 SEEN.yuv`. The last one
 //! is what the encoder believes that players show.
-use jie_film::h264::Encoder;
+use jie_film::h264::{Decoder, Encoder};
+use jie_film::nal;
 use jie_film::yuv::Planes;
 use std::io::{Read, Write};
 
@@ -11,6 +12,8 @@ fn main() {
     let mut to = std::io::BufWriter::new(std::fs::File::create(&a[5]).unwrap());
     let mut seen = std::io::BufWriter::new(std::fs::File::create(&a[6]).unwrap());
     let mut e = Encoder::new(w, h, qp);
+    let mut back = Decoder::new(w, h);
+    let mut undone = std::time::Duration::ZERO;
     let mut raw = vec![0u8; w * h * 4];
     let (mut n, mut bytes, mut took) = (0, 0, std::time::Duration::ZERO);
     while from.read_exact(&mut raw).is_ok() {
@@ -22,10 +25,15 @@ fn main() {
         took += t.elapsed();
         (n, bytes) = (n + 1, bytes + d.len());
         to.write_all(&d).unwrap();
+        let t = std::time::Instant::now();
+        let again = back.decode(&nal::packed(&d, false)).expect("cannot read it again");
+        undone += t.elapsed();
+        assert!(again.p == e.seen().p, "picture {n} differs");
         for (i, p) in e.seen().p.iter().enumerate() {
             let (pw, w, h) = if i == 0 { (e.seen().w, w, h) } else { (e.seen().w / 2, w / 2, h / 2) };
             p.chunks_exact(pw).take(h).for_each(|r| seen.write_all(&r[..w]).unwrap());
         }
     }
+    eprintln!("read again in {:.2} ms each", undone.as_secs_f64() * 1000.0 / n as f64);
     eprintln!("{n} pictures, {} KB, {:.2} ms each", bytes / 1000, took.as_secs_f64() * 1000.0 / n as f64);
 }

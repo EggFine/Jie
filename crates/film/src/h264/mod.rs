@@ -2,8 +2,12 @@
 //! costs nothing, what scrolls is found again, letters stay sharp. Every player knows the
 //! simple profile it writes.
 
+mod decode;
+
+pub use decode::Decoder;
+
 use crate::bits::Bits;
-use crate::nal::with_guards;
+use crate::nal::{with_guards, without_guards};
 use crate::yuv::Planes;
 
 /// Number of bits and the bits themselves for "so many numbers, so many ones at the end",
@@ -36,6 +40,8 @@ const TOKEN: [[u8; 68]; 3] = [
         12, 15, 10, 13, 12, 11, 14, 9, 12, 8, 10, 13, 8, 13, 7, 9, 12, 9, 12, 11, 10, 5, 8, 7, 6, 1, 4, 3, 2,
     ],
 ];
+/// Which of them goes with how full the neighbours are.
+const TABLE: [usize; 8] = [0, 0, 1, 1, 2, 2, 2, 2];
 const DC_TOKEN_LEN: [u8; 20] = [2, 0, 0, 0, 6, 1, 0, 0, 6, 6, 3, 0, 6, 7, 7, 6, 6, 8, 8, 7];
 const DC_TOKEN: [u8; 20] = [1, 0, 0, 0, 7, 1, 0, 0, 4, 6, 1, 0, 3, 3, 2, 5, 2, 3, 2, 0];
 
@@ -179,6 +185,12 @@ fn quantise(b: &mut Block, qp: usize, from: usize, intra: bool) -> bool {
     any
 }
 
+/// The sum of a small block, where the sums of all sixteen were coded by themselves.
+fn whole_sum(v: i32, qp: usize) -> i32 {
+    let s = v * SCALE[qp % 6][0];
+    if qp >= 12 { s << (qp / 6 - 2) } else { (s + (1 << (1 - qp / 6))) >> (2 - qp / 6) }
+}
+
 fn restore(b: &mut Block, qp: usize, from: usize) {
     for (i, v) in b.iter_mut().enumerate().skip(from) {
         *v = (*v * SCALE[qp % 6][kind(i)]) << (qp / 6);
@@ -232,9 +244,8 @@ struct Band<'a> {
     e: &'a Encoder,
     new: &'a Planes,
     /// The part of the new picture as players will see it.
-    out: [&'a mut [u8]; 3],
+    g: Grid<'a>,
     top: usize,
-    done: Vec<Done>,
     bits: Bits,
     skipped: u32,
     shift: (i16, i16),
@@ -344,7 +355,8 @@ impl Encoder {
                     let n = y.len() / (wide * 256);
                     s.spawn(move || {
                         let done = vec![Done::default(); wide * n];
-                        Band { e: this, new, out: [y, u, v], top: i * per, done, bits: Bits::default(), skipped: 0, shift, key }.write(n)
+                        Band { e: this, new, g: Grid { mw: wide, done, out: [y, u, v] }, top: i * per, bits: Bits::default(), skipped: 0, shift, key }
+                            .write(n)
                     })
                 })
                 .collect();
@@ -359,6 +371,136 @@ impl Encoder {
         self.number = (self.number + 1) % 16;
         self.since += 1;
         (out, key)
+    }
+}
+
+/// What is made so far of a band of rows, and how.
+struct Grid<'a> {
+    /// Big blocks in a row.
+    mw: usize,
+    done: Vec<Done>,
+    out: [&'a mut [u8]; 3],
+}
+
+impl Grid<'_> {
+    fn near(&self, x: usize, y: usize, dx: usize, dy: usize) -> Option<&Done> {
+        (x >= dx && y >= dy).then(|| &self.done[(y - dy) * self.mw + x - dx])
+    }
+
+    /// Pixels above and to the left, if this thread has made them.
+    fn edges(&self, p: usize, x: usize, y: usize, n: usize) -> (Option<&[u8]>, Option<[u8; 16]>) {
+        let size = if p == 0 { 16 } else { 8 };
+        let wide = self.mw * size;
+        let above = (y > 0).then(|| &self.out[p][(y - 1) * wide + x..][..n]);
+        let left = (x > 0).then(|| {
+            let mut l = [0; 16];
+            (0..n).for_each(|r| l[r] = self.out[p][(y + r) * wide + x - 1]);
+            l
+        });
+        (above, left)
+    }
+
+    /// What the reader expects as the guess of small block `i`.
+    fn likely(&self, x: usize, y: usize, i: usize) -> u8 {
+        let (bx, by) = ORDER[i];
+        let of = |d: Option<&Done>, bx: usize, by: usize| match d {
+            None => None,
+            Some(d) if d.how == How::Small => Some(d.modes[index(bx, by)]),
+            Some(_) => Some(2),
+        };
+        let here = &self.done[y * self.mw + x];
+        let left = if bx > 0 { of(Some(here), bx - 1, by) } else { of(self.near(x, y, 1, 0), 3, by) };
+        let above = if by > 0 { of(Some(here), bx, by - 1) } else { of(self.near(x, y, 0, 1), bx, 3) };
+        match (left, above) {
+            (Some(a), Some(b)) => a.min(b),
+            _ => 2,
+        }
+    }
+
+    fn add(&mut self, p: usize, px: usize, py: usize, b: &Block) {
+        let wide = self.mw * if p == 0 { 16 } else { 8 };
+        for (k, v) in b.iter().enumerate() {
+            let at = (py + k / 4) * wide + px + k % 4;
+            self.out[p][at] = (self.out[p][at] as i32 + v).clamp(0, 255) as u8;
+        }
+    }
+
+    /// Where the blocks around say this one moves to.
+    fn middle(&self, x: usize, y: usize) -> (i16, i16) {
+        let of = |d: Option<&Done>| match d {
+            Some(Done { how: How::Moved(a, b), .. }) => Some((*a, *b)),
+            _ => None,
+        };
+        let (a, b) = (self.near(x, y, 1, 0), self.near(x, y, 0, 1));
+        // Above and to the right, or to the left where there is nothing on the right.
+        let c = if y > 0 && x + 1 < self.mw { Some(&self.done[(y - 1) * self.mw + x + 1]) } else { self.near(x, y, 1, 1) };
+        if b.is_none() && c.is_none() {
+            return of(a).unwrap_or((0, 0));
+        }
+        let (a, b, c) = (of(a), of(b), of(c));
+        match (a, b, c) {
+            (Some(v), None, None) | (None, Some(v), None) | (None, None, Some(v)) => v,
+            _ => {
+                let all = [a, b, c].map(Option::unwrap_or_default);
+                let mid = |v: [i16; 3]| v[0].max(v[1]).min(v[0].min(v[1]).max(v[2]));
+                (mid(all.map(|v| v.0)), mid(all.map(|v| v.1)))
+            }
+        }
+    }
+
+    /// Where a block goes that is not written down at all.
+    fn skip_to(&self, x: usize, y: usize) -> (i16, i16) {
+        let rests = |d: Option<&Done>| d.is_none_or(|d| d.how == How::Moved(0, 0));
+        if rests(self.near(x, y, 1, 0)) || rests(self.near(x, y, 0, 1)) { (0, 0) } else { self.middle(x, y) }
+    }
+
+    /// How full the blocks to the left and above are.
+    fn full(&self, x: usize, y: usize, i: usize) -> u8 {
+        let here = &self.done[y * self.mw + x];
+        let (left, above) = if i < 16 {
+            let (bx, by) = ORDER[i];
+            (
+                if bx > 0 { Some(here.counts[index(bx - 1, by)]) } else { self.near(x, y, 1, 0).map(|d| d.counts[index(3, by)]) },
+                if by > 0 { Some(here.counts[index(bx, by - 1)]) } else { self.near(x, y, 0, 1).map(|d| d.counts[index(bx, 3)]) },
+            )
+        } else {
+            let (c, k) = ((i - 16) / 4 * 4 + 16, (i - 16) % 4);
+            (
+                if k % 2 > 0 { Some(here.counts[c + k - 1]) } else { self.near(x, y, 1, 0).map(|d| d.counts[c + k + 1]) },
+                if k > 1 { Some(here.counts[c + k - 2]) } else { self.near(x, y, 0, 1).map(|d| d.counts[c + k + 2]) },
+            )
+        };
+        match (left, above) {
+            (Some(a), Some(b)) => (a + b).div_ceil(2),
+            (a, b) => a.or(b).unwrap_or(0),
+        }
+    }
+
+    /// What was there before, from a little way off.
+    fn lay(&mut self, x: usize, y: usize, top: usize, v: (i16, i16), old: &Planes) {
+        for p in 0..3 {
+            let n = if p == 0 { 16 } else { 8 };
+            let wide = self.mw * n;
+            let (dx, dy) = if p == 0 { (v.0 as i64, v.1 as i64) } else { (v.0 as i64 / 2, v.1 as i64 / 2) };
+            let (from, to) = ((((top + y) * n * wide + x * n) as i64 + dy * wide as i64 + dx) as usize, y * n * wide + x * n);
+            for r in 0..n {
+                self.out[p][to + r * wide..][..n].copy_from_slice(&old.p[p][from + r * wide..][..n]);
+            }
+        }
+    }
+
+    /// Both colours, from what was written down of them.
+    fn add_colour(&mut self, x: usize, y: usize, qc: usize, dc: &[[i32; 4]; 2], ac: &mut [[[i32; 16]; 4]; 2]) {
+        for c in 0..2 {
+            let [a, b, d, e] = dc[c];
+            let back = [a + b + d + e, a - b + d - e, a + b - d - e, a - b - d + e];
+            for (i, b) in ac[c].iter_mut().enumerate() {
+                restore(b, qc, 1);
+                b[0] = ((back[i] * SCALE[qc % 6][0]) << (qc / 6)) >> 1;
+                backward(b);
+                self.add(c + 1, x * 8 + i % 2 * 4, y * 8 + i / 2 * 4, b);
+            }
+        }
     }
 }
 
@@ -413,7 +555,7 @@ impl Band<'_> {
         let mut best = (u32::MAX, How::Small);
         if !self.key {
             let mut tried = Vec::with_capacity(5);
-            let before = |dx: usize, dy: usize| match self.near(x, y, dx, dy) {
+            let before = |dx: usize, dy: usize| match self.g.near(x, y, dx, dy) {
                 Some(Done { how: How::Moved(a, b), .. }) => (*a, *b),
                 _ => (0, 0),
             };
@@ -452,10 +594,6 @@ impl Band<'_> {
         out
     }
 
-    fn near(&self, x: usize, y: usize, dx: usize, dy: usize) -> Option<&Done> {
-        (x >= dx && y >= dy).then(|| &self.done[(y - dy) * self.e.mw + x - dx])
-    }
-
     /// Only what lies inside the picture can be pointed at here, and colour only at whole
     /// pixels of its own.
     fn fits(&self, x: usize, y: usize, v: (i16, i16)) -> bool {
@@ -470,27 +608,10 @@ impl Band<'_> {
         want.as_chunks::<16>().0.iter().enumerate().map(|(r, w)| sad(w, &old[at + r * wide..][..16])).sum()
     }
 
-    /// Pixels above and to the left, if this thread has made them.
-    fn edges(&self, p: usize, x: usize, y: usize, n: usize) -> (Option<&[u8]>, Option<[u8; 16]>) {
-        let size = if p == 0 { 16 } else { 8 };
-        let wide = self.e.mw * size;
-        let above = (y > 0).then(|| &self.out[p][(y - 1) * wide + x..][..n]);
-        let left = (x > 0).then(|| {
-            let mut l = [0; 16];
-            (0..n).for_each(|r| l[r] = self.out[p][(y + r) * wide + x - 1]);
-            l
-        });
-        (above, left)
-    }
-
     /// The best guess for the whole block from its edges, and how far off it is.
     fn flat(&self, want: &[u8; 256], x: usize, y: usize) -> (u32, u8) {
-        let (above, left) = self.edges(0, x * 16, y * 16, 16);
-        (0..3).filter_map(|m| Some((self.off(want, &guess(above, left.as_ref(), 16, m)?), m))).min_by_key(|b| b.0).unwrap_or((u32::MAX, 2))
-    }
-
-    fn off(&self, want: &[u8; 256], g: &[u8; 256]) -> u32 {
-        sad(want, g)
+        let (above, left) = self.g.edges(0, x * 16, y * 16, 16);
+        (0..3).filter_map(|m| Some((sad(want, &guess(above, left.as_ref(), 16, m)?), m))).min_by_key(|b| b.0).unwrap_or((u32::MAX, 2))
     }
 
     /// About how far off sixteen small guesses will be: every row against the one above it,
@@ -519,15 +640,7 @@ impl Band<'_> {
         let mut luma = [[0i32; 16]; 16];
         let (mut parts, mut dc, mut ac) = (0u32, [[0i32; 4]; 2], [[[0i32; 16]; 4]; 2]);
         // Begin with what was there.
-        for p in 0..3 {
-            let n = if p == 0 { 16 } else { 8 };
-            let wide = e.mw * n;
-            let (dx, dy) = if p == 0 { (v.0 as i64, v.1 as i64) } else { (v.0 as i64 / 2, v.1 as i64 / 2) };
-            let (from, to) = ((self.place(p, x, y) as i64 + dy * wide as i64 + dx) as usize, y * n * wide + x * n);
-            for r in 0..n {
-                self.out[p][to + r * wide..][..n].copy_from_slice(&e.seen.p[p][from + r * wide..][..n]);
-            }
-        }
+        self.g.lay(x, y, self.top, v, &e.seen);
         if !same {
             for (i, (bx, by)) in ORDER.iter().enumerate() {
                 luma[i] = self.rest(0, x * 16 + bx * 4, y * 16 + by * 4);
@@ -538,8 +651,8 @@ impl Band<'_> {
             }
             parts |= self.colour(x, y, qc, false, &mut dc, &mut ac) << 4;
         }
-        let guess = self.middle(x, y);
-        let skip = self.skip_to(x, y);
+        let guess = self.g.middle(x, y);
+        let skip = self.g.skip_to(x, y);
         let mut counts = [0; 24];
         if parts == 0 && skip == v {
             self.skipped += 1;
@@ -553,21 +666,21 @@ impl Band<'_> {
             if parts > 0 {
                 self.bits.se(0);
             }
-            self.done[y * e.mw + x] = Done { how: How::Moved(v.0, v.1), ..Done::default() };
+            self.g.done[y * e.mw + x] = Done { how: How::Moved(v.0, v.1), ..Done::default() };
             for i in 0..16 {
                 if parts & 1 << (i / 4) != 0 {
                     counts[i] = self.small(x, y, i, &luma[i], 0);
-                    self.done[y * e.mw + x].counts[i] = counts[i];
+                    self.g.done[y * e.mw + x].counts[i] = counts[i];
                     restore(&mut luma[i], e.qp, 0);
                     backward(&mut luma[i]);
                     let (bx, by) = ORDER[i];
-                    self.add(0, x * 16 + bx * 4, y * 16 + by * 4, &luma[i]);
+                    self.g.add(0, x * 16 + bx * 4, y * 16 + by * 4, &luma[i]);
                 }
             }
             self.put_colour(x, y, qc, parts >> 4, &mut dc, &mut ac);
-            counts = self.done[y * e.mw + x].counts;
+            counts = self.g.done[y * e.mw + x].counts;
         }
-        self.done[y * e.mw + x] = Done { how: How::Moved(v.0, v.1), counts, modes: [2; 16] };
+        self.g.done[y * e.mw + x] = Done { how: How::Moved(v.0, v.1), counts, modes: [2; 16] };
     }
 
     fn intra(&mut self, x: usize, y: usize, how: How, want: &[u8; 256]) {
@@ -583,10 +696,10 @@ impl Band<'_> {
         let mode = self.guess_colour(x, y);
         let colour = self.colour(x, y, qc, true, &mut dc, &mut ac);
         let me = y * e.mw + x;
-        self.done[me] = Done { how, ..Done::default() };
+        self.g.done[me] = Done { how, ..Done::default() };
         let wide = e.mw * 16;
         if let How::Whole(m) = how {
-            let (above, left) = self.edges(0, x * 16, y * 16, 16);
+            let (above, left) = self.g.edges(0, x * 16, y * 16, 16);
             let g = guess(above, left.as_ref(), 16, m).unwrap_or([128; 256]);
             let mut sums = [0i32; 16];
             let mut blocks = [[0i32; 16]; 16];
@@ -613,19 +726,18 @@ impl Band<'_> {
             self.small(x, y, 0, &sums, 0);
             for i in 0..16 {
                 if any {
-                    self.done[me].counts[i] = self.small(x, y, i, &blocks[i], 1);
+                    self.g.done[me].counts[i] = self.small(x, y, i, &blocks[i], 1);
                 }
             }
             hadamard(&mut sums);
             for (i, (bx, by)) in ORDER.iter().enumerate() {
                 let b = &mut blocks[i];
                 restore(b, qp, 1);
-                let s = sums[by * 4 + bx] * SCALE[qp % 6][0];
-                b[0] = if qp >= 12 { s << (qp / 6 - 2) } else { (s + (1 << (1 - qp / 6))) >> (2 - qp / 6) };
+                b[0] = whole_sum(sums[by * 4 + bx], qp);
                 backward(b);
                 for (k, v) in b.iter().enumerate() {
                     let (px, py) = (bx * 4 + k % 4, by * 4 + k / 4);
-                    self.out[0][(y * 16 + py) * wide + x * 16 + px] = (g[py * 16 + px] as i32 + v).clamp(0, 255) as u8;
+                    self.g.out[0][(y * 16 + py) * wide + x * 16 + px] = (g[py * 16 + px] as i32 + v).clamp(0, 255) as u8;
                 }
             }
         } else {
@@ -633,7 +745,7 @@ impl Band<'_> {
             let (mut modes, mut parts) = ([2u8; 16], 0u32);
             for (i, (bx, by)) in ORDER.iter().enumerate() {
                 let (px, py) = (x * 16 + bx * 4, y * 16 + by * 4);
-                let (above, left) = self.edges(0, px, py, 4);
+                let (above, left) = self.g.edges(0, px, py, 4);
                 let mut small = [0; 16];
                 (0..16).for_each(|k| small[k] = want[(by * 4 + k / 4) * 16 + bx * 4 + k % 4]);
                 let tries = (0..3).filter_map(|m| {
@@ -654,15 +766,15 @@ impl Band<'_> {
                 restore(&mut r, qp, 0);
                 backward(&mut r);
                 for k in 0..16 {
-                    self.out[0][(py + k / 4) * wide + px + k % 4] = (g[k] as i32 + r[k]).clamp(0, 255) as u8;
+                    self.g.out[0][(py + k / 4) * wide + px + k % 4] = (g[k] as i32 + r[k]).clamp(0, 255) as u8;
                 }
             }
             parts |= colour << 4;
             self.bits.ue(more);
             // Each guess is told by what its neighbours used.
             for (i, m) in modes.iter().enumerate() {
-                self.done[me].modes[i] = *m;
-                let likely = self.likely(x, y, i);
+                self.g.done[me].modes[i] = *m;
+                let likely = self.g.likely(x, y, i);
                 self.bits.put((likely == *m) as u32, 1);
                 if likely != *m {
                     self.bits.put((m - (*m > likely) as u8) as u32, 3);
@@ -675,28 +787,11 @@ impl Band<'_> {
             }
             for i in 0..16 {
                 if parts & 1 << (i / 4) != 0 {
-                    self.done[me].counts[i] = self.small(x, y, i, &blocks[i], 0);
+                    self.g.done[me].counts[i] = self.small(x, y, i, &blocks[i], 0);
                 }
             }
         }
         self.put_colour(x, y, qc, colour, &mut dc, &mut ac);
-    }
-
-    /// What the reader expects as the guess of small block `i`.
-    fn likely(&self, x: usize, y: usize, i: usize) -> u8 {
-        let (bx, by) = ORDER[i];
-        let of = |d: Option<&Done>, bx: usize, by: usize| match d {
-            None => None,
-            Some(d) if d.how == How::Small => Some(d.modes[index(bx, by)]),
-            Some(_) => Some(2),
-        };
-        let here = &self.done[y * self.e.mw + x];
-        let left = if bx > 0 { of(Some(here), bx - 1, by) } else { of(self.near(x, y, 1, 0), 3, by) };
-        let above = if by > 0 { of(Some(here), bx, by - 1) } else { of(self.near(x, y, 0, 1), bx, 3) };
-        match (left, above) {
-            (Some(a), Some(b)) => a.min(b),
-            _ => 2,
-        }
     }
 
     /// Difference between what is wanted and what is there, for a small block.
@@ -706,16 +801,8 @@ impl Band<'_> {
         let top = self.top * n * wide;
         std::array::from_fn(|k| {
             let at = (py + k / 4) * wide + px + k % 4;
-            self.new.p[p][top + at] as i32 - self.out[p][at] as i32
+            self.new.p[p][top + at] as i32 - self.g.out[p][at] as i32
         })
-    }
-
-    fn add(&mut self, p: usize, px: usize, py: usize, b: &Block) {
-        let wide = self.e.mw * if p == 0 { 16 } else { 8 };
-        for (k, v) in b.iter().enumerate() {
-            let at = (py + k / 4) * wide + px + k % 4;
-            self.out[p][at] = (self.out[p][at] as i32 + v).clamp(0, 255) as u8;
-        }
     }
 
     /// Lays the best guess for both colours; tells which it was.
@@ -727,7 +814,7 @@ impl Band<'_> {
             let mut sum = 0;
             let mut both = [[0; 256]; 2];
             for p in 1..3 {
-                let (above, left) = self.edges(p, x * 8, y * 8, 8);
+                let (above, left) = self.g.edges(p, x * 8, y * 8, 8);
                 let Some(g) = (if m == 2 { Some(quarters(above, left.as_ref())) } else { guess(above, left.as_ref(), 8, m) }) else {
                     sum = u32::MAX;
                     break;
@@ -742,7 +829,7 @@ impl Band<'_> {
         }
         for p in 1..3 {
             for r in 0..8 {
-                self.out[p][(y * 8 + r) * wide + x * 8..][..8].copy_from_slice(&best.2[p - 1][r * 8..][..8]);
+                self.g.out[p][(y * 8 + r) * wide + x * 8..][..8].copy_from_slice(&best.2[p - 1][r * 8..][..8]);
             }
         }
         best.1
@@ -784,74 +871,18 @@ impl Band<'_> {
             for i in 0..4 {
                 if much == 2 {
                     let n = self.small(x, y, 16 + c * 4 + i, &ac[c][i], 1);
-                    self.done[y * self.e.mw + x].counts[16 + c * 4 + i] = n;
+                    self.g.done[y * self.e.mw + x].counts[16 + c * 4 + i] = n;
                 } else {
                     ac[c][i] = [0; 16];
                 }
             }
-            let [a, b, d, e] = dc[c];
-            let back = [a + b + d + e, a - b + d - e, a + b - d - e, a - b - d + e];
-            for i in 0..4 {
-                let b = &mut ac[c][i];
-                restore(b, qc, 1);
-                b[0] = ((back[i] * SCALE[qc % 6][0]) << (qc / 6)) >> 1;
-                backward(b);
-                let b = *b;
-                self.add(c + 1, x * 8 + i % 2 * 4, y * 8 + i / 2 * 4, &b);
-            }
         }
-    }
-
-    /// Where the blocks around say this one moves to.
-    fn middle(&self, x: usize, y: usize) -> (i16, i16) {
-        let of = |d: Option<&Done>| match d {
-            Some(Done { how: How::Moved(a, b), .. }) => Some((*a, *b)),
-            _ => None,
-        };
-        let (a, b) = (self.near(x, y, 1, 0), self.near(x, y, 0, 1));
-        // Above and to the right, or to the left where there is nothing on the right.
-        let c = if y > 0 && x + 1 < self.e.mw { Some(&self.done[(y - 1) * self.e.mw + x + 1]) } else { self.near(x, y, 1, 1) };
-        if b.is_none() && c.is_none() {
-            return of(a).unwrap_or((0, 0));
-        }
-        let (a, b, c) = (of(a), of(b), of(c));
-        match (a, b, c) {
-            (Some(v), None, None) | (None, Some(v), None) | (None, None, Some(v)) => v,
-            _ => {
-                let all = [a, b, c].map(Option::unwrap_or_default);
-                let mid = |v: [i16; 3]| v[0].max(v[1]).min(v[0].min(v[1]).max(v[2]));
-                (mid(all.map(|v| v.0)), mid(all.map(|v| v.1)))
-            }
-        }
-    }
-
-    /// Where a block goes that is not written down at all.
-    fn skip_to(&self, x: usize, y: usize) -> (i16, i16) {
-        let rests = |d: Option<&Done>| d.is_none_or(|d| d.how == How::Moved(0, 0));
-        if rests(self.near(x, y, 1, 0)) || rests(self.near(x, y, 0, 1)) { (0, 0) } else { self.middle(x, y) }
+        self.g.add_colour(x, y, qc, dc, ac);
     }
 
     /// Write the numbers of small block `i`, from position `from` on.
     fn small(&mut self, x: usize, y: usize, i: usize, b: &Block, from: usize) -> u8 {
-        let here = &self.done[y * self.e.mw + x];
-        // How full the blocks to the left and above are.
-        let (left, above) = if i < 16 {
-            let (bx, by) = ORDER[i];
-            (
-                if bx > 0 { Some(here.counts[index(bx - 1, by)]) } else { self.near(x, y, 1, 0).map(|d| d.counts[index(3, by)]) },
-                if by > 0 { Some(here.counts[index(bx, by - 1)]) } else { self.near(x, y, 0, 1).map(|d| d.counts[index(bx, 3)]) },
-            )
-        } else {
-            let (c, k) = ((i - 16) / 4 * 4 + 16, (i - 16) % 4);
-            (
-                if k % 2 > 0 { Some(here.counts[c + k - 1]) } else { self.near(x, y, 1, 0).map(|d| d.counts[c + k + 1]) },
-                if k > 1 { Some(here.counts[c + k - 2]) } else { self.near(x, y, 0, 1).map(|d| d.counts[c + k + 2]) },
-            )
-        };
-        let full = match (left, above) {
-            (Some(a), Some(b)) => (a + b).div_ceil(2),
-            (a, b) => a.or(b).unwrap_or(0),
-        };
+        let full = self.g.full(x, y, i);
         let mut line = [0i32; 16];
         let n = 16 - from;
         (0..n).for_each(|k| line[k] = b[ZIGZAG[k + from] as usize]);
@@ -934,7 +965,7 @@ fn numbers(out: &mut Bits, line: &[i32], full: Option<u8>) -> u8 {
         None => out.put(DC_TOKEN[at] as u32, DC_TOKEN_LEN[at] as u32),
         Some(f) if f >= 8 => out.put(if n == 0 { 3 } else { ((n - 1) * 4 + ones) as u32 }, 6),
         Some(f) => {
-            let t = [0, 0, 1, 1, 2, 2, 2, 2][f as usize];
+            let t = TABLE[f as usize];
             out.put(TOKEN[t][at] as u32, TOKEN_LEN[t][at] as u32);
         }
     }

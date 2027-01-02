@@ -37,7 +37,7 @@ pub fn encode(s: &[i16], rate: u32, number: u32) -> Vec<u8> {
     let n = s.len() / 2;
     let side = |f: &dyn Fn(i32, i32) -> i32| -> Vec<i32> { s.as_chunks::<2>().0.iter().map(|p| f(p[0] as i32, p[1] as i32)).collect() };
     let all = [side(&|l, _| l), side(&|_, r| r), side(&|l, r| l - r), side(&|l, r| (l + r) >> 1)];
-    let plans = all.each_ref().map(|c| plan(c));
+    let plans: [Plan; 4] = std::array::from_fn(|i| plan(&all[i], if i == 2 { 17 } else { 16 }));
     // Both as they are, or one of them with the difference, or the middle with it.
     let ways = [(1, 0, 1), (8, 0, 2), (9, 2, 1), (10, 3, 2)];
     let (code, a, b) = ways.into_iter().min_by_key(|w| plans[w.1].cost + plans[w.2].cost).unwrap_or(ways[0]);
@@ -89,7 +89,7 @@ fn zig(v: i32) -> u32 {
     ((v << 1) ^ (v >> 31)) as u32
 }
 
-fn plan(c: &[i32]) -> Plan {
+fn plan(c: &[i32], wide: u64) -> Plan {
     // What is left when each moment is guessed from up to four before it.
     let mut rest = c.to_vec();
     let mut best: Option<(u64, usize, Vec<i32>)> = None;
@@ -103,9 +103,9 @@ fn plan(c: &[i32]) -> Plan {
         }
     }
     let (_, order, rest) = best.unwrap_or_default();
-    let mut out = Plan { order, parts: 0, small: Vec::new(), rest, cost: c.len() as u64 * 17 };
+    let mut out = Plan { order, parts: 0, small: Vec::new(), rest, cost: c.len() as u64 * wide };
     for parts in 0..=4u32 {
-        if c.len() % (1 << parts) != 0 || c.len() >> parts <= 4 {
+        if !c.len().is_multiple_of(1 << parts) || c.len() >> parts <= 4 {
             break;
         }
         let long = c.len() >> parts;
@@ -132,7 +132,7 @@ fn channel(o: &mut Bits, c: &[i32], p: &Plan, wide: u32) {
         o.put(0, 8);
         return put(o, c[0]);
     }
-    if p.small.is_empty() || p.cost > c.len() as u64 * wide as u64 {
+    if p.small.is_empty() {
         o.put(2, 8);
         return c.iter().for_each(|v| put(o, *v));
     }
