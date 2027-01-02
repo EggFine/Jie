@@ -148,21 +148,17 @@ pub fn drag(from: HWND, f: &Path, small: &Image) -> Result<bool> {
         // A program in the background only hears of the mouse above its own windows, and the
         // system takes that for a drag given up.
         let front = GetForegroundWindow();
-        let (me, other) = (GetCurrentThreadId(), GetWindowThreadProcessId(front, None));
-        let joined = way == "join" && AttachThreadInput(me, other, true).as_bool();
-        if way != "join" {
+        if way != "plain" {
             let _ = SetForegroundWindow(from);
         }
         #[cfg(debug_assertions)]
-        eprintln!("hand: front {front:?} now {:?} joined {joined}", GetForegroundWindow());
+        eprintln!("hand: front {front:?} now {:?}", GetForegroundWindow());
         let _ = ReleaseCapture();
         let mut done = DROPEFFECT_NONE;
         let r = DoDragDrop(&data, &IDropSource::from(Hand), DROPEFFECT_COPY, &mut done);
         #[cfg(debug_assertions)]
         eprintln!("hand: {way} {r:?} {done:?} left {:x} {:x}", GetKeyState(1), GetAsyncKeyState(1));
-        if joined {
-            let _ = AttachThreadInput(me, other, false);
-        } else if done == DROPEFFECT_NONE {
+        if done == DROPEFFECT_NONE {
             let _ = SetForegroundWindow(front);
         }
         r.ok()?;

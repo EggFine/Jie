@@ -17,7 +17,7 @@ $n = Start-Process notepad "$PWD\note.txt" -PassThru; Wait-Ms 2500; $n.Refresh()
 New-Item -Force -ItemType Directory drop | Out-Null; Remove-Item drop\* -ErrorAction SilentlyContinue
 
 "== dragging out, in two ways"
-foreach ($way in 'front', 'join') {
+foreach ($way in 'plain', 'front') {
   $env:JIE_DRAG = $way; Setup 'thumb = 20'; $p = Jie; Wait-Ms 1500
   Tell shot; Wait-Ms 900; Drag 80 100 740 430; Tap 0x0D; Wait-Ms 1200
   if (!$e) { Start-Process explorer "$PWD\drop"; Wait-Ms 3000; $e = (New-Object -ComObject Shell.Application).Windows() | Select-Object -Last 1; if ($e) { $e.Left = 60; $e.Top = 60; $e.Width = 560; $e.Height = 420 }; Wait-Ms 500 }

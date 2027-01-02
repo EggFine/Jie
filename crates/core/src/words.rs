@@ -178,6 +178,29 @@ pub fn in_rows(mut pieces: Vec<Row>) -> Vec<Row> {
     out
 }
 
+/// The same picture read twice: first by one that knows Chinese, then by one that knows the
+/// letters of the west. Each is believed where it is at home.
+pub fn best_of(chinese: Vec<Row>, latin: Vec<Row>) -> Vec<Row> {
+    let same = |a: &Row, b: &Row| {
+        let (y, x) = ((a.r.center().y - b.r.center().y).abs(), a.r.right().min(b.r.right()) - a.r.x.max(b.r.x));
+        y < a.r.h.min(b.r.h) / 2 && x > a.r.w.min(b.r.w) / 2
+    };
+    let eastern = |r: &Row| r.text.chars().any(|c| matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x9FFF | 0xAC00..=0xD7AF));
+    let (keep, rest): (Vec<Row>, Vec<Row>) = chinese.into_iter().partition(eastern);
+    let mut out: Vec<Row> = latin.into_iter().filter(|l| !keep.iter().any(|k| same(k, l))).collect();
+    // What only the first one saw, or saw more of.
+    for r in rest {
+        let better: Vec<usize> = (0..out.len()).filter(|i| same(&out[*i], &r)).collect();
+        let wide = better.iter().map(|i| out[*i].r.w).sum::<i32>();
+        if r.r.w > wide * 5 / 4 {
+            better.iter().rev().for_each(|i| _ = out.remove(*i));
+            out.push(r);
+        }
+    }
+    out.extend(keep);
+    out
+}
+
 /// A place in the text: row and byte.
 pub type Spot = (usize, usize);
 

@@ -18,7 +18,7 @@ function Wait-Ms($n) { Start-Sleep -Milliseconds $n }
 function Move-To($x, $y) { [U]::SetCursorPos($x, $y) | Out-Null; [U]::mouse_event(1, 1, 0, 0, 0); [U]::mouse_event(1, -1, 0, 0, 0); Wait-Ms 40 }
 function Click($x, $y, [switch]$right) { Move-To $x $y; if ($right) { [U]::mouse_event(8,0,0,0,0); [U]::mouse_event(16,0,0,0,0) } else { [U]::mouse_event(2,0,0,0,0); Wait-Ms 30; [U]::mouse_event(4,0,0,0,0) }; Wait-Ms 150 }
 function Drag($a, $b, $c, $d) { Move-To $a $b; [U]::mouse_event(2,0,0,0,0); Wait-Ms 40; foreach ($i in 1..8) { Move-To ($a + ($c-$a)*$i/8) ($b + ($d-$b)*$i/8) }; [U]::mouse_event(4,0,0,0,0); Wait-Ms 200 }
-function Tap($keys) { foreach ($k in $keys) { [U]::keybd_event($k,0,0,0) }; Wait-Ms 30; foreach ($k in $keys[($keys.Count-1)..0]) { [U]::keybd_event($k,0,2,0) }; Wait-Ms 200 }
+function Tap($keys) { $keys = @($keys); foreach ($k in $keys) { [U]::keybd_event($k,0,0,0) }; Wait-Ms 30; foreach ($k in $keys[($keys.Count-1)..0]) { [U]::keybd_event($k,0,2,0) }; Wait-Ms 200 }
 function Front { $s = New-Object Text.StringBuilder 200; [U]::GetClassName([U]::GetForegroundWindow(), $s, 200) | Out-Null; "$s" }
 $quality = 70; $widest = 1280
 function Show-Picture($img, $name) {
