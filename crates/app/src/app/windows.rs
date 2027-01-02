@@ -212,7 +212,8 @@ impl App {
             let t = store::time_of(i.id);
             (i, day(&t), format!("{:02}:{:02}", t[3], t[4]))
         };
-        history::list().into_iter().map(one).collect()
+        // A recording that somebody moved or deleted is not there to be opened.
+        history::list().into_iter().filter(|i| i.film.is_empty() || Path::new(&i.film).exists()).map(one).collect()
     }
 
     pub(super) fn open_gallery(&mut self, b: &mut dyn Backend) {
@@ -305,6 +306,12 @@ impl App {
                     return self.gallery_input(b, Input::Text(t));
                 }
             }
+            Some(Want::Drag(id)) if g.view.film(id).is_some() => {
+                let (win, film) = (g.id, g.view.film(id).unwrap_or_default());
+                let small = g.view.small.get(&id).cloned().flatten().unwrap_or_else(|| Image::filled(64, 48, 0xFF20_2428));
+                b.drag_out(win, &film, &small);
+                return;
+            }
             Some(Want::Drag(id)) => {
                 let win = g.id;
                 if let Ok(book) = history::load(id)
@@ -336,6 +343,27 @@ impl App {
                 g.view.remove(id);
             }
             return self.paint_gallery(b);
+        }
+        if let Some(f) = self.gallery.as_ref().and_then(|g| g.view.film(id)) {
+            match d {
+                Deed::Edit => {
+                    self.close_gallery(b);
+                    self.open_cutter(b, f, About::default(), None, false);
+                }
+                Deed::Copy => {
+                    let ok = b.copy_file(&f).is_ok();
+                    self.copied |= ok;
+                    self.gallery_note(b, if ok { tr("已复制", "Copied") } else { tr("复制失败", "Copy failed") });
+                }
+                Deed::Save => f.parent().into_iter().for_each(|d| b.open_file(d)),
+                Deed::Share => {
+                    if let Some(g) = &self.gallery {
+                        b.share(g.id, &f);
+                    }
+                }
+                Deed::Pin | Deed::Delete => {}
+            }
+            return;
         }
         let book = match history::load(id) {
             Ok(k) => k,

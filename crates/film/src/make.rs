@@ -169,6 +169,11 @@ impl Sound {
             (_, None, None) => first.map(|t| (t, c.system)).into_iter().collect(),
             (_, s, m) => s.map(|t| (t, c.system)).into_iter().chain(m.map(|t| (t, c.mic))).collect(),
         };
+        Sound::of(film, c, kit, picked)
+    }
+
+    /// These tracks, each as loud as it says.
+    fn of(film: &Film, c: &Cut, kit: &dyn Kit, picked: Vec<(usize, u32)>) -> Result<Option<Sound>> {
         let moments = |ms: u64| ms * RATE as u64 / 1000;
         let (from, to) = (moments(c.from), moments(c.to));
         let voices = picked.into_iter().filter(|p| p.1 > 0).map(|(t, loud)| Voice::new(film, t, from, loud, kit)).collect::<Result<Vec<_>>>()?;
@@ -298,6 +303,21 @@ fn even(v: f32) -> i32 {
     ((v / 2.0).round() as i32 * 2).max(2)
 }
 
+/// The whole film again with sound that every player knows, if it has not got that yet and
+/// this computer can make it. Says whether anything was written.
+pub fn known_sound(film: &mut Film, kit: &dyn Kit, to: &Path) -> Result<bool> {
+    let sounds: Vec<Codec> = film.tracks.iter().filter(|t| t.size.1 == 0).map(|t| t.codec).collect();
+    let Some(picture) = film.tracks.iter().position(|t| t.size.1 > 0).filter(|_| !sounds.is_empty()) else { return Ok(false) };
+    let known = kit.press()?.track().map(|t| t.codec);
+    if sounds.iter().all(|s| Some(*s) == known) {
+        return Ok(false);
+    }
+    let long = film.tracks.iter().enumerate().map(|(i, t)| film.long(i) * 1000 / t.rate as u64).max().unwrap_or(0);
+    let hevc = film.tracks[picture].codec == Codec::Hevc;
+    let c = Cut { from: 0, to: long, crop: None, speed: 100, system: 100, mic: 100, scale: 100, kind: Kind::Film { hevc }, fps: 60, most: None };
+    copy(film, &c, &|_, _| None, picture, kit, to)
+}
+
 /// Make it. False if it was told to stop.
 pub fn make(film: &mut Film, c: &Cut, kit: &dyn Kit, dress: Dress, to: &Path, tell: Tell) -> Result<bool> {
     let picture = film.tracks.iter().position(|t| t.size.1 > 0);
@@ -390,16 +410,24 @@ fn copy(film: &mut Film, c: &Cut, dress: Dress, picture: usize, kit: &dyn Kit, t
     // Sound can stay as it is too, unless its loudness changes or few players know it.
     let sounds: Vec<usize> = (0..film.tracks.len()).filter(|i| film.tracks[*i].size.1 == 0).collect();
     let press = if sounds.is_empty() { None } else { Some(kit.press()?) };
-    let keep = c.system == 100
-        && c.mic == 100
-        && press.as_ref().and_then(|p| p.track()).is_none_or(|p| sounds.iter().all(|i| film.tracks[*i].codec == p.codec));
-    let mut line = None;
+    let same = c.system == 100 && c.mic == 100;
+    let keep = same && press.as_ref().and_then(|p| p.track()).is_none_or(|p| sounds.iter().all(|i| film.tracks[*i].codec == p.codec));
+    let mut lines = Vec::new();
     let mut tracks = vec![film.tracks[picture].clone()];
+    let line = |sound| -> Result<Line> { Ok(Line { sound, press: kit.press()?, wait: Vec::new(), blocks: 0, over: false }) };
     if keep {
         tracks.extend(sounds.iter().map(|i| film.tracks[*i].clone()));
-    } else if let (Some(sound), Some(press)) = (Sound::new(film, c, kit)?, press) {
-        tracks.extend(press.track());
-        line = Some(Line { sound, press, wait: Vec::new(), blocks: 0, over: false });
+    } else if same {
+        // Each in a track of its own, as before.
+        for i in &sounds {
+            let l = line(Sound::of(film, c, kit, vec![(*i, 100)])?.ok_or("no sound")?)?;
+            tracks.extend(l.press.track().map(|t| Track { name: film.tracks[*i].name, ..t }));
+            lines.push(l);
+        }
+    } else if let Some(sound) = Sound::new(film, c, kit)? {
+        let l = line(sound)?;
+        tracks.extend(l.press.track());
+        lines.push(l);
     }
     let mut out = Writer::new(File::create(to)?, tracks, false)?;
     let mut next: Vec<usize> = sounds.iter().map(|i| film.at(*i, start * film.tracks[*i].rate as u64 / TICKS as u64)).collect();
@@ -407,9 +435,9 @@ fn copy(film: &mut Film, c: &Cut, dress: Dress, picture: usize, kit: &dyn Kit, t
         let at = place.at - start;
         out.push(Sample { track: 0, at, key: place.key, data: film.data(picture, p)? })?;
         let until = if p + 1 == k + n { end - start } else { at };
-        if let Some(l) = &mut line {
+        for (i, l) in lines.iter_mut().enumerate() {
             let mut s = Vec::new();
-            l.until(film, if p + 1 == k + n { u64::MAX } else { until * RATE as u64 / TICKS as u64 }, 1, &mut s)?;
+            l.until(film, if p + 1 == k + n { u64::MAX } else { until * RATE as u64 / TICKS as u64 }, i + 1, &mut s)?;
             s.into_iter().try_for_each(|s| out.push(s))?;
         }
         for (i, t) in sounds.iter().enumerate().filter(|_| keep) {

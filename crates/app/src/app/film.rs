@@ -477,14 +477,14 @@ impl App {
                 self.tell(b, Icon::Close, &text);
             }
             "end" if f.recorder.as_mut().is_some_and(|r| !matches!(r.0.try_wait(), Ok(None))) => {
-                let file = f.file.clone();
+                let (file, about, area) = (f.file.clone(), f.about.clone(), f.area);
                 self.close_film(b);
-                let text = if file.exists() {
-                    tr("录制意外停了，录到的部分已经存好", "The recording stopped by itself; what there was is saved")
+                if file.exists() {
+                    self.film_done(b, file, about, Some(area));
+                    self.tell(b, Icon::Close, tr("录制意外停了，录到的部分已经存好", "The recording stopped by itself; what there was is saved"));
                 } else {
-                    tr("录制意外停了", "The recording stopped by itself")
-                };
-                self.tell(b, Icon::Close, text);
+                    self.tell(b, Icon::Close, tr("录制意外停了", "The recording stopped by itself"));
+                }
             }
             "down" => {
                 if let (Some(x), Some(y), Some(o)) = (n.next(), n.next(), n.next())
@@ -512,7 +512,7 @@ impl App {
     }
 
     fn film_done(&mut self, b: &mut dyn Backend, file: PathBuf, about: About, area: Option<Rect>) {
-        self.open_cutter(b, file, about, area);
+        self.open_cutter(b, file, about, area, true);
     }
 
     // ---- over the picture --------------------------------------------------------------------------

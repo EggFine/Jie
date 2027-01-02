@@ -28,6 +28,8 @@ pub struct Cutting {
     made: Option<(jie_core::cutter::Choice, PathBuf)>,
     /// Pressed once already.
     sure: bool,
+    /// Just recorded, and not in the history yet.
+    new: bool,
 }
 
 /// What the two processes say.
@@ -104,7 +106,7 @@ impl App {
         ["mp4", "mov", "m4a"].contains(&ext.as_str())
     }
 
-    pub(super) fn open_cutter(&mut self, b: &mut dyn Backend, file: PathBuf, about: About, area: Option<Rect>) {
+    pub(super) fn open_cutter(&mut self, b: &mut dyn Backend, file: PathBuf, about: About, area: Option<Rect>, fresh: bool) {
         self.close_cutter(b);
         self.apply_look();
         let bytes = std::fs::metadata(&file).map_or(0, |m| m.len());
@@ -145,6 +147,7 @@ impl App {
             then: Want::Save,
             made: None,
             sure: false,
+            new: fresh,
         });
         self.hear_cutter(b, number, from, false);
         let (tx, wake) = (self.found.0.clone(), b.waker());
@@ -188,9 +191,18 @@ impl App {
                 let v = &mut k.win.view;
                 // While something is pulled the place on the line stays with the pointer.
                 let playing = v.playing;
+                let first = (at.is_some() && std::mem::take(&mut k.new)).then(|| img.clone());
                 v.show(at.filter(|_| playing), img);
                 if at.is_some() && std::mem::take(&mut k.more) {
                     k.look();
+                }
+                if let Some(pic) = first {
+                    let (v, file, about) = (&k.win.view, k.file.display().to_string(), k.about.clone());
+                    let scale = (v.scale * 100.0) as u16;
+                    let info = Info { id: history::new_id(), w: v.film.0, h: v.film.1, scale, film: file, long: v.long, ..Info::default() };
+                    let info = Info { app: about.app.clone(), title: about.title.clone(), ..info };
+                    let books = Arc::new(vec![Book { info, pic: pic.clone(), marks: String::new(), under: None }]);
+                    self.keep(b, &Done { pic, pics: Vec::new(), books, about });
                 }
             }
             CutNews::Small(i, img) => {

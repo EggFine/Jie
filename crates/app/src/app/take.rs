@@ -54,6 +54,21 @@ fn tone() -> std::sync::mpsc::Receiver<take::Heard> {
     rx
 }
 
+/// Sound goes in as it is where the system has no encoder at hand; once there is time, it
+/// gets the form that every player knows.
+fn finish(f: &std::path::Path) {
+    let part = f.with_extension("part");
+    let go = || -> Result<bool> {
+        let mut film = jie_film::read::Film::open(std::fs::File::open(f)?)?;
+        jie_film::make::known_sound(&mut film, &crate::platform::Lent, &part)
+    };
+    match go() {
+        Ok(true) => drop(std::fs::rename(&part, f)),
+        // What was recorded stays as it is.
+        _ => drop(std::fs::remove_file(&part)),
+    }
+}
+
 /// `take AREA FPS FLAGS FILE [LAST-SECONDS]`
 pub fn serve(words: &[&str]) -> Result<()> {
     let [area, fps, flags, file, last @ ..] = words else { return Err("nothing to record".into()) };
@@ -68,6 +83,9 @@ pub fn serve(words: &[&str]) -> Result<()> {
         }
     });
     let mut tell = |s: &str| {
+        if let Some(("done" | "saved", f)) = s.split_once(' ') {
+            finish(std::path::Path::new(f));
+        }
         let mut o = std::io::stdout().lock();
         let _ = writeln!(o, "{s}");
         let _ = o.flush();

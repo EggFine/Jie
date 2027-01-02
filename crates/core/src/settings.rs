@@ -4,6 +4,7 @@
 use crate::canvas::{Canvas, Path, mix, with_alpha};
 use crate::config::{Choice, Config, Hotkey, JOBS, Job, name_file};
 use crate::field::{Field, Typed};
+use crate::film::LASTS;
 use crate::formats::{FORMATS, Format};
 use crate::geom::{Point, Rect, pt, rect};
 use crate::image::Image;
@@ -20,12 +21,13 @@ pub enum Page {
     Keys,
     Shot,
     Look,
+    Film,
     Save,
     History,
     General,
 }
 
-const PAGES: [Page; 6] = [Page::Keys, Page::Shot, Page::Look, Page::Save, Page::History, Page::General];
+const PAGES: [Page; 7] = [Page::Keys, Page::Shot, Page::Look, Page::Film, Page::Save, Page::History, Page::General];
 
 impl Page {
     fn name(self) -> &'static str {
@@ -34,6 +36,7 @@ impl Page {
             Page::Keys => tr("快捷键", "Shortcuts"),
             Page::Shot => tr("截图", "Capture"),
             Page::Look => tr("美化", "Looks"),
+            Page::Film => tr("录屏", "Recording"),
             Page::Save => tr("保存", "Saving"),
             Page::History => tr("历史", "History"),
             Page::General => tr("通用", "General"),
@@ -45,6 +48,7 @@ impl Page {
             Page::Welcome | Page::Keys => Icon::Number,
             Page::Shot => Icon::Camera,
             Page::Look => Icon::Picture,
+            Page::Film => Icon::Film,
             Page::Save => Icon::Save,
             Page::History => Icon::History,
             Page::General => Icon::Sliders,
@@ -70,6 +74,13 @@ pub enum What {
     Caption,
     Presets,
     SavePreset,
+    FilmSpeed,
+    FilmCount,
+    FilmLast,
+    FilmClicks,
+    FilmKeys,
+    FilmPointer,
+    FilmHevc,
     Folder,
     Name,
     Words,
@@ -172,7 +183,7 @@ pub struct Settings {
 }
 
 const WIDE: f32 = 760.0;
-const TALL: f32 = 560.0;
+const TALL: f32 = 584.0;
 const SIDE: f32 = 156.0;
 const ROW: f32 = 48.0;
 const TOP: f32 = 58.0;
@@ -188,6 +199,8 @@ const WORDS: [(&str, &str, &str); 6] = [
     ("{w}x{h}", "大小", "Size"),
     ("/", "分文件夹", "Folder"),
 ];
+const RATES: [u8; 4] = [15, 24, 30, 60];
+const COUNTS: [u8; 4] = [0, 3, 5, 10];
 const SIZES: [u32; 4] = [512, 2048, 10240, 0];
 
 impl Settings {
@@ -310,6 +323,38 @@ impl Settings {
                     v.push(l(What::Presets, tr("预设", "Presets"), "", Ctl::Presets));
                 }
                 v
+            }
+            Page::Film => {
+                let k = &c.film;
+                let some = |all: &[u8], now: u8, none: &str, unit: &str| {
+                    Ctl::Pick(all.iter().map(|n| (if *n == 0 { none.into() } else { format!("{n}{unit}") }, now == *n)).collect())
+                };
+                let off = tr("不要", "Off");
+                let secs = tr(" 秒", " s");
+                vec![
+                    l(What::FilmSpeed, tr("每秒几帧", "Pictures a second"), "", some(&RATES, k.fps, off, "")),
+                    l(What::FilmCount, tr("开始前倒数", "Count down before it begins"), "", some(&COUNTS, k.count, off, secs)),
+                    l(
+                        What::FilmLast,
+                        tr("随时能存下刚过去的", "Always able to save the last"),
+                        tr("从你第一次按那个快捷键算起，只放在内存里", "From the first press of its shortcut on, in memory only"),
+                        some(&LASTS[1..], k.last, off, secs),
+                    ),
+                    l(What::FilmClicks, tr("点击的地方画圈", "Rings at clicks"), "", Ctl::Toggle(k.clicks)),
+                    l(
+                        What::FilmKeys,
+                        tr("显示按了什么键", "Show the keys I press"),
+                        tr("打密码时不显示", "Never while a password is typed"),
+                        Ctl::Toggle(k.keys),
+                    ),
+                    l(What::FilmPointer, tr("录进鼠标", "Mouse pointer in the picture"), "", Ctl::Toggle(k.pointer)),
+                    l(
+                        What::FilmHevc,
+                        tr("录成 HEVC", "Record as HEVC"),
+                        tr("画面动得多时更小，旧电脑和网页可能放不了", "Smaller where much moves; old computers and web pages may not play it"),
+                        Ctl::Toggle(k.hevc),
+                    ),
+                ]
             }
             Page::Save => {
                 let sample = name_file(&c.name, [2027, 1, 31, 14, 5, 9], tr("浏览器", "Browser"), tr("窗口标题", "Window title"), (1280, 720));
@@ -446,6 +491,8 @@ impl Settings {
         let top = TOP + if self.page == Page::Look { 128.0 } else { 0.0 };
         let h = match self.page {
             Page::Look => 42.0,
+            // As many as there are have to fit.
+            Page::Keys => ((TALL - TOP - 40.0) / (JOBS.len() + 1) as f32).min(ROW),
             _ => ROW,
         };
         rect(self.u(SIDE + 24.0), self.u(top + i as f32 * h), self.u(WIDE - SIDE - 48.0), self.u(h))
@@ -787,6 +834,13 @@ impl Settings {
                 self.fields[0].set(&format!("{now}{gap}{word}"));
                 return self.field_changed(0);
             }
+            What::FilmSpeed => c.film.fps = RATES[n],
+            What::FilmCount => c.film.count = COUNTS[n],
+            What::FilmLast => c.film.last = LASTS[n + 1],
+            What::FilmClicks => c.film.clicks ^= true,
+            What::FilmKeys => c.film.keys ^= true,
+            What::FilmPointer => c.film.pointer ^= true,
+            What::FilmHevc => c.film.hevc ^= true,
             What::Folder => return if n == 0 { Wish::OpenFolder } else { Wish::Folder },
             What::Format => c.format = self.formats[n],
             What::Half => c.half ^= true,

@@ -4,6 +4,7 @@
 use super::Lent;
 use jie_film::cut::Rate;
 use jie_film::make::Kit;
+use jie_film::mp4::Sample;
 use jie_film::take::RATE;
 
 /// Flat colours that change from picture to picture, and a sharp edge that moves.
@@ -71,6 +72,14 @@ pub fn sound() {
     println!("{} blocks gave {} packets, {} of them early", blocks, parts.len(), p.early());
     let parts: Vec<_> = parts.into_iter().skip(p.early()).collect();
     assert!(parts.len() >= blocks);
+    if let Some(d) = std::env::var_os("JIE_OUT") {
+        let file = std::fs::File::create(std::path::Path::new(&d).join("beep.m4a")).unwrap();
+        let mut film = jie_film::mp4::Writer::new(file, vec![p.track().unwrap()], false).unwrap();
+        for (i, d) in parts.iter().enumerate() {
+            film.push(Sample { track: 0, at: (i * n) as u64, key: true, data: d.clone() }).unwrap();
+        }
+        film.finish().unwrap();
+    }
     let mut s = Lent.play(&p.track().unwrap()).unwrap();
     let mut out = Vec::new();
     for d in &parts {

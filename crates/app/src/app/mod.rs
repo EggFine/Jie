@@ -467,7 +467,7 @@ impl App {
         if !a.files.is_empty() {
             for f in &a.files {
                 if Self::is_film(f) {
-                    self.open_cutter(b, f.clone(), About::default(), None);
+                    self.open_cutter(b, f.clone(), About::default(), None, false);
                     continue;
                 }
                 match apart::open(f) {
@@ -740,7 +740,7 @@ impl App {
         self.spawn(move || {
             let t = std::time::Instant::now();
             for k in books.iter() {
-                let words = if c.find_text { apart::read(&k.pic).text() } else { String::new() };
+                let words = if c.find_text && k.info.film.is_empty() { apart::read(&k.pic).text() } else { String::new() };
                 let stored = if words.is_empty() {
                     history::add(k, &c)
                 } else {

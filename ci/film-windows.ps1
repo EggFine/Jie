@@ -7,6 +7,7 @@ function Take($area, $fps, $flags, $file, $last, $orders, [scriptblock]$between)
   $i.UseShellExecute = $false; $i.RedirectStandardInput = $true; $i.RedirectStandardOutput = $true; $i.RedirectStandardError = $true; $i.WorkingDirectory = "$PWD"
   $p = [Diagnostics.Process]::Start($i); $o = $p.StandardOutput.ReadToEndAsync(); $e = $p.StandardError.ReadToEndAsync()
   $t = Get-Date; if ($between) { Wait-Ms 800; & $between $p; "between took $([int]((Get-Date) - $t).TotalMilliseconds) ms" }
+  $p.StandardInput.WriteLine('') # PowerShell puts a byte order mark before its first words
   for ($k = 0; $k -lt $orders.Count; $k += 2) { Wait-Ms $orders[$k]; $p.StandardInput.WriteLine($orders[$k + 1]) }
   if (!$p.WaitForExit(15000)) { 'did not end'; $p.Kill() }
   $l = $o.Result -split "`r?`n" | Where-Object { $_ }; $l | Where-Object { $_ -notmatch '^at ' }; $l | Where-Object { $_ -match '^at ' } | Select-Object -Last 1; $e.Result -split "`r?`n" | Select-Object -First 6
@@ -19,6 +20,8 @@ public static class V { [DllImport("user32.dll")] public static extern IntPtr Fi
 $w = [U]::GetForegroundWindow(); [U]::MoveWindow($w, 60, 60, 700, 450, $true) | Out-Null; Wait-Ms 500; Look 'before'
 "== the picture, and beeps"
 $env:JIE_TONE = 1; Take '60 60 640 360' 30 '-p' 'one.mp4' '' @(3000, 'stop') { Move-To 200 200; Wait-Ms 300; Move-To 300 250; Wait-Ms 300; Move-To 420 300 }; $env:JIE_TONE = $null; Show-File 'one.mp4'
+"== sound, to be looked at elsewhere"
+if (Test-Path beep.m4a) { Show-File 'beep.m4a' }
 "== what it can become"
 (& $exe --apart zh outs | Out-String).Trim()
 function Make($to, $choice) {

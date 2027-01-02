@@ -9,6 +9,7 @@ use crate::shelf::Info;
 use crate::text::Fonts;
 use crate::ui::{ACCENT, Icon, icon, theme, tr};
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 /// Something to press.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -173,8 +174,18 @@ impl Gallery {
         self.places().0.get(n).map(|r| r.offset(0, self.u(TOP) - self.scroll))
     }
 
-    fn deeds(&self, cell: Rect) -> Vec<(Deed, Icon, Rect, &'static str)> {
+    /// Where the recording of this number lies, if it is one.
+    pub fn film(&self, id: u64) -> Option<PathBuf> {
+        self.all.iter().find(|i| i.0.id == id).map(|i| &i.0.film).filter(|f| !f.is_empty()).map(PathBuf::from)
+    }
+
+    fn is_film(&self, n: usize) -> bool {
+        self.shown.get(n).is_some_and(|i| !self.all[*i].0.film.is_empty())
+    }
+
+    fn deeds(&self, n: usize, cell: Rect) -> Vec<(Deed, Icon, Rect, &'static str)> {
         let f = self.frame(cell);
+        let film = self.is_film(n);
         let mut all = vec![
             (Deed::Edit, Icon::Pen, tr("接着画", "Draw on it")),
             (Deed::Copy, Icon::Copy, tr("复制", "Copy")),
@@ -183,7 +194,12 @@ impl Gallery {
             (Deed::Share, Icon::Share, tr("分享", "Share")),
             (Deed::Delete, Icon::Trash, tr("删掉", "Delete")),
         ];
-        all.retain(|d| d.0 != Deed::Share || self.can_share);
+        if film {
+            all[0] = (Deed::Edit, Icon::Play, tr("打开，剪一剪", "Open and cut it"));
+            all[3] = (Deed::Save, Icon::Folder, tr("打开所在的文件夹", "Show it in its folder"));
+            all[5].2 = tr("从历史里拿掉，录像文件还在", "Take it out of the history; the file stays");
+        }
+        all.retain(|d| (d.0 != Deed::Share || self.can_share) && !(film && d.0 == Deed::Pin));
         let b = self.u(28.0);
         let x = f.center().x - all.len() as i32 * b / 2;
         let y = f.bottom() - b - self.u(8.0);
@@ -226,7 +242,7 @@ impl Gallery {
         let n = self.places().0.iter().position(|r| r.contains(q))?;
         let cell = self.cell(n)?;
         if matches!(self.hover, Some(Spot::Pic(m) | Spot::Do(m, _)) if m == n)
-            && let Some(d) = self.deeds(cell).iter().find(|d| d.2.contains(p))
+            && let Some(d) = self.deeds(n, cell).iter().find(|d| d.2.contains(p))
         {
             return Some(Spot::Do(n, d.0));
         }
@@ -500,12 +516,22 @@ impl Gallery {
         let name = [info.title.as_str(), info.app.as_str(), tr("桌面", "Desktop")].into_iter().find(|n| !n.is_empty()).unwrap_or_default();
         let w = (cell.w - self.u(24.0)) as f32;
         f.put(c, &f.fit(name, w, 12.5 * s), (fr.x + self.u(2.0)) as f32, fr.bottom() + self.u(3.0), 12.5 * s, t.text);
-        let more = format!("{time}  {} × {}", info.w, info.h);
+        let more = if info.film.is_empty() {
+            format!("{time}  {} × {}", info.w, info.h)
+        } else {
+            let text = crate::film::clock(info.long);
+            let w = f.width(&text, 11.5 * s) as i32 + self.u(28.0);
+            let b = rect(fr.x + self.u(8.0), fr.y + self.u(8.0), w, self.u(20.0));
+            c.fill_rrect(b, 6.0 * s, 0xB0000000);
+            icon(c, Icon::Play, rect(b.x + self.u(4.0), b.y, self.u(14.0), b.h), self.u(13.0), 0xFFFF_FFFF);
+            f.put(c, &text, (b.x + self.u(20.0)) as f32, b.y + (b.h - f.metrics(11.5 * s).1 as i32) / 2, 11.5 * s, 0xFFFF_FFFF);
+            format!("{time}  {} × {}", info.w, info.h)
+        };
         f.put(c, &more, (fr.x + self.u(2.0)) as f32, fr.bottom() + self.u(19.0), 11.5 * s, t.faint);
         if !hot {
             return;
         }
-        let deeds = self.deeds(cell);
+        let deeds = self.deeds(n, cell);
         let bed = deeds.iter().fold(Rect::EMPTY, |a, d| a.union(&d.2)).grow(self.u(3.0));
         c.fill_rrect(bed, 8.0 * s, with_alpha(t.panel, 244));
         c.stroke_rrect(bed, 8.0 * s, 1.0, t.line);
@@ -576,7 +602,7 @@ mod tests {
         let mut g = some(5);
         let p = g.cell(1).unwrap().center();
         g.input(&Input::Move(p, m), &f);
-        let d = g.deeds(g.cell(1).unwrap())[1].2.center();
+        let d = g.deeds(1, g.cell(1).unwrap())[1].2.center();
         g.input(&Input::Move(d, m), &f);
         let down = |at, clicks| Input::Down { at, button: Button::Left, clicks, mods: m };
         assert_eq!(g.input(&down(d, 1), &f), Some(Want::Do(999, Deed::Copy)));

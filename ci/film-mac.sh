@@ -9,6 +9,7 @@ busy() { local e=$((SECONDS + $1)); while [ $SECONDS -lt $e ]; do cliclick "t:nu
 # take SECONDS AREA FPS FLAGS FILE : ORDERS...
 echo "== the picture, and beeps"
 (sleep 4; echo stop) | JIE_TONE=1 "$J" --apart zh take "60 60 640 360" 30 -p one.mp4 > out.txt 2> err.txt & P=$!; sleep 1; cliclick m:200,200 w:300 m:300,250 w:300 m:420,300 w:300; busy 2; wait $P; tail -2 out.txt; head -5 err.txt; file one.mp4
+[ -e beep.m4a ] && file beep.m4a
 echo "== what it can become"
 "$J" --apart zh outs < /dev/null; echo
 make() { local t=$(python3 -c 'import time; print(time.time())'); sleep 30 | "$J" --apart zh make one.mp4 "$1" "$2" "back 12 50 40 auto 0" 1 4282409089 "" | grep -v '^at' & local p=$!; while ! [ -e "$1" ] && kill -0 $p 2>/dev/null; do sleep 0.05; done; python3 -c "import time; print('$1', round(time.time() - $t, 2), 's')"; ls -l "$1" | awk '{print $5}'; }
