@@ -258,6 +258,16 @@ impl Fonts {
     }
 
     /// Single line centred inside `r`.
+    /// Cut short with an ellipsis where it would be wider than `w`.
+    pub fn fit(&self, text: &str, w: f32, px: f32) -> String {
+        if self.width(text, px) <= w {
+            return text.to_string();
+        }
+        let l = self.line(text, px);
+        let end = l.glyphs.iter().find(|g| g.x + g.advance > w - px).map_or(text.len(), |g| g.at);
+        format!("{}…", &text[..end])
+    }
+
     pub fn put_centered(&self, c: &mut Canvas, text: &str, r: Rect, px: f32, color: Color) {
         let l = self.line(text, px);
         let (base, h) = self.metrics(px);

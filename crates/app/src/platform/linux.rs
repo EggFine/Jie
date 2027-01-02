@@ -3,11 +3,13 @@
 use super::Result;
 use crate::store::home;
 use jie_core::codec::{Effort, encode_png};
+use jie_core::formats::Format;
 use jie_core::geom::{Rect, rect};
 use jie_core::image::Image;
 use jie_core::input::Key;
 use jie_core::text::Fonts;
 use jie_core::ui::tr;
+use jie_core::words::Row;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -82,6 +84,222 @@ pub fn open_link(url: &str) {
     let _ = Command::new("xdg-open").arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
 }
 
+/// A path as part of an address.
+pub fn escape(path: &str) -> String {
+    path.bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// What a program answers, without its last line break.
+fn answer(prog: &str, args: &[&str]) -> Option<String> {
+    let o = Command::new(prog).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim_end().to_string())
+}
+
+fn on_path(prog: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(prog).is_file()))
+}
+
+/// Linux has no menu for sharing: the desktop asks which program should have it.
+pub fn share(f: &Path) {
+    if super::dbus::open_with(f).is_err() {
+        open_link(&f.display().to_string());
+    }
+}
+
+/// Every desktop keeps it somewhere else.
+pub fn wallpaper() -> Option<PathBuf> {
+    let desk = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_lowercase();
+    let file = |s: &str| {
+        let s = s.trim().trim_matches(['\'', '"']);
+        let p = PathBuf::from(super::dbus::unescape(s.strip_prefix("file://").unwrap_or(s)));
+        p.is_file().then_some(p)
+    };
+    let setting = |schema: &str, key: &str| file(&answer("gsettings", &["get", schema, key])?);
+    let cfg = std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home().join(".config"), PathBuf::from);
+    if desk.contains("kde") {
+        // The last one written is the one in use.
+        let text = std::fs::read_to_string(cfg.join("plasma-org.kde.plasma.desktop-appletsrc")).ok()?;
+        let f = text.lines().rev().find_map(|l| l.strip_prefix("Image="))?;
+        let p = PathBuf::from(f.strip_prefix("file://").unwrap_or(f));
+        if p.is_file() {
+            return Some(p);
+        }
+        // A package: the largest picture in it.
+        let all = std::fs::read_dir(p.join("contents/images")).ok()?;
+        return all.flatten().max_by_key(|e| e.metadata().map_or(0, |m| m.len())).map(|e| e.path());
+    }
+    if desk.contains("xfce") {
+        let all = answer("xfconf-query", &["-c", "xfce4-desktop", "-p", "/backdrop", "-lv"])?;
+        return all.lines().filter(|l| l.contains("last-image")).find_map(|l| file(l.split_once(' ')?.1));
+    }
+    let schema = [("cinnamon", "org.cinnamon.desktop.background"), ("mate", "org.mate.background"), ("gnome", "org.gnome.desktop.background")];
+    if let Some((_, s)) = schema.iter().find(|s| desk.contains(s.0)) {
+        if *s == "org.mate.background" {
+            return setting(s, "picture-filename");
+        }
+        let dark = is_dark().then(|| setting(s, "picture-uri-dark")).flatten();
+        return dark.or_else(|| setting(s, "picture-uri"));
+    }
+    // Small desktops leave it to a program of its own, which names the file when it starts.
+    for p in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Ok(line) = std::fs::read(p.path().join("cmdline")) else { continue };
+        let args: Vec<String> = line.split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+        if args[0].rsplit('/').next().is_some_and(|n| matches!(n, "swaybg" | "wbg" | "feh" | "xwallpaper"))
+            && let Some(f) = args[1..].iter().rev().find_map(|a| file(a))
+        {
+            return Some(f);
+        }
+    }
+    let text = std::fs::read_to_string(cfg.join("hypr/hyprpaper.conf")).or_else(|_| std::fs::read_to_string(home().join(".fehbg"))).ok()?;
+    text.split(['\n', ',', ' ', '=']).rev().find_map(file)
+}
+
+/// "Open with", the file managers' menus and `jie://` addresses, all in the user's own folder.
+pub fn file_menu(on: bool) -> Result<()> {
+    let data = std::env::var_os("XDG_DATA_HOME").map_or_else(|| home().join(".local/share"), PathBuf::from);
+    let name = tr("用 Jie 取字", "Copy text with Jie");
+    let exe = std::env::current_exe()?.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
+    let entry = format!(
+        "[Desktop Entry]\nType=Application\nName=Jie\nName[zh_CN]=截\nGenericName=Screenshot\nGenericName[zh_CN]=截图\nIcon=jie\n\
+         Categories=Graphics;Utility;\nExec=\"{exe}\" edit %f\n\
+         MimeType=image/png;image/jpeg;image/webp;image/tiff;image/bmp;image/gif;image/heif;image/avif;\nActions=read;pin;\n\n\
+         [Desktop Action read]\nName=Copy text\nName[zh_CN]=取字\nExec=\"{exe}\" ocr %F\n\n\
+         [Desktop Action pin]\nName=Pin to the screen\nName[zh_CN]=贴在屏幕上\nExec=\"{exe}\" pin %F\n"
+    );
+    let links = format!("[Desktop Entry]\nType=Application\nName=Jie\nNoDisplay=true\nExec=\"{exe}\" %u\nMimeType=x-scheme-handler/jie;\n");
+    let kde = format!(
+        "[Desktop Entry]\nType=Service\nMimeType=image/*;\nActions=read;\n\n\
+         [Desktop Action read]\nName=Copy text with Jie\nName[zh_CN]=用 Jie 取字\nExec=\"{exe}\" ocr %F\n"
+    );
+    let script = format!("#!/bin/sh\nexec \"{exe}\" ocr \"$@\"\n");
+    let svg = data.join("icons/hicolor/256x256/apps/jie.png");
+    let png = encode_png(&jie_core::panels::logo_image(256), Effort::Small)?;
+    let mut all: Vec<(PathBuf, Vec<u8>, bool)> = vec![
+        (data.join("applications/jie.desktop"), entry.into_bytes(), false),
+        (data.join("applications/jie-links.desktop"), links.into_bytes(), false),
+        (data.join("kio/servicemenus/jie.desktop"), kde.into_bytes(), true),
+        (svg, png, false),
+    ];
+    for fm in ["nautilus", "nemo", "caja"] {
+        if on_path(fm) || !on {
+            all.push((data.join(fm).join("scripts").join(name), script.clone().into_bytes(), true));
+        }
+    }
+    for (f, text, run) in all {
+        if on {
+            std::fs::create_dir_all(f.parent().unwrap())?;
+            std::fs::write(&f, text)?;
+            if run {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755))?;
+            }
+        } else if f.exists() {
+            std::fs::remove_file(f)?;
+        }
+    }
+    if on {
+        answer("xdg-mime", &["default", "jie-links.desktop", "x-scheme-handler/jie"]);
+    }
+    answer("update-desktop-database", &[&data.join("applications").display().to_string()]);
+    Ok(())
+}
+
+/// The picture library that comes with almost every desktop, if it is there.
+pub fn decode(f: &Path) -> Result<Image> {
+    use std::ffi::{CStr, CString, c_char, c_int, c_void};
+    type Ptr = *mut c_void;
+    unsafe {
+        let lib = libc::dlopen(c"libgdk_pixbuf-2.0.so.0".as_ptr(), libc::RTLD_NOW);
+        if lib.is_null() {
+            return Err(tr("打开这种图片要先装 gdk-pixbuf，PNG 不用", "Install gdk-pixbuf to open such pictures; PNG works without it").into());
+        }
+        let get = |name: &CStr| libc::dlsym(lib, name.as_ptr());
+        macro_rules! func {
+            ($name:literal, $t:ty) => {{
+                let p = get($name);
+                if p.is_null() {
+                    return Err("gdk-pixbuf is too old".into());
+                }
+                std::mem::transmute::<Ptr, $t>(p)
+            }};
+        }
+        let open = func!(c"gdk_pixbuf_new_from_file", extern "C" fn(*const c_char, *mut Ptr) -> Ptr);
+        let upright = func!(c"gdk_pixbuf_apply_embedded_orientation", extern "C" fn(Ptr) -> Ptr);
+        let int = [
+            func!(c"gdk_pixbuf_get_width", extern "C" fn(Ptr) -> c_int),
+            func!(c"gdk_pixbuf_get_height", extern "C" fn(Ptr) -> c_int),
+            func!(c"gdk_pixbuf_get_rowstride", extern "C" fn(Ptr) -> c_int),
+            func!(c"gdk_pixbuf_get_n_channels", extern "C" fn(Ptr) -> c_int),
+        ];
+        let pixels = func!(c"gdk_pixbuf_get_pixels", extern "C" fn(Ptr) -> *const u8);
+        use std::os::unix::ffi::OsStrExt;
+        let name = CString::new(f.as_os_str().as_bytes())?;
+        let mut err: Ptr = std::ptr::null_mut();
+        let p = open(name.as_ptr(), &mut err);
+        if p.is_null() {
+            return Err(tr("打不开这个文件", "This file cannot be opened").into());
+        }
+        let p = upright(p);
+        let [w, h, stride, ch] = int.map(|g| g(p));
+        let base = pixels(p);
+        let mut img = Image::new(w, h);
+        for y in 0..h {
+            let row = std::slice::from_raw_parts(base.add((y * stride) as usize), (w * ch) as usize);
+            for (d, s) in img.row_mut(y).iter_mut().zip(row.chunks_exact(ch as usize)) {
+                *d = jie_core::canvas::premul(u32::from_be_bytes([if ch == 4 { s[3] } else { 255 }, s[0], s[1], s[2]]));
+            }
+        }
+        // The process ends after this, so nothing is given back.
+        Ok(img)
+    }
+}
+
+const TOOLS: [(Format, &str); 2] = [(Format::Heic, "heif-enc"), (Format::Avif, "avifenc")];
+
+/// Linux has no encoders of its own for these: use the tools that are installed.
+pub fn can_encode() -> Vec<Format> {
+    TOOLS.iter().filter(|t| on_path(t.1)).map(|t| t.0).collect()
+}
+
+pub fn encode(img: &Image, f: Format) -> Result<Vec<u8>> {
+    let tool = TOOLS.iter().find(|t| t.0 == f).ok_or("no such format")?.1;
+    let base = std::env::temp_dir().join(format!("jie-{}", std::process::id()));
+    let (from, to) = (base.with_extension("png"), base.with_extension(f.ext()));
+    std::fs::write(&from, encode_png(img, Effort::Instant)?)?;
+    let mut c = Command::new(tool);
+    match f {
+        Format::Heic => c.args(["-q", "85", "-o"]).arg(&to).arg(&from),
+        _ => c.args(["--speed", "8"]).arg(&from).arg(&to),
+    };
+    let ok = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let d = std::fs::read(&to);
+    let _ = (std::fs::remove_file(from), std::fs::remove_file(to));
+    if !ok?.success() {
+        return Err(format!("{tool} did not manage it").into());
+    }
+    Ok(d?)
+}
+
+pub fn ask_picture() -> Option<PathBuf> {
+    let title = tr("打开图片", "Open a picture");
+    let at = pictures().unwrap_or_else(home).display().to_string();
+    let filter = "*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff *.heic *.avif";
+    let z = vec!["--file-selection".into(), format!("--filename={at}/"), format!("--title={title}"), format!("--file-filter={title} | {filter}")];
+    let k = vec!["--getopenfilename".into(), at, filter.into(), "--title".into(), title.into()];
+    ask(z, k).flatten()
+}
+
+/// Zenity or KDialog, whichever belongs here. None when there is neither.
+fn ask(z: Vec<String>, k: Vec<String>) -> Option<Option<PathBuf>> {
+    let kde = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("KDE"));
+    let order = if kde { [("kdialog", &k), ("zenity", &z)] } else { [("zenity", &z), ("kdialog", &k)] };
+    order.into_iter().find_map(|(prog, args)| {
+        let o = Command::new(prog).args(args).stderr(Stdio::null()).output().ok()?;
+        let s = String::from_utf8_lossy(&o.stdout).trim_end_matches('\n').to_string();
+        Some((o.status.success() && !s.is_empty()).then(|| PathBuf::from(s)))
+    })
+}
+
 /// Try the desktop's own file dialogs in turn.
 pub fn ask_path(now: &Path, folder: bool) -> Option<PathBuf> {
     let now = now.display().to_string();
@@ -93,13 +311,8 @@ pub fn ask_path(now: &Path, folder: bool) -> Option<PathBuf> {
     };
     let k: Vec<String> =
         vec![if folder { "--getexistingdirectory" } else { "--getsavefilename" }.into(), now.clone(), "--title".into(), title.into()];
-    let kde = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("KDE"));
-    let order = if kde { [("kdialog", &k), ("zenity", &z)] } else { [("zenity", &z), ("kdialog", &k)] };
-    for (prog, args) in order {
-        if let Ok(o) = Command::new(prog).args(args).stderr(Stdio::null()).output() {
-            let s = String::from_utf8_lossy(&o.stdout).trim_end_matches('\n').to_string();
-            return (o.status.success() && !s.is_empty()).then(|| PathBuf::from(s));
-        }
+    if let Some(a) = ask(z, k) {
+        return a;
     }
     // No dialog program: keep the suggested place rather than lose the picture.
     (!folder).then(|| PathBuf::from(now))
@@ -127,7 +340,7 @@ pub fn reads_chinese() -> bool {
 }
 
 /// Linux has no recognition of its own: use Tesseract when it is there.
-pub fn read_text(img: &Image, k: i32) -> Result<Vec<(Rect, String)>> {
+pub fn read_text(img: &Image, k: i32) -> Result<Vec<Row>> {
     let png = encode_png(&img.resized(img.w * k, img.h * k), Effort::Instant)?;
     let missing = || -> Box<dyn std::error::Error + Send + Sync> {
         tr("识别文字要先装 tesseract，二维码不用装", "Install tesseract to read text; QR codes work without it").into()
@@ -150,8 +363,8 @@ pub fn read_text(img: &Image, k: i32) -> Result<Vec<(Rect, String)>> {
     Ok(parse_tsv(&String::from_utf8_lossy(&out.stdout), k))
 }
 
-fn parse_tsv(tsv: &str, k: i32) -> Vec<(Rect, String)> {
-    let mut lines: Vec<((i32, i32, i32), Rect, String)> = Vec::new();
+fn parse_tsv(tsv: &str, k: i32) -> Vec<Row> {
+    let mut lines: Vec<((i32, i32, i32), Row)> = Vec::new();
     for row in tsv.lines().skip(1) {
         let c: Vec<&str> = row.split('\t').collect();
         if c.len() < 12 || c[0] != "5" || c[11].trim().is_empty() {
@@ -162,16 +375,26 @@ fn parse_tsv(tsv: &str, k: i32) -> Vec<(Rect, String)> {
             continue;
         }
         let key = (n(2), n(3), n(4));
-        let r = rect(n(6) / k, n(7) / k, n(8) / k, n(9) / k);
+        let word = Row::word(rect(n(6) / k, n(7) / k, n(8) / k, n(9) / k), c[11]);
         match lines.last_mut() {
-            Some((k0, b, t)) if *k0 == key => {
-                *b = b.union(&r);
-                super::glue(t, c[11].trim());
-            }
-            _ => lines.push((key, r, c[11].trim().to_string())),
+            Some((k0, row)) if *k0 == key => row.join(word),
+            _ => lines.push((key, word)),
         }
     }
-    lines.into_iter().map(|l| (l.1, l.2)).collect()
+    lines.into_iter().map(|l| l.1).collect()
+}
+
+/// `org.gnome.Nautilus` and `google-chrome` as people say them.
+pub fn app_name(class: &str) -> String {
+    let last = class.rsplit('.').next().unwrap_or(class);
+    last.split(['-', '_'])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+        })
+        .collect::<Vec<String>>()
+        .join(" ")
 }
 
 /// One Jie per session: the socket of the running one, if any.
@@ -446,7 +669,7 @@ mod tests {
         let tsv = [head.to_string(), row(1, 1, 0, 0, "你"), row(1, 2, 44, 0, "好"), row(1, 3, 88, 0, "ok"), row(2, 1, 0, 50, "next")].concat();
         let l = super::super::in_rows(parse_tsv(&tsv, 2));
         assert_eq!(l.len(), 2);
-        assert_eq!(l[0].1, "你好 ok");
-        assert_eq!(l[0].0, rect(0, 0, 64, 10));
+        assert_eq!(l[0].text, "你好 ok");
+        assert_eq!(l[0].r, rect(0, 0, 64, 10));
     }
 }

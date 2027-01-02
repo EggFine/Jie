@@ -432,6 +432,13 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Blend one row of a premultiplied picture, already cut to the clip.
+    pub fn blend_row(&mut self, row: &[u32], at: Point, a: u8) {
+        for (d, &s) in self.span(at.y, at.x, at.x + row.len() as i32).iter_mut().zip(row) {
+            *d = over(*d, if a == 255 { s } else { scale_px(s, a as u32) });
+        }
+    }
+
     pub fn mask(&mut self, m: &Mask, dx: i32, dy: i32, c: Color) {
         let r = m.r.offset(dx, dy).intersect(&self.clip);
         let s = premul(c);

@@ -7,7 +7,7 @@ use crate::geom::{Point, Rect, pt, rect};
 use crate::image::{Image, luma};
 use crate::text::{Fonts, Line, dilate};
 use crate::ui::contrast;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 pub type P = (f32, f32);
@@ -35,16 +35,58 @@ pub enum TextLook {
 
 #[derive(Clone, Debug)]
 pub enum Kind {
-    Rect { a: P, b: P, filled: bool },
-    Ellipse { a: P, b: P, filled: bool },
-    Arrow { a: P, b: P, head: bool },
-    Pen { stroke: Rc<Stroke> },
-    Marker { stroke: Rc<Stroke> },
-    Text { at: P, text: String, look: TextLook },
-    Number { at: P, n: u32, tip: Option<P> },
-    Hide { a: P, b: P, how: Hide },
-    HideBrush { stroke: Rc<Stroke>, how: Hide },
-    Spotlight { a: P, b: P },
+    Rect {
+        a: P,
+        b: P,
+        filled: bool,
+    },
+    Ellipse {
+        a: P,
+        b: P,
+        filled: bool,
+    },
+    /// `bend` is how far the middle stands aside, as a share of the length.
+    Arrow {
+        a: P,
+        b: P,
+        bend: f32,
+        head: bool,
+    },
+    Pen {
+        stroke: Rc<Stroke>,
+    },
+    Marker {
+        stroke: Rc<Stroke>,
+    },
+    Text {
+        at: P,
+        text: String,
+        look: TextLook,
+    },
+    Number {
+        at: P,
+        n: u32,
+        tip: Option<P>,
+    },
+    Hide {
+        a: P,
+        b: P,
+        how: Hide,
+    },
+    HideBrush {
+        stroke: Rc<Stroke>,
+        how: Hide,
+    },
+    Spotlight {
+        a: P,
+        b: P,
+    },
+    /// What lies between `a` and `b`, shown larger around `at`.
+    Glass {
+        a: P,
+        b: P,
+        at: P,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -56,6 +98,7 @@ pub struct Annot {
     /// Changes whenever the annotation does, so the screen knows to redraw.
     pub rev: u64,
     cells: OnceCell<Rc<Cells>>,
+    larger: RefCell<Option<(u64, Rc<Image>)>>,
 }
 
 /// A freehand line: smoothed while it is drawn, never revised afterwards.
@@ -118,7 +161,7 @@ impl Stroke {
         s
     }
 
-    fn through(pts: Vec<P>, radius: f32) -> Stroke {
+    pub fn through(pts: Vec<P>, radius: f32) -> Stroke {
         let mut s = Stroke { started: true, ..Stroke::default() };
         if pts.len() == 1 {
             s.mask.capsule(pts[0].0, pts[0].1, pts[0].0, pts[0].1, radius);
@@ -211,6 +254,8 @@ pub struct Scene<'a> {
     pub fonts: &'a Fonts,
     /// Original pixel at a desktop position.
     pub base: &'a dyn Fn(Point) -> u32,
+    /// Everything drawn: what is covered stays covered under a magnifier.
+    pub all: &'a [Rc<Annot>],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -220,11 +265,15 @@ pub enum Grip {
     Edge(u8),
     Start,
     End,
+    /// The middle of an arrow.
+    Mid,
+    /// The magnifier without what it looks at.
+    Glass,
 }
 
 impl Annot {
     pub fn new(kind: Kind, color: Color, size: f32) -> Annot {
-        Annot { kind, color, size, rev: next_rev(), cells: OnceCell::new() }
+        Annot { kind, color, size, rev: next_rev(), cells: OnceCell::new(), larger: RefCell::default() }
     }
 
     /// Call after any change.
@@ -235,18 +284,24 @@ impl Annot {
 
     fn span(&self) -> Option<(P, P)> {
         match &self.kind {
-            Kind::Rect { a, b, .. } | Kind::Ellipse { a, b, .. } | Kind::Arrow { a, b, .. } | Kind::Hide { a, b, .. } | Kind::Spotlight { a, b } => {
-                Some((*a, *b))
-            }
+            Kind::Rect { a, b, .. }
+            | Kind::Ellipse { a, b, .. }
+            | Kind::Arrow { a, b, .. }
+            | Kind::Hide { a, b, .. }
+            | Kind::Spotlight { a, b }
+            | Kind::Glass { a, b, .. } => Some((*a, *b)),
             _ => None,
         }
     }
 
     fn span_mut(&mut self) -> Option<(&mut P, &mut P)> {
         match &mut self.kind {
-            Kind::Rect { a, b, .. } | Kind::Ellipse { a, b, .. } | Kind::Arrow { a, b, .. } | Kind::Hide { a, b, .. } | Kind::Spotlight { a, b } => {
-                Some((a, b))
-            }
+            Kind::Rect { a, b, .. }
+            | Kind::Ellipse { a, b, .. }
+            | Kind::Arrow { a, b, .. }
+            | Kind::Hide { a, b, .. }
+            | Kind::Spotlight { a, b }
+            | Kind::Glass { a, b, .. } => Some((a, b)),
             _ => None,
         }
     }
@@ -289,13 +344,52 @@ impl Annot {
         self.size
     }
 
+    /// Where a magnifier shows its picture.
+    pub fn glass(&self) -> Option<Rect> {
+        let Kind::Glass { at, .. } = &self.kind else { return None };
+        let (b, k) = (self.box_of(), self.size / 10.0);
+        let (w, h) = ((b.w as f32 * k) as i32, (b.h as f32 * k) as i32);
+        Some(rect((at.0 - w as f32 / 2.0) as i32, (at.1 - h as f32 / 2.0) as i32, w, h))
+    }
+
+    /// Width of a magnifier's own lines.
+    fn rim(&self) -> f32 {
+        (self.glass().map_or(0, |g| g.w.min(g.h)) as f32 * 0.03).clamp(2.0, 5.0)
+    }
+
+    /// Put the magnifier next to what it shows, where there is room.
+    pub fn place_glass(&mut self, room: Rect) {
+        let (Some(g), b) = (self.glass(), self.box_of()) else { return };
+        let gap = (b.w.min(b.h) / 3).clamp(12, 60);
+        let (x0, x1, x) = (b.x - gap - g.w, b.right() + gap, b.center().x - g.w / 2);
+        let (y0, y1, y) = (b.y - gap - g.h, b.bottom() + gap, b.center().y - g.h / 2);
+        let spots = [(x1, y1), (x1, y), (x, y1), (x0, y), (x, y0), (x1, y0), (x0, y1), (x0, y0)];
+        // The least cut off, then the least in the way of what it shows.
+        let bad = |p: &(i32, i32)| {
+            let r = rect(p.0, p.1, g.w, g.h).clamp_into(&room);
+            r.intersect(&b).area() * 4 + (r.x - p.0).abs() as i64 + (r.y - p.1).abs() as i64
+        };
+        let p = spots.iter().min_by_key(|p| bad(p)).unwrap();
+        let c = rect(p.0, p.1, g.w, g.h).clamp_into(&room).center();
+        if let Kind::Glass { at, .. } = &mut self.kind {
+            *at = (c.x as f32, c.y as f32);
+        }
+        self.touch();
+    }
+
     /// Area the annotation paints. Text needs fonts; without them it is empty.
     pub fn bounds(&self, fonts: Option<&Fonts>) -> Rect {
         let w = self.size;
         match &self.kind {
             Kind::Rect { .. } | Kind::Ellipse { .. } => self.box_of().grow((w / 2.0).ceil() as i32 + 1),
             Kind::Hide { .. } | Kind::Spotlight { .. } => self.box_of(),
-            Kind::Arrow { a, b, .. } => rect_around(a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)).grow((w * 3.4 + 6.0) as i32),
+            Kind::Arrow { a, b, bend, .. } => {
+                let m = middle(*a, *b, *bend);
+                let (x, y) = ([a.0, b.0, m.0], [a.1, b.1, m.1]);
+                let (lo, hi) = (|v: [f32; 3]| v[0].min(v[1]).min(v[2]), |v: [f32; 3]| v[0].max(v[1]).max(v[2]));
+                rect_around(lo(x), lo(y), hi(x), hi(y)).grow((w * 3.4 + 6.0) as i32)
+            }
+            Kind::Glass { .. } => self.box_of().grow(6).union(&self.glass().unwrap_or(Rect::EMPTY).grow(28)),
             Kind::Pen { stroke } | Kind::Marker { stroke } | Kind::HideBrush { stroke, .. } => stroke.mask.r,
             Kind::Text { at, .. } => fonts.map_or(Rect::EMPTY, |f| self.text_box(*at, f).grow((w * 0.4) as i32 + 3)),
             Kind::Number { at, tip, .. } => {
@@ -337,9 +431,11 @@ impl Annot {
                 }
                 c.fill(&p, self.color);
             }
-            Kind::Arrow { a, b, head } => {
+            Kind::Arrow { a, b, bend, head } => {
                 let mut p = Path::new();
-                if *head {
+                if *bend != 0.0 {
+                    curved_path(&mut p, *a, *b, *bend, w, *head)
+                } else if *head {
                     arrow_path(&mut p, *a, *b, w)
                 } else {
                     capsule_path(&mut p, a.0, a.1, b.0, b.1, w / 2.0)
@@ -414,9 +510,59 @@ impl Annot {
                 }
                 self.paint_cells(c, stroke.mask.r, *how, sc, Some(&stroke.mask));
             }
+            Kind::Glass { .. } => self.paint_glass(c, sc),
             // Spotlights act together; the editor dims around all of them at once.
             Kind::Spotlight { .. } => {}
         }
+    }
+
+    fn paint_glass(&self, c: &mut Canvas, sc: &Scene) {
+        let (Some(g), b) = (self.glass(), self.box_of()) else { return };
+        if b.w < 2 || b.h < 2 {
+            return;
+        }
+        let covers = || sc.all.iter().filter(|a| matches!(a.kind, Kind::Hide { .. } | Kind::HideBrush { .. }) && a.bounds(None).intersects(&b));
+        let state = covers().fold(self.rev, |h, a| h.wrapping_mul(31) ^ a.rev);
+        let fresh = self.larger.borrow().as_ref().is_some_and(|l| l.0 == state);
+        if !fresh {
+            let mut img = Image::new(b.w, b.h);
+            for y in 0..b.h {
+                for (x, p) in img.row_mut(y).iter_mut().enumerate() {
+                    *p = (sc.base)(pt(b.x + x as i32, b.y + y)) | 0xFF000000;
+                }
+            }
+            let mut under = Canvas::on(&mut img, pt(b.x, b.y));
+            covers().for_each(|a| a.paint(&mut under, sc));
+            *self.larger.borrow_mut() = Some((state, Rc::new(img.resized(g.w, g.h))));
+        }
+        let Some((_, img)) = self.larger.borrow().clone() else { return };
+        let (rim, rad) = (self.rim(), (g.w.min(g.h) as f32 * 0.08).clamp(4.0, 14.0));
+        // Two lines from the sides that face each other.
+        let (q, r) = (b.center(), g.center());
+        if !g.contains(q) {
+            let across = (r.x - q.x).abs() > (r.y - q.y).abs();
+            let side = |o: &Rect, near: Point| {
+                if across {
+                    let x = if near.x > o.center().x { o.right() } else { o.x };
+                    [(x, o.y), (x, o.bottom())]
+                } else {
+                    let y = if near.y > o.center().y { o.bottom() } else { o.y };
+                    [(o.x, y), (o.right(), y)]
+                }
+            };
+            for (m, n) in side(&b, r).into_iter().zip(side(&g, q)) {
+                c.line(m.0 as f32, m.1 as f32, n.0 as f32, n.1 as f32, rim * 0.6, with_alpha(self.color, 150));
+            }
+        }
+        c.stroke_rrect(b.grow(rim as i32 / 2 + 1), 3.0, rim * 0.7, self.color);
+        c.shadow(g, rad, 16.0, 4, 110);
+        let mut p = Path::new();
+        p.rrect(g.x as f32, g.y as f32, g.right() as f32, g.bottom() as f32, rad, false);
+        p.fill(c.clip.intersect(&g), |y, x0, x1, a| {
+            let row = &img.row(y - g.y)[(x0 - g.x) as usize..(x1 - g.x) as usize];
+            c.blend_row(row, pt(x0, y), a);
+        });
+        c.stroke_rrect(g, rad, rim, self.color);
     }
 
     fn paint_cells(&self, c: &mut Canvas, b: Rect, how: Hide, sc: &Scene, mask: Option<&Mask>) {
@@ -466,7 +612,17 @@ impl Annot {
                 };
                 d(near) <= 1.0 && (*filled || rx <= near || ry <= near || d(-near) >= 1.0)
             }
-            Kind::Arrow { a, b, .. } => dist(q, *a, *b) <= near + 2.0,
+            Kind::Arrow { a, b, bend, .. } if *bend == 0.0 => dist(q, *a, *b) <= near + 2.0,
+            Kind::Arrow { a, b, bend, .. } => {
+                let pts = curve_points(*a, *b, *bend);
+                pts.windows(2).any(|w| dist(q, w[0], w[1]) <= near + 2.0)
+            }
+            Kind::Glass { .. } => {
+                if self.glass().is_some_and(|g| g.contains(p)) {
+                    return Some(Grip::Glass);
+                }
+                self.box_of().grow(slack as i32).contains(p)
+            }
             Kind::Pen { stroke } | Kind::Marker { stroke } | Kind::HideBrush { stroke, .. } => {
                 stroke.mask.r.grow(slack as i32).contains(p)
                     && (stroke.pts.len() == 1 && dist(q, stroke.pts[0], stroke.pts[0]) <= near
@@ -486,9 +642,9 @@ impl Annot {
     /// Handles shown while selected.
     pub fn grips(&self) -> Vec<(Grip, P)> {
         match &self.kind {
-            Kind::Arrow { a, b, .. } => vec![(Grip::Start, *a), (Grip::End, *b)],
+            Kind::Arrow { a, b, bend, .. } => vec![(Grip::Start, *a), (Grip::End, *b), (Grip::Mid, middle(*a, *b, *bend))],
             Kind::Number { tip: Some(t), .. } => vec![(Grip::End, *t)],
-            Kind::Rect { .. } | Kind::Ellipse { .. } | Kind::Hide { .. } | Kind::Spotlight { .. } => box_grips(self.box_of()),
+            Kind::Rect { .. } | Kind::Ellipse { .. } | Kind::Hide { .. } | Kind::Spotlight { .. } | Kind::Glass { .. } => box_grips(self.box_of()),
             _ => Vec::new(),
         }
     }
@@ -518,10 +674,63 @@ impl Annot {
         self.touch();
     }
 
+    /// Move a magnifier away from what it shows.
+    pub fn shift_glass(&mut self, dx: f32, dy: f32) {
+        if let Kind::Glass { at, .. } = &mut self.kind {
+            *at = (at.0 + dx, at.1 + dy);
+        }
+        self.touch();
+    }
+
+    /// Follow the picture when it is turned or mirrored. Letters stay upright.
+    pub fn map(&mut self, f: impl Fn(P) -> P, fonts: &Fonts) {
+        let whole = self.bounds(Some(fonts));
+        if let Some((a, b)) = self.span_mut() {
+            (*a, *b) = (f(*a), f(*b));
+        }
+        // A mirrored curve bends the other way.
+        let turned = {
+            let (o, x, y) = (f((0.0, 0.0)), f((1.0, 0.0)), f((0.0, 1.0)));
+            (x.0 - o.0) * (y.1 - o.1) - (x.1 - o.1) * (y.0 - o.0)
+        };
+        match &mut self.kind {
+            Kind::Arrow { bend, .. } => *bend *= turned.signum(),
+            Kind::Glass { at, .. } => *at = f(*at),
+            Kind::Number { at, tip, .. } => {
+                *at = f(*at);
+                *tip = tip.map(&f);
+            }
+            Kind::Text { at, .. } => {
+                let (w, h) = (whole.w as f32 / 2.0, whole.h as f32 / 2.0);
+                let c = f((whole.x as f32 + w, whole.y as f32 + h));
+                *at = ((c.0 - w + at.0 - whole.x as f32).round(), (c.1 - h + at.1 - whole.y as f32).round());
+            }
+            Kind::Pen { stroke } | Kind::Marker { stroke } => {
+                *stroke = Rc::new(Stroke::through(stroke.pts.iter().map(|p| f(*p)).collect(), self.size / 2.0));
+            }
+            Kind::HideBrush { stroke, .. } => {
+                *stroke = Rc::new(Stroke::through(stroke.pts.iter().map(|p| f(*p)).collect(), self.size * 1.4));
+            }
+            _ => {}
+        }
+        self.touch();
+    }
+
     /// Drag a handle to `to`. `start` is the box when the drag began.
     pub fn pull(&mut self, g: Grip, start: Rect, to: Point, square: bool) {
         match g {
-            Grip::Move => {}
+            Grip::Move | Grip::Glass => {}
+            Grip::Mid => {
+                if let Kind::Arrow { a, b, bend, .. } = &mut self.kind {
+                    let (dx, dy, q) = (b.0 - a.0, b.1 - a.1, fp(to));
+                    let len2 = (dx * dx + dy * dy).max(1.0);
+                    let (mx, my) = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+                    *bend = (((q.0 - mx) * -dy + (q.1 - my) * dx) / len2).clamp(-1.5, 1.5);
+                    if bend.abs() < 0.03 {
+                        *bend = 0.0;
+                    }
+                }
+            }
             Grip::Start | Grip::End => {
                 let mut q = fp(to);
                 if let Some((a, b)) = self.span_mut() {
@@ -635,6 +844,68 @@ fn arrow_path(p: &mut Path, a: P, b: P, w: f32) {
     let pts = [at(0.0, -tail), at(notch, -neck), at(len - head, -wing), b, at(len - head, wing), at(notch, neck), at(0.0, tail)];
     p.polygon(&pts);
     p.ellipse(a.0, a.1, tail, tail, polygon_sign(&pts) < 0.0);
+}
+
+/// Where the middle handle of an arrow sits.
+fn middle(a: P, b: P, bend: f32) -> P {
+    ((a.0 + b.0) / 2.0 - (b.1 - a.1) * bend, (a.1 + b.1) / 2.0 + (b.0 - a.0) * bend)
+}
+
+fn curve_points(a: P, b: P, bend: f32) -> Vec<P> {
+    let m = middle(a, b, bend);
+    let c = (2.0 * m.0 - (a.0 + b.0) / 2.0, 2.0 * m.1 - (a.1 + b.1) / 2.0);
+    let at = |t: f32| {
+        let u = 1.0 - t;
+        (u * u * a.0 + 2.0 * u * t * c.0 + t * t * b.0, u * u * a.1 + 2.0 * u * t * c.1 + t * t * b.1)
+    };
+    (0..=32).map(|i| at(i as f32 / 32.0)).collect()
+}
+
+/// The same arrow along a curve.
+fn curved_path(p: &mut Path, a: P, b: P, bend: f32, w: f32, head: bool) {
+    let pts = curve_points(a, b, bend);
+    let steps: Vec<f32> = pts.windows(2).map(|q| (q[1].0 - q[0].0).hypot(q[1].1 - q[0].1)).collect();
+    let len: f32 = steps.iter().sum::<f32>().max(0.01);
+    let size = if head { (w * 3.6 + 6.0).min(len) } else { 0.0 };
+    let wing = size * 0.56;
+    let (tail, neck) = if head { (w * 0.3, (w * 0.62 + 0.4).min(wing * 0.7)) } else { (w / 2.0, w / 2.0) };
+    let notch = len - size * 0.8;
+    // Both sides of the shaft, up to where the head begins.
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    let (mut gone, mut last) = (0.0, (pts[0], (0.0, 0.0)));
+    for (i, q) in pts.windows(2).enumerate() {
+        let l = steps[i].max(1e-3);
+        let n = ((q[1].1 - q[0].1) / l, -(q[1].0 - q[0].0) / l);
+        let mut add = |o: P, at: f32| {
+            let h = tail + (neck - tail) * (at / notch.max(0.01)).min(1.0);
+            left.push((o.0 + n.0 * h, o.1 + n.1 * h));
+            right.push((o.0 - n.0 * h, o.1 - n.1 * h));
+            last = (o, n);
+        };
+        add(q[0], gone);
+        if gone + l >= notch {
+            let t = ((notch - gone) / l).clamp(0.0, 1.0);
+            add((q[0].0 + (q[1].0 - q[0].0) * t, q[0].1 + (q[1].1 - q[0].1) * t), notch);
+            break;
+        }
+        gone += l;
+    }
+    let mut all = left;
+    if head {
+        // The head points the way the curve arrives.
+        let (dx, dy) = (b.0 - last.0.0, b.1 - last.0.1);
+        let d = dx.hypot(dy).max(0.01);
+        let (ux, uy) = (dx / d, dy / d);
+        let back = (b.0 - ux * size, b.1 - uy * size);
+        all.extend([(back.0 + uy * wing, back.1 - ux * wing), b, (back.0 - uy * wing, back.1 + ux * wing)]);
+    }
+    all.extend(right.into_iter().rev());
+    p.polygon(&all);
+    let turn = polygon_sign(&all) < 0.0;
+    p.ellipse(a.0, a.1, tail, tail, turn);
+    if !head {
+        p.ellipse(b.0, b.1, neck, neck, turn);
+    }
 }
 
 fn polygon_sign(p: &[P]) -> f32 {

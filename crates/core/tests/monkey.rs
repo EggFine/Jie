@@ -2,11 +2,13 @@
 //! must give the same picture as painting everything.
 
 use jie_core::canvas::Canvas;
-use jie_core::editor::{Editor, Shot};
+use jie_core::editor::{Editor, Reading, Shot};
 use jie_core::geom::{Rect, pt, rect};
 use jie_core::image::Image;
 use jie_core::input::{Action, Button, Input, Key, Mods, WinInfo};
+use jie_core::look::Paper;
 use jie_core::text::Fonts;
+use jie_core::words::{Page, Row};
 use std::rc::Rc;
 
 struct Dice(u64);
@@ -53,7 +55,7 @@ fn play(seed: u64, fonts: &Rc<Fonts>) {
     } else {
         let a = Shot::new(picture(&mut d, 400, 360), pt(-400, 40), 1.0);
         let b = Shot::new(picture(&mut d, 640, 480), pt(0, 0), scale);
-        let win = WinInfo { rect: rect(50, 60, 300, 200), title: "a".into() };
+        let win = WinInfo { rect: rect(50, 60, 300, 200), title: "a".into(), app: "A".into() };
         Editor::new(vec![a, b], vec![win], pt(100, 100), fonts.clone(), Default::default())
     };
     let window = |e: &Editor| match e.origin() {
@@ -62,14 +64,14 @@ fn play(seed: u64, fonts: &Rc<Fonts>) {
     };
     let size = window(&e);
     let (mut kept, mut whole) = (vec![0u32; (size.w * size.h) as usize], vec![0u32; (size.w * size.h) as usize]);
-    let keys = "123456789cztrfsaelyx0";
+    let keys = "1234567890cztrfsaelyxmopdmmf0";
     let mut down = false;
     let mut story = Vec::new();
     for step in 0..260 {
         let w = window(&e);
         let at = pt(w.x + d.roll(w.w), w.y + d.roll(w.h));
         let mods = Mods { ctrl: d.roll(6) == 0, shift: d.roll(6) == 0, alt: d.roll(12) == 0 };
-        let input = match d.roll(20) {
+        let input = match d.roll(21) {
             0..6 => Input::Move(at, mods),
             6..9 if down => Input::Up { at, button: Button::Left, mods },
             6..12 => {
@@ -102,6 +104,7 @@ fn play(seed: u64, fonts: &Rc<Fonts>) {
                 ];
                 Input::Key(all[d.roll(all.len() as i32) as usize], mods)
             }
+            17 => Input::Lift(Key::Space),
             _ => Input::Key(Key::Char(keys.as_bytes()[d.roll(keys.len() as i32) as usize] as char), mods),
         };
         down &= !matches!(input, Input::Up { .. });
@@ -113,6 +116,25 @@ fn play(seed: u64, fonts: &Rc<Fonts>) {
         if matches!(did, Some(Action::Copy | Action::Save | Action::Pin)) {
             let img = e.render();
             assert!(img.w > 0 && img.h > 0);
+            for k in e.keep() {
+                assert_eq!(k.marks.is_empty(), k.under.is_none());
+            }
+        }
+        match (did, d.roll(3)) {
+            (Some(Action::Cover), n) => {
+                let r = e.selection();
+                let some: Vec<Rect> = (0..n).map(|i| rect(r.x + i * 30, r.y + 5, 24, 9).intersect(&r)).filter(|r| !r.is_empty()).collect();
+                e.cover(&some);
+            }
+            (Some(Action::Ocr), n) => {
+                let r = e.selection();
+                let rows = (0..n * 3).map(|i| Row::word(rect(r.x + 4, r.y + i * 20, 70, 14), ["some text", "一行文字", "x = 1;"][i as usize % 3]));
+                let codes = if n == 1 { vec![(rect(r.x, r.y, 30, 30), "https://example.com".to_string())] } else { vec![] };
+                e.show_reading(Reading::new(Page::new(rows.collect()), codes));
+            }
+            (Some(Action::Paper(_)), n) => e.set_paper((n > 0).then(|| Rc::new(Paper::new(picture(&mut d, 90, 70))))),
+            (Some(Action::PasteImage), _) if e.desk_size() < 4_000_000 => e.append(&picture(&mut d, 200, 90)),
+            _ => {}
         }
         let now: Rect = window(&e);
         for r in e.take_damage() {

@@ -20,13 +20,17 @@ pub struct Tray {
 }
 
 /// Menu rows: what they say and the command they stand for. Empty is a line.
-fn rows() -> [(&'static str, &'static str); 10] {
+fn rows() -> [(&'static str, &'static str); 14] {
     [
         (tr("截图", "Screenshot"), "shot"),
-        (tr("3 秒后截图", "Screenshot in 3 seconds"), "shot -d 3"),
+        (tr("过几秒再截", "Screenshot in a few seconds"), "later"),
+        (tr("整个屏幕", "Whole screen"), "screen"),
         (tr("长截图", "Scrolling capture"), "scroll"),
-        (tr("贴剪贴板", "Pin the clipboard"), "pin"),
+        (tr("识别文字", "Read text"), "ocr"),
         ("", ""),
+        (tr("历史", "History"), "history"),
+        (tr("打开图片", "Open a picture"), "choose"),
+        (tr("贴剪贴板", "Pin the clipboard"), "pin"),
         (tr("让贴图能点", "Make pins clickable"), "solid"),
         (tr("关掉所有贴图", "Close all pins"), "unpin"),
         ("", ""),
@@ -103,7 +107,7 @@ impl Tray {
             }
             (MENU, "GetGroupProperties") => {
                 let ids = arg(0).map(|v| v.items()).unwrap_or_default();
-                let all: Vec<i32> = if ids.is_empty() { (0..=9).collect() } else { ids.iter().filter_map(|v| v.int()).collect() };
+                let all: Vec<i32> = if ids.is_empty() { (0..=rows().len() as i32).collect() } else { ids.iter().filter_map(|v| v.int()).collect() };
                 vec![Array("(ia{sv})".into(), all.into_iter().map(|i| Struct(vec![Int(i), row_props(i)])).collect())]
             }
             (MENU, "GetProperty") => match row_props(arg(0).and_then(|v| v.int()).unwrap_or(0)).field(word(1)) {

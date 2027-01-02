@@ -241,7 +241,9 @@ dependencies = [
 name = "jie-core"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "jpeg-encoder",
+ "miniz_oxide 0.9.1",
  "png",
  "rqrr",
  "ttf-parser",

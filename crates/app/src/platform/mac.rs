@@ -1018,7 +1018,8 @@ fn windows(ds: &[Display]) -> Vec<WinInfo> {
         );
         if r.w >= 24 && r.h >= 16 {
             let title = d.get(unsafe { kCGWindowName }).and_then(|v| v.downcast::<CFString>().ok()).map_or_else(String::new, |s| s.to_string());
-            out.push(WinInfo { rect: r, title });
+            let app = d.get(unsafe { kCGWindowOwnerName }).and_then(|v| v.downcast::<CFString>().ok()).map_or_else(String::new, |s| s.to_string());
+            out.push(WinInfo { rect: r, title, app });
         }
     }
     out
@@ -1420,11 +1421,28 @@ impl Backend for Mac {
 
 /// The recognition built into macOS.
 pub mod ocr {
+    /// Words, and runs of four Chinese characters, with where they begin.
+    fn pieces(s: &str) -> Vec<(usize, &str)> {
+        let (mut out, mut from, mut n) = (Vec::new(), 0, 0);
+        for (i, c) in s.char_indices() {
+            n = if c as u32 >= 0x2E80 { n + 1 } else { 0 };
+            if c == ' ' || n > 4 {
+                out.push((from, &s[from..i]));
+                from = i + (c == ' ') as usize;
+                n = (c != ' ') as usize;
+            }
+        }
+        out.push((from, &s[from..]));
+        out.retain(|p| !p.1.trim().is_empty());
+        out
+    }
+
     use super::super::{Result, slices};
     use super::*;
+    use jie_core::words::Row;
     use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel};
 
-    pub fn read_text(img: &Image, k: i32) -> Result<Vec<(Rect, String)>> {
+    pub fn read_text(img: &Image, k: i32) -> Result<Vec<Row>> {
         let mut out = Vec::new();
         for (top, part) in slices(img, 4000 / k) {
             let png = NSData::with_bytes(&encode_png(&part.resized(part.w * k, part.h * k), Effort::Instant)?);
@@ -1442,14 +1460,29 @@ pub mod ocr {
                 for o in ask.results().iter().flat_map(|r| r.iter()) {
                     let Some(t) = o.topCandidates(1).firstObject() else { continue };
                     // Fractions of the picture, counted from the bottom.
-                    let (b, w, h) = (o.boundingBox(), part.w as f64, part.h as f64);
-                    let r = rect(
-                        (b.origin.x * w) as i32,
-                        ((1.0 - b.origin.y - b.size.height) * h) as i32 + top,
-                        (b.size.width * w) as i32,
-                        (b.size.height * h) as i32,
-                    );
-                    out.push((r, t.string().to_string()));
+                    let (w, h) = (part.w as f64, part.h as f64);
+                    let place = |b: CGRect| {
+                        rect(
+                            (b.origin.x * w) as i32,
+                            ((1.0 - b.origin.y - b.size.height) * h) as i32 + top,
+                            (b.size.width * w) as i32,
+                            (b.size.height * h) as i32,
+                        )
+                    };
+                    let (text, all) = (t.string().to_string(), place(o.boundingBox()));
+                    // Word by word, and a few Chinese characters at a time.
+                    let mut row: Option<Row> = None;
+                    for (from, word) in pieces(&text) {
+                        let units = |s: &str| s.encode_utf16().count();
+                        let range = NSRange { location: units(&text[..from]), length: units(word) };
+                        let r = t.boundingBoxForRange_error(range).map_or(all, |b| place(b.boundingBox()));
+                        let r = rect(r.x, all.y, r.w, all.h);
+                        match &mut row {
+                            Some(row) => row.join(Row::word(r, word)),
+                            None => row = Some(Row::word(r, word)),
+                        }
+                    }
+                    out.extend(row);
                 }
             }
         }

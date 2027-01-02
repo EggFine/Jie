@@ -704,6 +704,42 @@ fn read_screen(r: Rect) -> Result<Image> {
     Ok(Image { w: r.w, h: r.h, px: s.px().iter().map(|p| p | 0xFF00_0000).collect() })
 }
 
+/// Path of the program behind a window.
+fn program(pid: u32) -> String {
+    unsafe {
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
+        let (mut name, mut n) = ([0u16; 512], 512);
+        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(name.as_mut_ptr()), &mut n).is_ok();
+        let _ = CloseHandle(p);
+        if ok { String::from_utf16_lossy(&name[..n as usize]) } else { String::new() }
+    }
+}
+
+/// What a program calls itself: the description in its file, else the file's name.
+pub fn app_name(path: &str) -> String {
+    let stem = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let file = wide(path);
+    let found = || unsafe {
+        let size = GetFileVersionInfoSizeW(PCWSTR(file.as_ptr()), None);
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoW(PCWSTR(file.as_ptr()), None, size, data.as_mut_ptr().cast()).ok()?;
+        let (mut at, mut n) = (std::ptr::null_mut(), 0);
+        if !VerQueryValueW(data.as_ptr().cast(), w!("\\VarFileInfo\\Translation"), &mut at, &mut n).as_bool() || n < 4 {
+            return None;
+        }
+        let lang = *at.cast::<[u16; 2]>();
+        let what = wide(&format!("\\StringFileInfo\\{:04x}{:04x}\\FileDescription", lang[0], lang[1]));
+        if !VerQueryValueW(data.as_ptr().cast(), PCWSTR(what.as_ptr()), &mut at, &mut n).as_bool() || n < 2 {
+            return None;
+        }
+        let text = String::from_utf16_lossy(std::slice::from_raw_parts(at.cast::<u16>(), n as usize - 1));
+        let text = text.trim_matches(['\0', ' ']).to_string();
+        // Some put a sentence there.
+        (!text.is_empty() && text.chars().count() <= 40).then_some(text)
+    };
+    if path.is_empty() { String::new() } else { found().unwrap_or(stem) }
+}
+
 /// Visible windows, topmost first, without their invisible borders.
 fn windows() -> Vec<WinInfo> {
     unsafe extern "system" fn each(h: HWND, out: LPARAM) -> BOOL {
@@ -735,7 +771,7 @@ fn windows() -> Vec<WinInfo> {
             if r.w >= 24 && r.h >= 16 {
                 let mut t = [0u16; 128];
                 let n = GetWindowTextW(h, &mut t).max(0) as usize;
-                out.push(WinInfo { rect: r, title: String::from_utf16_lossy(&t[..n]) });
+                out.push(WinInfo { rect: r, title: String::from_utf16_lossy(&t[..n]), app: program(pid) });
             }
         }
         true.into()
@@ -1215,8 +1251,9 @@ impl Backend for Win {
 
 /// The recognition built into Windows 10 and 11.
 pub mod ocr {
-    use super::super::{Result, glue, slices};
+    use super::super::{Result, slices};
     use super::*;
+    use jie_core::words::Row;
     use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
     use windows::Media::Ocr::OcrEngine;
     use windows::Storage::Streams::DataWriter;
@@ -1234,7 +1271,7 @@ pub mod ocr {
         chinese().is_some()
     }
 
-    pub fn read_text(img: &Image, k: i32) -> Result<Vec<(Rect, String)>> {
+    pub fn read_text(img: &Image, k: i32) -> Result<Vec<Row>> {
         let none = || {
             tr(
                 "系统里没有装文字识别，可在 Windows 设置的“语言”里添加",
@@ -1257,13 +1294,17 @@ pub mod ocr {
             w.WriteBytes(bytes)?;
             let bmp = SoftwareBitmap::CreateCopyFromBuffer(&w.DetachBuffer()?, BitmapPixelFormat::Bgra8, big.w, big.h)?;
             for line in engine.RecognizeAsync(&bmp)?.join()?.Lines()? {
-                let (mut r, mut t) = (Rect::EMPTY, String::new());
+                let mut row: Option<Row> = None;
                 for word in line.Words()? {
                     let b = word.BoundingRect()?;
-                    r = r.union(&rect(b.X as i32 / k, b.Y as i32 / k + top, b.Width as i32 / k, b.Height as i32 / k));
-                    glue(&mut t, &word.Text()?.to_string_lossy());
+                    let r = rect(b.X as i32 / k, b.Y as i32 / k + top, b.Width as i32 / k, b.Height as i32 / k);
+                    let w = Row::word(r, &word.Text()?.to_string_lossy());
+                    match &mut row {
+                        Some(row) => row.join(w),
+                        None => row = Some(w),
+                    }
                 }
-                out.push((r, t));
+                out.extend(row);
             }
         }
         Ok(out)

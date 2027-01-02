@@ -1,0 +1,215 @@
+//! Work for a second copy of the program that ends afterwards: reading text and codes, and
+//! the picture formats of the system. What those load stays in memory for good otherwise.
+
+use crate::platform::{self, Result, lacks_chinese, read_text};
+use jie_core::bars::read_bars;
+use jie_core::codec::{decode_png, read_qr};
+use jie_core::formats::Format;
+use jie_core::geom::{Rect, rect};
+use jie_core::image::Image;
+use jie_core::words::{Page, Row};
+use std::io::{Read, Write};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+
+/// What a picture says.
+#[derive(Default, Debug)]
+pub struct Said {
+    pub rows: Vec<Row>,
+    pub codes: Vec<(Rect, String)>,
+    /// What went wrong, or what would make it better.
+    pub note: Option<String>,
+}
+
+impl Said {
+    pub fn offset(mut self, dx: i32, dy: i32) -> Said {
+        self.rows.iter_mut().for_each(|r| r.offset(dx, dy));
+        self.codes.iter_mut().for_each(|c| c.0 = c.0.offset(dx, dy));
+        self
+    }
+
+    /// Everything as text to paste.
+    pub fn text(self) -> String {
+        let mut all: Vec<String> = self.codes.into_iter().map(|c| c.1).collect();
+        all.push(Page::new(self.rows).shaped());
+        all.retain(|t| !t.is_empty());
+        all.join("\n")
+    }
+}
+
+fn here(img: &Image) -> Said {
+    let mut codes = read_qr(img);
+    codes.extend(read_bars(img));
+    let mut said = Said { codes, note: lacks_chinese().map(String::from), ..Said::default() };
+    match read_text(img) {
+        // The squares of a code also read as letters, and the digits below a bar code are in it.
+        Ok(rows) => said.rows = rows.into_iter().filter(|r| !said.codes.iter().any(|c| c.0.contains(r.r.center()))).collect(),
+        Err(e) => said.note = Some(e.to_string()),
+    }
+    said
+}
+
+fn start(args: &[&str]) -> Result<Child> {
+    let language = if jie_core::ui::tr("zh", "") == "zh" { "zh" } else { "en" };
+    Ok(Command::new(std::env::current_exe()?).arg("--apart").arg(language).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?)
+}
+
+/// A picture as it goes from one process to the other.
+fn send(img: &Image, to: &mut impl Write) -> std::io::Result<()> {
+    to.write_all(&img.w.to_le_bytes())?;
+    to.write_all(&img.h.to_le_bytes())?;
+    for part in img.px.chunks(16384) {
+        let bytes: Vec<u8> = part.iter().flat_map(|p| p.to_le_bytes()).collect();
+        to.write_all(&bytes)?;
+    }
+    Ok(())
+}
+
+fn take(from: &mut impl Read) -> Result<Image> {
+    let mut head = [0u8; 8];
+    from.read_exact(&mut head)?;
+    let n = |i: usize| i32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
+    let (w, h) = (n(0), n(4));
+    if w <= 0 || h <= 0 || w as i64 * h as i64 > 1 << 29 {
+        return Err("no picture came back".into());
+    }
+    let mut px = Vec::with_capacity(w as usize * h as usize);
+    let mut row = vec![0u8; w as usize * 4];
+    for _ in 0..h {
+        from.read_exact(&mut row)?;
+        px.extend(row.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])));
+    }
+    Ok(Image { w, h, px })
+}
+
+/// The answer, once it has ended well.
+fn finish(mut c: Child) -> Result<Vec<u8>> {
+    let mut d = Vec::new();
+    c.stdout.take().ok_or("no pipe")?.read_to_end(&mut d)?;
+    if !c.wait()?.success() {
+        // It says what went wrong in place of an answer.
+        let text = String::from_utf8_lossy(&d).trim().to_string();
+        return Err(if text.is_empty() { "it did not work".into() } else { text.into() });
+    }
+    Ok(d)
+}
+
+pub fn read(img: &Image) -> Said {
+    let t = std::time::Instant::now();
+    let go = || -> Result<Said> {
+        let mut c = start(&["read"])?;
+        send(img, &mut c.stdin.take().ok_or("no pipe")?)?;
+        Ok(parse(&String::from_utf8_lossy(&finish(c)?)))
+    };
+    let said = go().unwrap_or_else(|e| Said { note: Some(e.to_string()), ..Said::default() });
+    super::trace("read", t);
+    said
+}
+
+/// A picture file of any kind the system knows.
+pub fn open(f: &Path) -> Result<Image> {
+    let mut head = [0u8; 4];
+    std::fs::File::open(f)?.read_exact(&mut head)?;
+    if head == *b"\x89PNG" {
+        return decode_png(&std::fs::read(f)?);
+    }
+    let mut c = start(&["open", &f.to_string_lossy()])?;
+    drop(c.stdin.take());
+    let img = take(c.stdout.as_mut().ok_or("no pipe")?);
+    if img.is_err() {
+        finish(c)?;
+        return Err("no picture came back".into());
+    }
+    let _ = c.wait();
+    img
+}
+
+/// A format that the system writes for us.
+pub fn encode(img: &Image, f: Format) -> Result<Vec<u8>> {
+    let mut c = start(&["encode", f.ext()])?;
+    // A failure is told at the end, not by a broken pipe.
+    let sent = send(img, &mut c.stdin.take().ok_or("no pipe")?);
+    let d = finish(c)?;
+    sent?;
+    if d.is_empty() { Err("it did not work".into()) } else { Ok(d) }
+}
+
+fn parse(text: &str) -> Said {
+    let mut said = Said::default();
+    for l in text.lines() {
+        match l.split_once(' ') {
+            Some(("row", r)) => said.rows.extend(Row::from_line(r)),
+            Some(("note", n)) => said.note = Some(n.into()),
+            Some(("code", c)) => {
+                let v: Vec<&str> = c.splitn(5, ' ').collect();
+                let n = |i: usize| v.get(i).and_then(|n| n.parse().ok()).unwrap_or(0);
+                if let Some(s) = v.get(4) {
+                    said.codes.push((rect(n(0), n(1), n(2), n(3)), s.replace('\u{1}', "\n")));
+                }
+            }
+            _ => {}
+        }
+    }
+    said
+}
+
+fn write(said: &Said) -> String {
+    let mut out = String::new();
+    for r in &said.rows {
+        out += &format!("row {}\n", r.to_line());
+    }
+    for (r, s) in &said.codes {
+        out += &format!("code {} {} {} {} {}\n", r.x, r.y, r.w, r.h, s.replace(['\n', '\r'], "\u{1}"));
+    }
+    if let Some(n) = &said.note {
+        out += &format!("note {}\n", n.replace('\n', " "));
+    }
+    out
+}
+
+/// The second copy: does one thing and says it on its standard output.
+pub fn serve(args: &[String]) {
+    jie_core::ui::set_english(args.first().is_none_or(|l| l != "zh"));
+    let words: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
+    let (mut from, mut to) = (std::io::stdin(), std::io::stdout());
+    let mut go = |to: &mut std::io::Stdout| -> Result<()> {
+        match words[..] {
+            ["read"] => to.write_all(write(&here(&take(&mut from)?)).as_bytes())?,
+            ["open", f] => send(&platform::decode(Path::new(f))?, to)?,
+            ["encode", f] => {
+                let f = Format::from_ext(f).ok_or("no such format")?;
+                to.write_all(&platform::encode(&take(&mut from)?, f)?)?;
+            }
+            _ => return Err("nothing to do".into()),
+        }
+        Ok(())
+    };
+    if let Err(e) = go(&mut to) {
+        let _ = to.write_all(e.to_string().as_bytes());
+        let _ = to.flush();
+        std::process::exit(1);
+    }
+    let _ = to.flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_read_crosses_over() {
+        let said =
+            Said {
+                rows: vec![Row::word(rect(1, 2, 30, 10), "两个 字")], codes: vec![(rect(5, 6, 7, 8), "a b\nc".into())], note: Some("x".into())
+            };
+        let back = parse(&write(&said));
+        assert_eq!((back.rows[0].text.as_str(), back.rows[0].r), ("两个 字", rect(1, 2, 30, 10)));
+        assert_eq!(back.codes, vec![(rect(5, 6, 7, 8), "a b\nc".into())]);
+        assert_eq!(back.text(), "a b\nc\n两个 字");
+        let img = Image { w: 3, h: 2, px: (0..6).collect() };
+        let mut d = Vec::new();
+        send(&img, &mut d).unwrap();
+        assert!(take(&mut &d[..]).unwrap().px == img.px);
+        assert!(take(&mut &d[..20]).is_err());
+    }
+}

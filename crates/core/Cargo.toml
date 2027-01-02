@@ -9,5 +9,8 @@ license.workspace = true
 [dependencies]
 ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout", "glyph-names"] }
 png = "0.18"
+# Already there for PNG.
+crc32fast = "1"
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 rqrr = { version = "0.12", default-features = false }
 jpeg-encoder = { version = "0.7", default-features = false, features = ["std"] }

@@ -3,10 +3,12 @@
 use jie_core::canvas::Canvas;
 use jie_core::config::Hotkey;
 use jie_core::editor::Shot;
+use jie_core::formats::Format;
 use jie_core::geom::{Point, Rect};
 use jie_core::image::Image;
 use jie_core::input::{Cursor, Input, WinInfo};
 use jie_core::ui::tr;
+use jie_core::words::{Row, in_rows};
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
@@ -45,6 +47,18 @@ pub enum Role {
     Window,
     /// Coloured strip that lets clicks through.
     Mark,
+    /// The finished picture in a corner: above others, without taking the keyboard. Where
+    /// Jie may not choose the place, an ordinary small window.
+    Corner,
+}
+
+/// What a screenshot leaves out.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Skip {
+    /// The icons on the desktop.
+    pub icons: bool,
+    /// Jie's own windows, pins above all.
+    pub own: bool,
 }
 
 /// The screen at one moment.
@@ -75,7 +89,7 @@ pub enum Event {
 pub type Paint<'a> = &'a mut dyn FnMut(&mut Canvas);
 
 pub trait Backend {
-    fn capture(&mut self) -> Result<Capture>;
+    fn capture(&mut self, skip: Skip) -> Result<Capture>;
     /// Current pixels of an area, for long screenshots.
     fn grab(&mut self, r: Rect) -> Result<Image>;
     /// Monitor under `p`: its area without panels, and the interface scale.
@@ -103,8 +117,9 @@ pub trait Backend {
     fn paste_text(&mut self) -> Option<String>;
     fn paste_image(&mut self) -> Option<Image>;
 
-    /// Turn the wheel over `at`; positive scrolls down. False if not allowed.
-    fn scroll(&mut self, at: Point, steps: i32) -> bool;
+    /// Turn the wheel over `at`; positive scrolls down, or right if `sideways`. False if
+    /// not allowed.
+    fn scroll(&mut self, at: Point, steps: i32, sideways: bool) -> bool;
     fn can_scroll(&mut self) -> bool;
 
     /// Whether the screen can be watched and small windows put beside it, which a long
@@ -119,7 +134,22 @@ pub trait Backend {
 
     fn ask_path(&mut self, suggested: &Path) -> Option<PathBuf>;
     fn ask_folder(&mut self, now: &Path) -> Option<PathBuf>;
+    /// Choose a picture file.
+    fn ask_picture(&mut self) -> Option<PathBuf>;
     fn open_link(&mut self, url: &str);
+    /// Show a file or folder the way the system does.
+    fn open_file(&mut self, f: &Path);
+
+    /// Let the pointer, which is pressed on this window, carry a file into another program.
+    /// Returns once it is let go, and whether somebody took it.
+    fn drag_out(&mut self, id: WinId, f: &Path, small: &Image) -> bool;
+    /// Hand a file to another program of the user's choice.
+    fn share(&mut self, id: WinId, f: &Path);
+    fn can_share(&self) -> bool {
+        true
+    }
+    /// File with the picture behind the desktop.
+    fn wallpaper(&mut self) -> Option<PathBuf>;
 
     /// Replace all global shortcuts; tells which could not be had.
     fn hotkeys(&mut self, keys: &[(u32, Hotkey)]) -> Vec<u32>;
@@ -129,21 +159,26 @@ pub trait Backend {
     }
     fn tray(&mut self, on: bool);
     fn autostart(&mut self, on: bool) -> Result<()>;
+    /// Take the Print Screen key from the system's own tool, where that needs a setting.
+    fn print_key(&mut self, _on: bool) -> Result<()> {
+        Ok(())
+    }
+    /// Menus of the file manager, "open with", and `jie://` addresses.
+    fn file_menu(&mut self, _on: bool) -> Result<()> {
+        Ok(())
+    }
+    /// The system has yet to let Jie see the screen.
+    fn locked(&self) -> bool {
+        false
+    }
+    /// Take the user to where that is allowed.
+    fn unlock(&mut self) {}
     fn after(&mut self, ms: u32, token: u32);
     /// Lets another thread wake the event loop.
     fn waker(&self) -> Box<dyn Fn() + Send>;
     /// Nothing is open any more: give unused memory back.
     fn rest(&mut self) {}
     fn quit(&mut self);
-}
-
-/// Add a recognised word; no space between Chinese characters.
-fn glue(t: &mut String, word: &str) {
-    let wide = |c: Option<char>| c.is_some_and(|c| c as u32 >= 0x2E80);
-    if !t.is_empty() && !(wide(t.chars().last()) && wide(word.chars().next())) {
-        t.push(' ');
-    }
-    t.push_str(word);
 }
 
 /// Cut a tall picture where nothing is written, for recognisers with a size limit.
@@ -168,8 +203,9 @@ fn slices(img: &Image, max: i32) -> Vec<(i32, Image)> {
     out
 }
 
-/// Recognise text. Runs on a worker thread.
-pub fn read_text(img: &Image) -> Result<Vec<(Rect, String)>> {
+/// Recognise text, here and now. The recognisers of Windows and macOS keep what they
+/// loaded for as long as the program runs, so there a second process does it.
+pub fn read_text(img: &Image) -> Result<Vec<Row>> {
     #[cfg(target_os = "linux")]
     use linux::read_text as read;
     #[cfg(target_os = "macos")]
@@ -185,10 +221,40 @@ pub fn read_text(img: &Image) -> Result<Vec<(Rect, String)>> {
     }
     // This one is quick and choosy: a first look tells how small the text is.
     let first = read(img, 1)?;
-    let mut tall: Vec<i32> = first.iter().map(|l| l.0.h).collect();
+    let mut tall: Vec<i32> = first.iter().map(|l| l.r.h).collect();
     tall.sort_unstable();
     let k = most(tall.get(tall.len() / 2).map_or(2, |h| (50 + h / 2) / h.max(&1)).clamp(1, 4));
     Ok(in_rows(if k == 1 { first } else { read(img, k)? }))
+}
+
+/// A picture file of any kind the system knows, whatever its name says.
+pub fn decode(f: &Path) -> Result<Image> {
+    #[cfg(target_os = "linux")]
+    return linux::decode(f);
+    #[cfg(target_os = "macos")]
+    return mac::decode(f);
+    #[cfg(windows)]
+    return win::decode(f);
+}
+
+/// HEIC and AVIF, where the system writes them.
+pub fn encode(img: &Image, f: Format) -> Result<Vec<u8>> {
+    #[cfg(target_os = "linux")]
+    return linux::encode(img, f);
+    #[cfg(target_os = "macos")]
+    return mac::encode(img, f);
+    #[cfg(windows)]
+    return win::encode(img, f);
+}
+
+/// Which of those two there are.
+pub fn can_encode() -> Vec<Format> {
+    #[cfg(target_os = "linux")]
+    return linux::can_encode();
+    #[cfg(target_os = "macos")]
+    return mac::can_encode();
+    #[cfg(windows)]
+    return win::can_encode();
 }
 
 /// What to do about it when someone who reads Chinese has a recogniser that does not.
@@ -202,42 +268,6 @@ pub fn lacks_chinese() -> Option<&'static str> {
     return (!win::ocr::reads_chinese()).then_some("系统里没有中文识别，可在 Windows 设置的“语言”里添加");
     #[cfg(target_os = "macos")]
     None
-}
-
-/// Recognisers hand out one visual row in several pieces: put them together again.
-fn in_rows(mut pieces: Vec<(Rect, String)>) -> Vec<(Rect, String)> {
-    pieces.sort_by_key(|l| l.0.center().y);
-    let mut rows: Vec<Vec<(Rect, String)>> = Vec::new();
-    for (r, t) in pieces {
-        match rows.last_mut() {
-            Some(row) if (row[0].0.center().y - r.center().y).abs() < row[0].0.h.min(r.h) / 2 => row.push((r, t)),
-            _ => rows.push(vec![(r, t)]),
-        }
-    }
-    let mut out: Vec<(Rect, String)> = Vec::new();
-    for mut row in rows {
-        row.sort_by_key(|l| l.0.x);
-        let first = out.len();
-        for (r, t) in row {
-            match out.get_mut(first..).and_then(|o| o.last_mut()) {
-                // The same words twice, once cut short.
-                Some((b, s)) if b.right() - r.x > b.w.min(r.w) / 2 => {
-                    *b = b.union(&r);
-                    if t.len() > s.len() {
-                        *s = t;
-                    }
-                }
-                Some((b, s)) if r.x - b.right() < r.h.max(b.h) * 3 => {
-                    *b = b.union(&r);
-                    glue(s, &t);
-                }
-                _ => out.push((r, t)),
-            }
-        }
-    }
-    // Icons and lines read as stray dashes.
-    out.retain(|l| l.1.chars().any(char::is_alphanumeric));
-    out
 }
 
 /// Hand a command to a Jie that is already running.
@@ -257,27 +287,4 @@ pub fn run(ask: crate::app::Ask, resident: bool) -> Result<()> {
     return win::run(ask, resident);
     #[cfg(target_os = "macos")]
     return mac::run(ask, resident);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use jie_core::geom::rect;
-
-    #[test]
-    fn pieces_of_a_row_come_together() {
-        let p = |x, y, w, t: &str| (rect(x, y, w, 12), t.to_string());
-        let all = vec![
-            p(60, 11, 150, "a long note"),
-            p(0, 10, 44, "Line 1"),
-            p(0, 31, 60, "ine 14 of"),
-            p(0, 30, 200, "ine 14 of a long note"),
-            p(0, 50, 30, "截图"),
-            p(32, 50, 30, "软件"),
-            p(400, 50, 30, "far"),
-            p(0, 70, 9, "-"),
-        ];
-        let rows: Vec<String> = in_rows(all).into_iter().map(|l| l.1).collect();
-        assert_eq!(rows, ["Line 1 a long note", "ine 14 of a long note", "截图软件", "far"]);
-    }
 }

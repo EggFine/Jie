@@ -297,8 +297,12 @@ impl Message {
         if self.answers != 0 {
             field(5, Uint(self.answers));
         }
+        let files = sig.matches('h').count() as u32;
         if !sig.is_empty() {
             field(8, Sig(sig));
+        }
+        if files > 0 {
+            field(9, Uint(files));
         }
         let mut out = vec![b'l', self.kind, 0, 1];
         out.extend((body.len() as u32).to_le_bytes());
@@ -372,6 +376,9 @@ impl Bus {
         if !line[..n].starts_with(b"OK") {
             return Err("the session bus refused us".into());
         }
+        // Open files may go along.
+        b.sock.write_all(b"NEGOTIATE_UNIX_FD\r\n")?;
+        let _ = b.sock.read(&mut line)?;
         b.sock.write_all(b"BEGIN\r\n")?;
         let hello = b.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", vec![], 5)?;
         b.name = hello.first().and_then(|v| v.str()).unwrap_or_default().into();
@@ -509,6 +516,34 @@ pub fn screenshot() -> Result<Image> {
     }
 }
 
+/// Let the desktop ask which program should open a file.
+pub fn open_with(f: &std::path::Path) -> Result<()> {
+    let mut b = Bus::connect()?;
+    let file = std::fs::File::open(f)?;
+    let m = Message {
+        kind: 1,
+        to: PORTAL.into(),
+        path: DESK.into(),
+        interface: "org.freedesktop.portal.OpenURI".into(),
+        member: "OpenFile".into(),
+        body: vec![text(""), Other('h', [0; 8]), table([("ask", Bool(true))])],
+        ..Message::default()
+    };
+    b.serial += 1;
+    let bytes = Message { serial: b.serial, ..m }.encode();
+    super::wire::send_fds(b.fd(), &bytes, &[file.as_raw_fd()])?;
+    let id = b.serial;
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        let m = b.receive(end)?;
+        match m.kind {
+            2 if m.answers == id => return Ok(()),
+            3 if m.answers == id => return Err("the desktop cannot ask".into()),
+            _ => {}
+        }
+    }
+}
+
 /// A short message from the desktop itself, where Jie cannot place a window of its own.
 pub fn notify(words: &str) -> Result<()> {
     let mut b = Bus::connect()?;
@@ -581,17 +616,18 @@ impl Shortcuts {
 }
 
 fn describe(id: u32) -> &'static str {
-    use jie_core::config::{JOBS, Job};
-    match JOBS.get(id as usize) {
-        Some(Job::PinClipboard) => tr("贴剪贴板", "Pin the clipboard"),
-        Some(Job::Scroll) => tr("长截图", "Scrolling capture"),
-        Some(Job::Ocr) => tr("识别文字", "Read text"),
-        Some(Job::Screen) => tr("截整个屏幕", "Whole screen"),
-        _ => tr("截图", "Screenshot"),
+    match id {
+        0 => tr("截图", "Screenshot"),
+        1 => tr("把剪贴板贴在屏幕上", "Pin the clipboard"),
+        2 => tr("长截图", "Scrolling capture"),
+        3 => tr("识别文字", "Read text"),
+        4 => tr("直接截整个屏幕", "Whole screen at once"),
+        5 => tr("只选窗口", "Pick a window"),
+        6 => tr("再截一次上次的区域", "The last area again"),
+        _ => tr("打开历史", "Open the history"),
     }
 }
 
-/// `CTRL+SHIFT+1`, the way the desktops' common specification writes shortcuts.
 fn trigger(h: &Hotkey) -> String {
     let mut s = String::new();
     for (on, name) in [(h.mods.ctrl, "CTRL+"), (h.mods.shift, "SHIFT+"), (h.mods.alt, "ALT+"), (h.meta, "LOGO+")] {
@@ -608,7 +644,7 @@ fn trigger(h: &Hotkey) -> String {
     }
 }
 
-fn unescape(s: &str) -> String {
+pub fn unescape(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
