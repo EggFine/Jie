@@ -12,7 +12,7 @@ A small, fast tool for screenshots and screen recordings on Windows, macOS and L
 
 </div>
 
-One file: 1.92 MB on Windows, 2.95 MB on Linux, 4.1 MB on a Mac with both chips inside. Nothing to install, no interface framework. It stays offline unless you turn translation on, and then goes online only when you translate. Pure Rust, and every pixel of the interface is its own.
+One file: 1.92 MB on Windows, 2.95 MB on Linux, 4.03 MB on a Mac with both chips inside. Nothing to install, no interface framework. It stays offline unless you turn translation on, and then goes online only when you translate. Pure Rust, and every pixel of the interface is its own.
 
 > It is brand new and few people have used it. It has run for real on all three systems; [what was tried where](#systems) is listed below.
 
@@ -46,7 +46,7 @@ Measured on one Linux machine at 1920 × 1080 on 2 January 2027; times are the m
 | Flameshot 12.1.0 | 3 MB plus 22 MB of Qt | 34 MB | 120 ms | 110 ms |
 | ksnip 1.10.1 | 2.9 MB plus Qt | 108 MB | 111 ms | 55 ms |
 
-The other two come from the system's package source and are not their newest versions. Jie for Windows is 1.92 MB and takes 11.8 MB while it waits; on a Mac 4.1 MB and 9.9 MB. Recording and cutting run in a second copy of the program that ends afterwards, so the waiting one stays small. Every change is measured and fails above a limit; see [docs/SIZE.md](docs/SIZE.md).
+The other two come from the system's package source and are not their newest versions. Jie for Windows is 1.92 MB and takes 11.8 MB while it waits; on a Mac 4.03 MB and 9.9 MB. Recording and cutting run in a second copy of the program that ends afterwards, so the waiting one stays small. Every change is measured and fails above a limit; see [docs/SIZE.md](docs/SIZE.md).
 
 ## What others do better
 
