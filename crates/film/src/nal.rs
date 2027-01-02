@@ -36,6 +36,18 @@ pub fn is_key(d: &[u8], hevc: bool) -> bool {
     units(d).iter().any(|u| if hevc { matches!(u[0] >> 1 & 63, 16..=21) } else { u[0] & 31 == 5 })
 }
 
+/// The same for pictures with lengths in place of the starts.
+pub fn is_key_packed(d: &[u8], hevc: bool) -> bool {
+    let mut at = 0;
+    while let Some(n) = d.get(at..at + 5) {
+        if if hevc { matches!(n[4] >> 1 & 63, 16..=21) } else { n[4] & 31 == 5 } {
+            return true;
+        }
+        at += 4 + u32::from_be_bytes([n[0], n[1], n[2], n[3]]) as usize;
+    }
+    false
+}
+
 /// What a player of H.264 has to know first, for the file's head.
 pub fn avc_setup(d: &[u8]) -> Option<Vec<u8>> {
     let all = units(d);

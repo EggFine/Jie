@@ -80,6 +80,8 @@ pub struct Spec {
     pub mic: bool,
     /// The newer codec: smaller files, understood by fewer programs.
     pub hevc: bool,
+    /// Windows that are left out, where the recorder has to do that.
+    pub without: Vec<u32>,
 }
 
 /// The screen at one moment.

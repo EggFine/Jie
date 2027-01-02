@@ -12,12 +12,15 @@ impl Spec {
         let a = self.area.unwrap_or_default();
         let flags: String =
             [(self.pointer, 'p'), (self.system, 's'), (self.mic, 'm'), (self.hevc, 'h')].iter().filter(|f| f.0).map(|f| f.1).collect();
-        vec![format!("{} {} {} {}", a.x, a.y, a.w, a.h), self.fps.to_string(), format!("-{flags}")]
+        let out: String = self.without.iter().map(|w| format!(",{w}")).collect();
+        vec![format!("{} {} {} {}", a.x, a.y, a.w, a.h), self.fps.to_string(), format!("-{flags}{out}")]
     }
 
     fn from_args(area: &str, fps: &str, flags: &str) -> Spec {
         let n: Vec<i32> = area.split(' ').filter_map(|n| n.parse().ok()).collect();
         let a = if let [x, y, w, h] = n[..] { rect(x, y, w & !1, h & !1) } else { rect(0, 0, 0, 0) };
+        let mut parts = flags.split(',');
+        let flags = parts.next().unwrap_or("");
         let has = |c| flags.contains(c);
         Spec {
             area: (a.w > 0 && a.h > 0).then_some(a),
@@ -26,8 +29,29 @@ impl Spec {
             system: has('s'),
             mic: has('m'),
             hevc: has('h'),
+            without: parts.filter_map(|w| w.parse().ok()).collect(),
         }
     }
+}
+
+/// Beeps twice a second, for machines without sound. Two of these beep together.
+#[cfg(debug_assertions)]
+fn tone() -> std::sync::mpsc::Receiver<take::Heard> {
+    use std::time::{Duration, Instant};
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let start = *START.get_or_init(Instant::now);
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        for n in (0u64..).step_by(480) {
+            let when = start + Duration::from_micros(n * 1_000_000 / 48_000);
+            std::thread::sleep((when + Duration::from_millis(10)).saturating_duration_since(Instant::now()));
+            let at = |i: u64| if (n + i) % 24_000 < 1_440 { ((i as f32 * 0.1309).sin() * 12_000.0) as i16 } else { 0 };
+            if tx.send(take::Heard { when, sound: (0..480).flat_map(|i| [at(i); 2]).collect() }).is_err() {
+                return;
+            }
+        }
+    });
+    rx
 }
 
 /// `take AREA FPS FLAGS FILE [LAST-SECONDS]`
@@ -55,6 +79,11 @@ pub fn serve(words: &[&str]) -> Result<()> {
             if on {
                 sounds.push((name, film::ear(mic)?, film::press()?));
             }
+        }
+        #[cfg(debug_assertions)]
+        if std::env::var_os("JIE_TONE").is_some() {
+            let whole = Box::new(take::Lossless::new());
+            sounds = vec![("system", tone(), film::press()?), ("mic", tone(), whole)];
         }
         let eye = spec.area.map(|r| film::eye(&spec, r)).transpose()?;
         if eye.is_none() && sounds.is_empty() {

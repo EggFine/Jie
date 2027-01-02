@@ -1,9 +1,9 @@
 name: try on real machines
 on:
   push:
-    branches: [real-machines, batch-1]
+    branches: [real-machines, batch-1, batch-2]
 concurrency:
-  group: try
+  group: try-${{ github.ref_name }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -20,6 +20,9 @@ jobs:
           restore-keys: win-${{ hashFiles('Cargo.lock') }}
       - run: cargo build --release --config profile.release.debug-assertions=true
       - run: powershell -ExecutionPolicy Bypass -File ci/keep-windows.ps1
+        if: github.ref_name != 'batch-2'
+      - run: powershell -ExecutionPolicy Bypass -File ci/film-windows.ps1
+        if: github.ref_name == 'batch-2'
       - run: powershell -ExecutionPolicy Bypass -File ci/try-windows.ps1
         if: always() && github.ref_name == 'real-machines'
   mac:
@@ -37,5 +40,8 @@ jobs:
       - run: cargo build --release --config profile.release.debug-assertions=true && packaging/mac-app.sh . target/release/jie
       - run: brew install cliclick
       - run: ci/keep-mac.sh
+        if: github.ref_name != 'batch-2'
+      - run: ci/film-mac.sh
+        if: github.ref_name == 'batch-2'
       - run: ci/try-mac.sh
         if: always() && github.ref_name == 'real-machines'

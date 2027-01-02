@@ -154,6 +154,7 @@ struct Wl {
     tray: Option<super::tray::Tray>,
     shortcuts: Option<Shortcuts>,
     /// Memory that a capture was copied into, with what it is like.
+    #[allow(clippy::type_complexity)]
     spare: Option<((i32, i32, i32, u32), Shared, u32)>,
     watching: bool,
 }
