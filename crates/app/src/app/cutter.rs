@@ -30,6 +30,8 @@ pub struct Cutting {
     sure: bool,
     /// Just recorded, and not in the history yet.
     new: bool,
+    /// What the one before was made into, for something just recorded.
+    wish: Option<Out>,
 }
 
 /// What the two processes say.
@@ -42,7 +44,7 @@ pub enum CutNews {
     At(u64),
     End,
     /// From the one that makes the new film.
-    Work(u32),
+    Work(u32, u64),
     Done(PathBuf),
     Gone,
     No(String),
@@ -73,7 +75,7 @@ fn hear(from: &mut BufReader<ChildStdout>, making: bool) -> Option<CutNews> {
             ("pic", &[ms, w, h]) => CutNews::Pic(Some(ms), pixels(from, w as i32, h as i32)?),
             ("rough", &[w, h]) => CutNews::Pic(None, pixels(from, w as i32, h as i32)?),
             ("small", &[i, w, h]) => CutNews::Small(i as usize, pixels(from, w as i32, h as i32)?),
-            ("at", &[n]) if making => CutNews::Work(n as u32),
+            ("at", &[n, bytes]) if making => CutNews::Work(n as u32, bytes),
             ("at", &[n]) => CutNews::At(n),
             ("end", _) => CutNews::End,
             ("done", _) => CutNews::Done(PathBuf::from(rest)),
@@ -148,6 +150,7 @@ impl App {
             made: None,
             sure: false,
             new: fresh,
+            wish: fresh.then(|| Out::from_code(&self.config.film_out)).flatten(),
         });
         self.hear_cutter(b, number, from, false);
         let (tx, wake) = (self.found.0.clone(), b.waker());
@@ -182,8 +185,12 @@ impl App {
                     k.say(&format!("strip {STRIP} {sw} {sh}"));
                     k.view();
                 }
+                k.prefer();
             }
-            CutNews::Outs(o) => v.can = o,
+            CutNews::Outs(o) => {
+                v.can = o;
+                k.prefer();
+            }
             CutNews::Pic(at, img) => {
                 if at.is_some() {
                     k.asked = false;
@@ -219,7 +226,7 @@ impl App {
                 v.playing = false;
                 v.now = v.choice.to.saturating_sub(1);
             }
-            CutNews::Work(n) => v.work = v.work.map(|_| n),
+            CutNews::Work(n, bytes) => v.work = v.work.map(|_| (n, bytes)),
             CutNews::Done(f) => {
                 let (choice, then) = (v.choice.clone(), k.then);
                 v.work = None;
@@ -343,6 +350,12 @@ impl App {
         self.cutter_paper(b);
         let k = self.cutting.as_mut()?;
         k.halt();
+        let out = k.win.view.choice.out;
+        let out = if out == k.win.view.own() || out.is_sound() { "" } else { out.code() };
+        if self.config.film_out != out {
+            self.config.film_out = out.into();
+            store::save(&self.config);
+        }
         let v = &k.win.view;
         if !v.is_changed() {
             return Some(k.file.clone());
@@ -377,7 +390,7 @@ impl App {
         match started {
             Ok((c, to, from)) => {
                 (k.maker, k.then) = (Some((c, to)), then);
-                k.win.view.work = Some(0);
+                k.win.view.work = Some((0, 0));
                 let n = k.number;
                 self.hear_cutter(b, n, from, true);
             }
@@ -411,6 +424,17 @@ impl App {
 }
 
 impl Cutting {
+    /// Begin with the format of last time, once it is known that it can be made.
+    fn prefer(&mut self) {
+        let v = &mut self.win.view;
+        if v.film.0 > 0
+            && !v.can.is_empty()
+            && let Some(o) = self.wish.take().filter(|o| v.can.contains(o) && !o.is_sound())
+        {
+            v.choice.out = o;
+        }
+    }
+
     fn say(&mut self, words: &str) {
         let _ = writeln!(self.to, "{words}").and_then(|_| self.to.flush());
     }

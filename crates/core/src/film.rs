@@ -114,7 +114,7 @@ impl Glass {
     }
 }
 
-pub const SPEEDS: [u8; 4] = [15, 30, 60, 24];
+pub const SPEEDS: [u8; 5] = [15, 24, 30, 60, 120];
 pub const LASTS: [u8; 4] = [0, 15, 30, 60];
 
 impl Default for Film {
@@ -369,13 +369,16 @@ impl Bar {
             f.put(c, &time, (x + self.u(17.0)) as f32, mid(15.0 * s), 15.0 * s, t.text);
             let w = f.width(&time, 15.0 * s) + 27.0 * s;
             f.put(c, &size(self.bytes), x as f32 + w, mid(12.0 * s), 12.0 * s, t.faint);
-            for (i, (on, loud)) in [(self.film.system, self.loud[0]), (self.film.mic, self.loud[1])].into_iter().enumerate() {
-                if on {
-                    let y = all.bottom() - self.u(5.0) - i as i32 * self.u(4.0);
-                    let room = self.u(Bar::INFO - 30.0);
-                    c.fill_rect(rect(x, y, room, self.u(2.0)), t.hover);
-                    c.fill_rect(rect(x, y, room * loud.min(100) as i32 / 100, self.u(2.0)), t.accent);
-                }
+        }
+        // How loud it is. The microphone is heard before anything is recorded, so that nobody
+        // finds out afterwards that it was off.
+        let heard = [self.film.system && self.stage != Stage::Ready, self.film.mic];
+        if !matches!(self.stage, Stage::Soon | Stage::Ending) {
+            for (i, loud) in self.loud.into_iter().enumerate().filter(|l| heard[l.0]) {
+                let y = all.bottom() - self.u(5.0) - i as i32 * self.u(4.0);
+                let room = self.u(Bar::INFO - 30.0);
+                c.fill_rect(rect(x, y, room, self.u(2.0)), t.hover);
+                c.fill_rect(rect(x, y, room * loud.min(100) as i32 / 100, self.u(2.0)), t.accent);
             }
         }
         for (cmd, ic, r) in self.places() {
@@ -574,6 +577,17 @@ pub fn press_name(h: &Hotkey) -> String {
         _ => "",
     };
     h.show() + word
+}
+
+/// For the tray while something is recorded: red, and with a press it ends.
+pub fn stop_image(size: i32) -> Image {
+    let mut img = Image::new(size, size);
+    let s = size as f32;
+    let mut c = Canvas::on(&mut img, Point::default());
+    c.circle(s / 2.0, s / 2.0, s / 2.0, RED);
+    let n = (s * 0.19).round() as i32;
+    c.fill_rrect(rect(size / 2 - n, size / 2 - n, size - (size / 2 - n) * 2, size - (size / 2 - n) * 2), s * 0.06, 0xFFFF_FFFF);
+    img
 }
 
 /// Keys that are pressed, in a box of this size.

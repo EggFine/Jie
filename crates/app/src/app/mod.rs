@@ -201,6 +201,8 @@ pub struct Ask {
     pub choose: bool,
     pub solid: bool,
     pub unpin: bool,
+    /// Keep the last while no longer.
+    pub forget: bool,
 }
 
 impl Ask {
@@ -217,6 +219,8 @@ pub struct App {
     scrolling: Option<Scrolling>,
     filming: Option<Filming>,
     replay: Option<Replay>,
+    /// What the tray says: for how long something is recorded, and whether the last while is kept.
+    clock: (Option<String>, bool),
     /// How many recordings there have been.
     films: u32,
     popup: Option<Popup>,
@@ -258,6 +262,7 @@ impl App {
             scrolling: None,
             filming: None,
             replay: None,
+            clock: (None, false),
             films: 0,
             popup: None,
             settings: None,
@@ -463,6 +468,9 @@ impl App {
         }
         if a.solid {
             return self.solid_pins(b);
+        }
+        if a.forget {
+            self.end_replay(b);
         }
         if a.unpin {
             return self.close_pins(b);
@@ -683,6 +691,9 @@ impl App {
         if let Some(f) = &self.filming {
             if f.bar_win() == Some(w) {
                 return self.bar_input(b, i);
+            }
+            if f.count_win() == Some(w) {
+                return self.count_input(b, i);
             }
             if f.board_win() == Some(w) {
                 return self.board_input(b, i);

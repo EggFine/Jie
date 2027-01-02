@@ -5,7 +5,7 @@
 use crate::platform::{self, Lent, Result, film};
 use jie_core::canvas::over;
 use jie_core::codec::decode_png;
-use jie_core::cutter::{Choice, OUTS, Out, SMALL};
+use jie_core::cutter::{Choice, OUTS, Out};
 use jie_core::geom::{Rect, rect};
 use jie_core::image::Image;
 use jie_core::look::{Dress, Look, Paper};
@@ -421,7 +421,7 @@ impl Order {
     }
 }
 
-/// `make FILE NEW-FILE ORDER...`: says "done FILE", "gone" or "no MESSAGE", and "at PERCENT"
+/// `make FILE NEW-FILE ORDER...`: says "done FILE", "gone" or "no MESSAGE", and "at PERCENT BYTES"
 /// in between.
 pub fn make(file: &str, to: &str, order: &[&str]) -> Result<()> {
     let o = Order::from_args(order).ok_or("nothing to do")?;
@@ -452,7 +452,7 @@ pub fn make(file: &str, to: &str, order: &[&str]) -> Result<()> {
         scale: c.scale,
         kind,
         fps,
-        most: c.small.then_some(SMALL),
+        most: (c.most > 0).then_some(c.most as u64 * 1_000_000),
     };
     let fonts = platform::fonts();
     let paper = (!o.paper.is_empty() && c.dress == Dress::Back).then(|| {
@@ -471,8 +471,8 @@ pub fn make(file: &str, to: &str, order: &[&str]) -> Result<()> {
     });
     // Under its own name only once it is whole.
     let part = format!("{to}.part");
-    let done = make::make(&mut film, &cut, &Lent, &|w, h| o.dress(whole, w, h, paper.as_ref(), &fonts), Path::new(&part), &mut |n| {
-        say(&format!("at {n}"));
+    let done = make::make(&mut film, &cut, &Lent, &|w, h| o.dress(whole, w, h, paper.as_ref(), &fonts), Path::new(&part), &mut |n, bytes| {
+        say(&format!("at {n} {bytes}"));
         !over.load(Ordering::Relaxed)
     });
     match done {

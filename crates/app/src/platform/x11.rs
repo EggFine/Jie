@@ -1523,6 +1523,12 @@ impl Backend for X11 {
         self.tray = on.then(super::tray::Tray::new).flatten();
     }
 
+    fn filming(&mut self, clock: Option<&str>, keeps: bool) {
+        if let Some(t) = &mut self.tray {
+            t.filming(clock, keeps);
+        }
+    }
+
     fn autostart(&mut self, on: bool) -> Result<()> {
         linux::autostart(on)
     }

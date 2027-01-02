@@ -4,7 +4,7 @@
 use crate::canvas::{Canvas, Path, mix, with_alpha};
 use crate::config::{Choice, Config, Hotkey, JOBS, Job, name_file};
 use crate::field::{Field, Typed};
-use crate::film::LASTS;
+use crate::film::{LASTS, SPEEDS};
 use crate::formats::{FORMATS, Format};
 use crate::geom::{Point, Rect, pt, rect};
 use crate::image::Image;
@@ -199,7 +199,6 @@ const WORDS: [(&str, &str, &str); 6] = [
     ("{w}x{h}", "大小", "Size"),
     ("/", "分文件夹", "Folder"),
 ];
-const RATES: [u8; 4] = [15, 24, 30, 60];
 const COUNTS: [u8; 4] = [0, 3, 5, 10];
 const SIZES: [u32; 4] = [512, 2048, 10240, 0];
 
@@ -332,7 +331,7 @@ impl Settings {
                 let off = tr("不要", "Off");
                 let secs = tr(" 秒", " s");
                 vec![
-                    l(What::FilmSpeed, tr("每秒几帧", "Pictures a second"), "", some(&RATES, k.fps, off, "")),
+                    l(What::FilmSpeed, tr("每秒几帧", "Pictures a second"), "", some(&SPEEDS, k.fps, off, "")),
                     l(What::FilmCount, tr("开始前倒数", "Count down before it begins"), "", some(&COUNTS, k.count, off, secs)),
                     l(
                         What::FilmLast,
@@ -834,7 +833,7 @@ impl Settings {
                 self.fields[0].set(&format!("{now}{gap}{word}"));
                 return self.field_changed(0);
             }
-            What::FilmSpeed => c.film.fps = RATES[n],
+            What::FilmSpeed => c.film.fps = SPEEDS[n],
             What::FilmCount => c.film.count = COUNTS[n],
             What::FilmLast => c.film.last = LASTS[n + 1],
             What::FilmClicks => c.film.clicks ^= true,

@@ -1109,6 +1109,22 @@ fn windows(ds: &[Display], one: Option<u32>) -> Vec<WinInfo> {
     out
 }
 
+fn tray_art() -> Image {
+    let art = jie_core::ui::icon_mask(jie_core::ui::Icon::Spotlight, 36);
+    let mut img = Image::new(36, 36);
+    Canvas::on(&mut img, pt(0, 0)).mask(&art, 0, 0, 0xFF000000);
+    img
+}
+
+/// A template is coloured by the menu bar to fit.
+fn set_tray(b: &NSStatusBarButton, img: &Image, template: bool) {
+    if let Some(i) = encode_png(img, Effort::Small).ok().and_then(|d| NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&d))) {
+        i.setSize(NSSize::new(18.0, 18.0));
+        i.setTemplate(template);
+        b.setImage(Some(&i));
+    }
+}
+
 impl Backend for Mac {
     fn capture(&mut self, skip: Skip) -> Result<Capture> {
         self.may_look()?;
@@ -1532,15 +1548,7 @@ impl Backend for Mac {
         let item = bar.statusItemWithLength(NSSquareStatusItemLength);
         let target: Retained<TrayTarget> = unsafe { msg_send![super(TrayTarget::alloc(self.mtm).set_ivars(())), init] };
         if let Some(b) = item.button(self.mtm) {
-            // A template: the menu bar colours it to fit.
-            let art = jie_core::ui::icon_mask(jie_core::ui::Icon::Spotlight, 36);
-            let mut img = Image::new(36, 36);
-            Canvas::on(&mut img, pt(0, 0)).mask(&art, 0, 0, 0xFF000000);
-            if let Some(i) = encode_png(&img, Effort::Small).ok().and_then(|d| NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&d))) {
-                i.setSize(NSSize::new(18.0, 18.0));
-                i.setTemplate(true);
-                b.setImage(Some(&i));
-            }
+            set_tray(&b, &tray_art(), true);
             b.setToolTip(Some(&NSString::from_str(tr("截 Jie，单击截图", "Jie, click for a screenshot"))));
             unsafe {
                 b.setTarget(Some(&target));
@@ -1549,6 +1557,25 @@ impl Backend for Mac {
             b.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
         }
         self.tray = Some((item, target));
+    }
+
+    fn filming(&mut self, clock: Option<&str>, _: bool) {
+        let Some((item, _)) = &self.tray else { return };
+        let Some(b) = item.button(self.mtm) else { return };
+        // The time stands beside the icon, and the item is as wide as that needs.
+        item.setLength(if clock.is_some() { NSVariableStatusItemLength } else { NSSquareStatusItemLength });
+        b.setImagePosition(if clock.is_some() { NSCellImagePosition::ImageLeft } else { NSCellImagePosition::ImageOnly });
+        b.setTitle(&NSString::from_str(&clock.map_or(String::new(), |c| format!(" {c}"))));
+        if b.image().is_some_and(|i| i.isTemplate()) == clock.is_some() {
+            let img = if clock.is_some() { jie_core::film::stop_image(36) } else { tray_art() };
+            set_tray(&b, &img, clock.is_none());
+        }
+        let tip = if clock.is_some() {
+            tr("正在录屏，单击录完", "Recording, click to finish")
+        } else {
+            tr("截 Jie，单击截图", "Jie, click for a screenshot")
+        };
+        b.setToolTip(Some(&NSString::from_str(tip)));
     }
 
     fn autostart(&mut self, on: bool) -> Result<()> {

@@ -15,6 +15,7 @@ pub const HELP: &str = "\
   jie scroll          long screenshot of a scrolling area
   jie record          record an area; once more to finish
   jie replay          keep the last seconds from now on; once more to save them
+  jie forget          no longer keep the last seconds
   jie ocr [FILE...]   read text, QR and bar codes from an area, or from pictures
   jie pin [FILE...]   float pictures, or the clipboard, above other windows
   jie edit FILE       draw on a picture, or cut a recording
@@ -65,6 +66,7 @@ pub fn parse(args: &[String]) -> Result<Ask, String> {
             "settings" => a.settings = true,
             "solid" => a.solid = true,
             "unpin" => a.unpin = true,
+            "forget" => a.forget = true,
             "quit" => a.quit = true,
             "-o" | "--out" => a.out = Some(it.next().ok_or("--out needs a file name")?.into()),
             "-d" | "--delay" => {
@@ -104,8 +106,8 @@ fn address(words: &str) -> Result<Ask, String> {
 /// Relative paths mean something only to the program they were given to.
 pub fn absolute(mut args: Vec<String>) -> Vec<String> {
     let known = [
-        "open", "shot", "window", "last", "screen", "scroll", "record", "replay", "ocr", "pin", "edit", "history", "settings", "solid", "unpin",
-        "quit",
+        "open", "shot", "window", "last", "screen", "scroll", "record", "replay", "forget", "ocr", "pin", "edit", "history", "settings", "solid",
+        "unpin", "quit",
     ];
     let mut after_out = false;
     for a in &mut args {

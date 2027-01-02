@@ -264,6 +264,8 @@ pub trait Backend {
         false
     }
     fn tray(&mut self, on: bool);
+    /// Show in the tray for how long something is recorded; and whether the last while is kept.
+    fn filming(&mut self, clock: Option<&str>, keeps: bool);
     fn autostart(&mut self, on: bool) -> Result<()>;
     /// Take the Print Screen key from the system's own tool, where that needs a setting.
     fn print_key(&mut self, _on: bool) -> Result<()> {
@@ -285,6 +287,27 @@ pub trait Backend {
     /// Nothing is open any more: give unused memory back.
     fn rest(&mut self) {}
     fn quit(&mut self);
+}
+
+/// Free bytes on the disk that has this folder.
+pub fn room(folder: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    unsafe {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
+        let mut s: libc::statvfs = std::mem::zeroed();
+        // Their width differs from system to system.
+        #[allow(clippy::unnecessary_cast)]
+        (libc::statvfs(name.as_ptr(), &mut s) == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
+    }
+    #[cfg(windows)]
+    unsafe {
+        let name: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(folder.as_os_str()).chain([0]).collect();
+        let mut free = 0;
+        let name = windows::core::PCWSTR(name.as_ptr());
+        windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(name, Some(&mut free), None, None).ok()?;
+        Some(free)
+    }
 }
 
 /// Cut a tall picture where nothing is written, for recognisers with a size limit.

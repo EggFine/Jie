@@ -106,19 +106,19 @@ pub struct Choice {
     pub loud: [u32; 2],
     pub scale: u32,
     pub out: Out,
-    /// Under ten megabytes.
-    pub small: bool,
+    /// How many megabytes it may have; 0 for any.
+    pub most: u8,
     pub dress: Dress,
 }
 
 pub const SPEEDS: [u32; 6] = [50, 100, 125, 150, 200, 400];
 pub const SCALES: [u32; 3] = [100, 75, 50];
-/// What small means: many mail boxes and chats take no more.
-pub const SMALL: u64 = 10_000_000;
+/// Megabytes: many mail boxes and chats take no more.
+pub const MOSTS: [u8; 2] = [10, 25];
 
 impl Choice {
     pub fn new(long: u64, out: Out) -> Choice {
-        Choice { from: 0, to: long, crop: None, speed: 100, loud: [100, 100], scale: 100, out, small: false, dress: Dress::Plain }
+        Choice { from: 0, to: long, crop: None, speed: 100, loud: [100, 100], scale: 100, out, most: 0, dress: Dress::Plain }
     }
 
     pub fn to_line(&self) -> String {
@@ -134,7 +134,7 @@ impl Choice {
             self.loud[0] as u64,
             self.loud[1] as u64,
             self.scale as u64,
-            self.small as u64,
+            self.most as u64,
             self.dress as u64,
         ];
         let n: Vec<String> = n.iter().map(|n| n.to_string()).collect();
@@ -145,7 +145,7 @@ impl Choice {
         let mut w = s.split(' ');
         let out = Out::from_code(w.next()?)?;
         let n: Vec<i64> = w.map_while(|n| n.parse().ok()).collect();
-        let [from, to, x, y, cw, ch, speed, a, b, scale, small, dress] = n[..] else { return None };
+        let [from, to, x, y, cw, ch, speed, a, b, scale, most, dress] = n[..] else { return None };
         let crop = rect(x as i32, y as i32, cw as i32, ch as i32);
         Some(Choice {
             from: from as u64,
@@ -155,7 +155,7 @@ impl Choice {
             loud: [a, b].map(|l| l.clamp(0, 200) as u32),
             scale: scale.clamp(10, 100) as u32,
             out,
-            small: small != 0,
+            most: most.clamp(0, 255) as u8,
             dress: [Dress::Plain, Dress::Clear, Dress::Back].into_iter().find(|d| *d as i64 == dress)?,
         })
     }
@@ -177,7 +177,7 @@ pub enum Spot {
     Dress(Dress),
     Scale(u32),
     Out(Out),
-    Small,
+    Most(u8),
     Delete,
     Again,
     Folder,
@@ -242,7 +242,8 @@ pub struct Cutter {
     pub can_share: bool,
     pub again: bool,
     /// How far the making is, in hundredths.
-    pub work: Option<u32>,
+    /// How much of it in hundredths, and how many bytes it will take; 0 while that is unknown.
+    pub work: Option<(u32, u64)>,
     pub note: String,
     pub cropping: bool,
     pub strip: Vec<Option<Image>>,
@@ -364,6 +365,11 @@ impl Cutter {
     }
 
     /// Of one small picture on the line of time.
+    /// What the film is already.
+    pub fn own(&self) -> Out {
+        self.first.out
+    }
+
     pub fn strip_size(&self) -> (i32, i32) {
         let t = self.time_line();
         (t.w / STRIP as i32 + 1, t.h)
@@ -474,7 +480,8 @@ impl Cutter {
         }
         if !self.choice.out.is_sound() && self.choice.out != Out::Mov {
             x += self.u(18.0);
-            chip!(Spot::Small, tr("10 MB 以内", "Under 10 MB"));
+            chip!(Spot::Most(MOSTS[0]), tr("10 MB 以内", "Under 10 MB"));
+            chip!(Spot::Most(MOSTS[1]), tr("25 MB 以内", "Under 25 MB"));
         }
         out
     }
@@ -660,7 +667,15 @@ impl Cutter {
                     return self.pull(*p);
                 }
                 let h = self.at(*p, f);
-                (std::mem::replace(&mut self.hover, h) != h).then_some(Want::Repaint)
+                if h == self.hover {
+                    return None;
+                }
+                if h.is_some() {
+                    // What was said about one thing gives way to what the next one is.
+                    self.note.clear();
+                }
+                self.hover = h;
+                Some(Want::Repaint)
             }
             Input::Down { at, button: Button::Left, .. } => {
                 self.note.clear();
@@ -769,8 +784,8 @@ impl Cutter {
                 self.cropping &= !o.is_sound();
                 if was != self.cropping || c.dress != Dress::Plain { Want::View } else { Want::Repaint }
             }
-            Spot::Small => {
-                c.small = !c.small;
+            Spot::Most(n) => {
+                c.most = if c.most == n { 0 } else { n };
                 Want::Repaint
             }
             Spot::Delete => Want::Delete,
@@ -799,7 +814,7 @@ impl Cutter {
             Spot::Dress(d) => c.dress == d,
             Spot::Scale(v) => c.scale == v,
             Spot::Out(o) => c.out == o,
-            Spot::Small => c.small,
+            Spot::Most(n) => c.most == n,
             _ => false,
         }
     }
@@ -984,8 +999,11 @@ impl Cutter {
         let room = Rect::from_edges(o.x + left + self.u(18.0), y, o.x + right - self.u(18.0), y + self.u(36.0));
         let px = 13.0 * s;
         let top = room.y + (room.h - f.metrics(px).1 as i32) / 2;
-        if let Some(n) = self.work {
-            let text = format!("{} {n}%", tr("正在做", "Making it"));
+        if let Some((n, bytes)) = self.work {
+            let mut text = format!("{} {n}%", tr("正在做", "Making it"));
+            if bytes > 0 {
+                text += &format!("{}{}", tr("，大约 ", ", about "), size(bytes));
+            }
             let w = f.put(c, &text, room.x as f32, top, px, t.text) as i32 + self.u(14.0);
             let bar = Rect::from_edges(room.x + w, room.center().y - self.u(3.0), room.right(), room.center().y + self.u(3.0));
             c.fill_rrect(bar, 3.0 * s, t.hover);
@@ -994,14 +1012,14 @@ impl Cutter {
         }
         let about = match self.hover {
             Some(Spot::Out(o)) => Some(o.about()),
-            Some(Spot::Small) => Some(tr("太大就自动缩小画面、降一点画质", "Gets smaller and a little less sharp until it fits")),
+            Some(Spot::Most(_)) => Some(tr("太大就自动缩小画面、降一点画质", "Gets smaller and a little less sharp until it fits")),
             Some(Spot::From | Spot::To) => Some(tr("拖动，剪掉头尾", "Pull to cut off the beginning or the end")),
             Some(Spot::Dress(Dress::Clear | Dress::Back)) => Some(tr("和截图的美化用同一套设置", "With the same settings as for screenshots")),
             _ => tip,
         };
         let (text, ink) = match about {
-            Some(t2) => (t2, t.faint),
-            None => (self.note.as_str(), t.accent),
+            Some(t2) if self.note.is_empty() => (t2, t.faint),
+            _ => (self.note.as_str(), t.accent),
         };
         f.put(c, &f.fit(text, room.w as f32, px), room.x as f32, top, px, ink);
     }
@@ -1025,7 +1043,7 @@ mod tests {
     fn choices_cross_over() {
         let mut c = Choice::new(5000, Out::Apng);
         c.crop = Some(rect(10, 20, 300, 200));
-        (c.from, c.speed, c.loud, c.scale, c.small, c.dress) = (1200, 150, [30, 200], 50, true, Dress::Clear);
+        (c.from, c.speed, c.loud, c.scale, c.most, c.dress) = (1200, 150, [30, 200], 50, 25, Dress::Clear);
         assert_eq!(Choice::from_line(&c.to_line()), Some(c));
         assert_eq!(Choice::from_line("gif 1 2"), None);
     }

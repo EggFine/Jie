@@ -96,7 +96,7 @@ impl Frame {
 /// Dresses a picture of that size; none if it stays as it is.
 pub type Dress<'a> = &'a dyn Fn(i32, i32) -> Option<Frame>;
 /// Told how far it is, in hundredths; says whether to go on.
-pub type Tell<'a> = &'a mut dyn FnMut(u32) -> bool;
+pub type Tell<'a> = &'a mut dyn FnMut(u32, u64) -> bool;
 
 /// Sound that starts where the film does, in order.
 struct Voice {
@@ -492,7 +492,7 @@ fn try_out(
     let (mut wait, mut first) = (None::<Shown>, true);
     let (mut last, mut least) = (0, end.min(1000 / fps as u64 * 4).max(1));
     let slot = |ms: u64| ms * fps as u64 / 1000;
-    let mut told = 0;
+    let (mut told, mut bytes, mut head) = (0, 0u64, 0u64);
     loop {
         let next = scenes.next(film)?.filter(|n| n.0 < c.to);
         let over = next.is_none();
@@ -524,18 +524,22 @@ fn try_out(
                 samples.extend(kept.into_iter().map(|k| Sample { track: 0, at: k.at, key: k.key, data: k.data }));
             }
             let done = at as f32 / end as f32;
-            let bytes = match &into {
-                Into::Reel(r) => r.size(),
-                _ => 0,
-            };
+            if let Into::Reel(r) = &into {
+                bytes = r.size();
+            }
+            // The first picture is whole, and later ones may be only what changes.
+            if head == 0 {
+                head = bytes;
+            }
             // No need to go to the end when it will be far too large.
-            if let Some(m) = c.most.filter(|m| bytes > *m) {
+            if let Some(m) = c.most.filter(|m| bytes > *m && matches!(into, Into::Reel(_))) {
                 return Ok(End::Large(bytes as f32 / done.max(0.01) / m as f32));
             }
             let now = (done * 100.0) as u32;
             if now != told {
                 told = now;
-                if !tell(now) {
+                let whole = if now < 2 { 0 } else { head + (bytes.saturating_sub(head) as f32 / done.max(0.01)) as u64 };
+                if !tell(now, whole) {
                     return Ok(End::Stopped);
                 }
             }
@@ -559,9 +563,11 @@ fn try_out(
             }
             if let Some(f) = &mut writer {
                 let at = samples.last().map_or(0, |s| s.at);
+                bytes += samples.iter().map(|s| s.data.len() as u64).sum::<u64>();
                 samples.drain(..).try_for_each(|s| f.push(s))?;
                 if let Some(l) = &mut line {
                     l.until(film, if over { u64::MAX } else { at * RATE as u64 / TICKS as u64 }, 1, &mut samples)?;
+                    bytes += samples.iter().map(|s| s.data.len() as u64).sum::<u64>();
                     samples.drain(..).try_for_each(|s| f.push(s))?;
                 }
             }
@@ -606,7 +612,7 @@ fn only_sound(film: &mut Film, c: &Cut, kit: &dyn Kit, to: &Path, tell: Tell) ->
             let d: Vec<u8> = s.iter().flat_map(|v| v.to_le_bytes()).collect();
             f.write_all(&d)?;
             n += d.len() as u32;
-            if !tell(((sound.now - from) * 100 / all) as u32) {
+            if !tell(((sound.now - from) * 100 / all) as u32, all * 4 + 44) {
                 return Ok(false);
             }
         }
@@ -621,7 +627,7 @@ fn only_sound(film: &mut Film, c: &Cut, kit: &dyn Kit, to: &Path, tell: Tell) ->
     while !line.over {
         line.until(film, line.end() + 1, 0, &mut out)?;
         out.drain(..).try_for_each(|s| f.push(s))?;
-        if !tell(((line.sound.now - from) * 100 / all) as u32) {
+        if !tell(((line.sound.now - from) * 100 / all) as u32, 0) {
             return Ok(false);
         }
     }
@@ -738,8 +744,13 @@ mod tests {
         ];
         for (name, c, dress, size, long) in all {
             let to = dir.join(name);
-            assert!(make(&mut film, &c, &Own, dress, &to, &mut |_| true).unwrap(), "{name}");
+            let mut told = Vec::new();
+            assert!(make(&mut film, &c, &Own, dress, &to, &mut |n, b| (told.push((n, b)), true).1).unwrap(), "{name}");
             let bytes = std::fs::metadata(&to).unwrap().len();
+            // Half way through it is known roughly how large it will be.
+            if let Some(half) = told.iter().rev().find(|t| t.0 <= 60 && t.1 > 0).filter(|_| c.most.is_none()) {
+                assert!(half.1.abs_diff(bytes) < bytes / 2, "{name}: {half:?} of {bytes}");
+            }
             assert!(c.most.is_none_or(|m| bytes <= m), "{name}: {bytes}");
             if let Kind::Film { .. } | Kind::Mov = c.kind {
                 let f = Film::open(File::open(&to).unwrap()).unwrap();

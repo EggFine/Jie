@@ -376,6 +376,7 @@ struct Watch {
     dup: Option<Dup>,
     /// When the card may be asked again.
     retry: Instant,
+    begun: bool,
     clean: Vec<u32>,
     pic: Surface,
     pointer: bool,
@@ -392,6 +393,7 @@ pub fn eye(s: &Spec, r: Rect) -> Result<Box<dyn Eye>> {
         r,
         dup,
         retry: Instant::now(),
+        begun: false,
         clean: vec![0; len],
         pic: Surface::new(r.w, r.h)?,
         pointer: s.pointer,
@@ -536,11 +538,13 @@ fn prepare(mf: Mf, a: &IMFActivate, (w, h): (usize, usize), fps: u32, hevc: bool
 impl Watch {
     /// A new picture of the screen, without the pointer.
     fn shoot(&mut self) -> Result<bool> {
+        // The card tells only what changes from now on; what is there already comes the slow way.
+        let first = !std::mem::replace(&mut self.begun, true);
         if self.dup.is_none() && Instant::now() > self.retry {
             self.dup = Dup::new(self.r).ok();
             self.retry = Instant::now() + Duration::from_secs(1);
         }
-        if let Some(d) = &self.dup {
+        if let Some(d) = self.dup.as_ref().filter(|_| !first) {
             match d.shoot(self.r, &mut self.clean) {
                 Ok(fresh) => return Ok(fresh),
                 Err(e) => {
@@ -556,7 +560,7 @@ impl Watch {
             ReleaseDC(None, dc);
             let _ = GdiFlush();
         }
-        let fresh = self.pic.px() != &self.clean[..];
+        let fresh = first || self.pic.px() != &self.clean[..];
         if fresh {
             self.clean.copy_from_slice(self.pic.px());
         }

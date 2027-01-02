@@ -203,6 +203,7 @@ pub fn serve(args: &[String]) {
             }
             ["take", ref rest @ ..] => super::take::serve(rest)?,
             ["hands"] => super::take::watch_hands()?,
+            ["listen"] => super::take::listen()?,
             ["lens", ref look @ ..] => super::camera::serve(look)?,
             ["cut", f] => super::cutting::serve(f)?,
             ["make", f, new, ref order @ ..] => super::cutting::make(f, new, order)?,

@@ -216,6 +216,7 @@ struct State {
     wheel: f32,
     taskbar: u32,
     tray: bool,
+    filming: bool,
     /// The watch for clicks beside a menu is on.
     armed: bool,
     /// When a window was last taken away.
@@ -601,7 +602,11 @@ fn load_cursor(c: Cursor) -> Option<HCURSOR> {
 }
 
 fn icon(size: i32) -> Option<HICON> {
-    let img = jie_core::panels::logo_image(size);
+    icon_of(jie_core::panels::logo_image(size))
+}
+
+fn icon_of(img: Image) -> Option<HICON> {
+    let size = img.w;
     // Icons want straight colour, not premultiplied.
     let px: Vec<u32> = jie_core::codec::rgba(&img).as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes([c[2], c[1], c[0], c[3]])).collect();
     unsafe {
@@ -614,21 +619,40 @@ fn icon(size: i32) -> Option<HICON> {
     }
 }
 
-fn show_tray(h: HWND, on: bool) {
+/// The icon and what it says; `how` is whether it is put there or only changed.
+fn dress_tray(h: HWND, how: NOTIFY_ICON_MESSAGE, img: Option<Image>, tip: &str) {
     let mut d = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: h, uID: 1, ..Default::default() };
+    d.uFlags = NIF_TIP;
+    if how == NIM_ADD {
+        d.uFlags |= NIF_MESSAGE;
+        d.uCallbackMessage = WM_TRAY;
+    }
+    if let Some(i) = img.and_then(icon_of) {
+        d.uFlags |= NIF_ICON;
+        d.hIcon = i;
+    }
+    for (d, c) in d.szTip[..127].iter_mut().zip(tip.encode_utf16()) {
+        *d = c;
+    }
+    unsafe {
+        let _ = Shell_NotifyIconW(how, &d);
+        let _ = DestroyIcon(d.hIcon);
+    }
+}
+
+fn tray_size() -> i32 {
+    unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16)
+}
+
+fn show_tray(h: HWND, on: bool) {
+    let d = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: h, uID: 1, ..Default::default() };
     unsafe {
         if !on {
             let _ = Shell_NotifyIconW(NIM_DELETE, &d);
             return;
         }
-        d.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-        d.uCallbackMessage = WM_TRAY;
-        d.hIcon = icon(GetSystemMetrics(SM_CXSMICON).max(16)).unwrap_or_default();
-        let tip: Vec<u16> = tr("截 Jie，单击截图", "Jie, click for a screenshot").encode_utf16().collect();
-        d.szTip[..tip.len()].copy_from_slice(&tip);
-        let _ = Shell_NotifyIconW(NIM_ADD, &d);
-        let _ = DestroyIcon(d.hIcon);
     }
+    dress_tray(h, NIM_ADD, Some(jie_core::panels::logo_image(tray_size())), tr("截 Jie，单击截图", "Jie, click for a screenshot"));
 }
 
 // ---- running ------------------------------------------------------------------------
@@ -1402,6 +1426,18 @@ impl Backend for Win {
     fn tray(&mut self, on: bool) {
         with(|s| s.tray = on);
         show_tray(self.helper, on);
+    }
+
+    fn filming(&mut self, clock: Option<&str>, _: bool) {
+        let tip = match clock {
+            Some(c) => format!("{} {c}{}", tr("正在录屏", "Recording"), tr("，单击录完", ", click to finish")),
+            None => tr("截 Jie，单击截图", "Jie, click for a screenshot").into(),
+        };
+        let was = with(|s| std::mem::replace(&mut s.filming, clock.is_some()));
+        let size = tray_size();
+        let img =
+            (was != clock.is_some()).then(|| if clock.is_some() { jie_core::film::stop_image(size) } else { jie_core::panels::logo_image(size) });
+        dress_tray(self.helper, NIM_MODIFY, img, &tip);
     }
 
     fn autostart(&mut self, on: bool) -> Result<()> {

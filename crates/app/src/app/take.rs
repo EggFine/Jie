@@ -2,6 +2,7 @@
 
 use crate::platform::{Result, Spec, film};
 use jie_core::geom::rect;
+use jie_core::ui::tr;
 use jie_film::take::{self, Plan};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -69,12 +70,71 @@ fn finish(f: &std::path::Path) {
     }
 }
 
+/// No recording begins with less room on the disk, and one that runs out of it ends while it
+/// can still be finished.
+const ROOM: (u64, u64) = (200_000_000, 100_000_000);
+
+/// What went wrong, in words for people.
+pub(super) fn why(e: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
+    let full = e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::StorageFull);
+    if full { tr("磁盘满了，腾点地方再试", "The disk is full; make some room first").into() } else { e.to_string().replace('\n', " ") }
+}
+
+/// `listen`: says ten times a second how loud the microphone is, until its input ends.
+pub fn listen() -> Result<()> {
+    use std::time::{Duration, Instant};
+    std::thread::spawn(|| {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        std::process::exit(0);
+    });
+    #[cfg(debug_assertions)]
+    let from = if std::env::var_os("JIE_TONE").is_some() { Ok(tone()) } else { film::ear(true) };
+    #[cfg(not(debug_assertions))]
+    let from = film::ear(true);
+    let from = match from {
+        Ok(f) => f,
+        Err(e) => {
+            println!("deaf {e}");
+            return Ok(());
+        }
+    };
+    let (mut loud, mut told) = (0, Instant::now());
+    for h in from {
+        loud = h.sound.iter().map(|v| (*v as i32).abs()).fold(loud, i32::max);
+        if told.elapsed() > Duration::from_millis(100) {
+            told = Instant::now();
+            println!("loud {}", std::mem::take(&mut loud) / 328);
+        }
+    }
+    Ok(())
+}
+
 /// `take AREA FPS FLAGS FILE [LAST-SECONDS]`
 pub fn serve(words: &[&str]) -> Result<()> {
     let [area, fps, flags, file, last @ ..] = words else { return Err("nothing to record".into()) };
     let spec = Spec::from_args(area, fps, flags);
     let plan = Plan { file: PathBuf::from(file), last: last.first().and_then(|s| s.parse().ok()), fps: spec.fps };
     let (tx, orders) = channel();
+    if plan.last.is_none() {
+        let room = |f: &std::path::Path| f.parent().and_then(crate::platform::room).unwrap_or(u64::MAX);
+        let left = room(&plan.file);
+        if left < ROOM.0 {
+            let left = jie_core::film::size(left);
+            println!("no {} {left}{}", tr("磁盘只剩", "Only"), tr("，腾点地方再录", " are free on the disk; make some room first"));
+            return Ok(());
+        }
+        let (tx, file) = (tx.clone(), plan.file.clone());
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if room(&file) < ROOM.1 {
+                    println!("full");
+                    let _ = tx.send("stop".into());
+                    return;
+                }
+            }
+        });
+    }
     std::thread::spawn(move || {
         for l in std::io::stdin().lock().lines().map_while(|l| l.ok()) {
             if tx.send(l).is_err() {
@@ -121,7 +181,7 @@ pub fn serve(words: &[&str]) -> Result<()> {
     };
     let done = go();
     if let Err(e) = done {
-        tell(&format!("no {}", e.to_string().replace('\n', " ")));
+        tell(&format!("no {}", why(&*e)));
         std::process::exit(1);
     }
     Ok(())
@@ -155,11 +215,11 @@ pub fn watch_hands() -> Result<()> {
         let (was, is) = (old.main || old.other, now.main || now.other);
         let at = now.at.map_or(String::new(), |p| format!(" {} {}", p.x, p.y));
         if is && !was {
-            writeln!(out, "{} {at}", if now.other { "down-other" } else { "down" })?;
+            writeln!(out, "{}{at}", if now.other { "down-other" } else { "down" })?;
         } else if was && !is {
-            writeln!(out, "up {at}")?;
+            writeln!(out, "up{at}")?;
         } else if is && now.at != old.at {
-            writeln!(out, "at-hand {at}")?;
+            writeln!(out, "at-hand{at}")?;
         }
         for k in now.keys.iter().filter(|k| !old.keys.contains(k)) {
             let plain = !now.mods.ctrl && !now.mods.alt && !now.meta;

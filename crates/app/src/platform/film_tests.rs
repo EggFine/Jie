@@ -94,3 +94,10 @@ pub fn sound() {
     let loud = |k: usize| out.chunks(2).map(|c| (c[k] as i32).abs()).max().unwrap();
     assert!((loud(0) - 9000).abs() < 900 && (loud(1) - 4500).abs() < 500);
 }
+
+#[test]
+fn room_on_the_disk() {
+    let free = super::room(&std::env::temp_dir()).unwrap();
+    assert!(free > 1_000_000, "{free}");
+    assert!(super::room(std::path::Path::new("/no/such/folder")).is_none());
+}

@@ -20,9 +20,14 @@ pub struct Filming {
     window: Option<(u64, Point)>,
     marks: Vec<WinId>,
     bar: Option<(WinId, Rect)>,
+    /// Where the bar was pulled to, by its middle, and what is being pulled.
+    spot: Option<Point>,
+    grab: Option<(Point, Rect)>,
     pub view: Bar,
     recorder: Option<(Child, ChildStdin)>,
     hands: Option<Child>,
+    /// Hears how loud the microphone is before anything is recorded.
+    ears: Option<(u32, Child)>,
     file: PathBuf,
     /// Seconds still to count, and since when.
     count: Option<(WinId, Rect, u8, Instant)>,
@@ -34,6 +39,8 @@ pub struct Filming {
     /// Where the pointer was last.
     hand: Option<Point>,
     pub camera: Option<Camera>,
+    /// It had to end because the disk is nearly full.
+    full: bool,
 }
 
 struct Ring {
@@ -56,6 +63,10 @@ pub struct Replay {
 impl Filming {
     pub fn bar_win(&self) -> Option<WinId> {
         self.bar.map(|b| b.0)
+    }
+
+    pub fn count_win(&self) -> Option<WinId> {
+        self.count.map(|c| c.0)
     }
 
     pub fn board_win(&self) -> Option<WinId> {
@@ -102,9 +113,12 @@ impl App {
             window: window.map(|w| (w.id, pt(area.x - w.rect.x, area.y - w.rect.y))),
             marks: Vec::new(),
             bar: None,
+            spot: None,
+            grab: None,
             view,
             recorder: None,
             hands: None,
+            ears: None,
             file: PathBuf::new(),
             count: None,
             again: false,
@@ -113,6 +127,7 @@ impl App {
             board: None,
             hand: None,
             camera: None,
+            full: false,
         };
         for r in strips(area, (3.0 * scale) as i32) {
             if let Ok(id) = b.open(Role::Mark, r) {
@@ -126,6 +141,7 @@ impl App {
         if self.config.film.camera {
             self.open_camera(b);
         }
+        self.listen_in(b);
         b.after(TICK, T_FILM);
     }
 
@@ -136,14 +152,22 @@ impl App {
         let (screen, scale) = b.screen_at(f.area.center());
         let gap = (12.0 * scale) as i32;
         let x = (f.area.center().x - w / 2).clamp(screen.x + gap, (screen.right() - w - gap).max(screen.x + gap));
-        let y = if f.area.bottom() + gap + h <= screen.bottom() {
+        let y = if let Some(p) = f.spot {
+            let (screen, _) = b.screen_at(p);
+            let r = rect(p.x - w / 2, p.y - h / 2, w, h).clamp_into(&screen);
+            return self.put_bar(b, r);
+        } else if f.area.bottom() + gap + h <= screen.bottom() {
             f.area.bottom() + gap
         } else if f.area.y - gap - h >= screen.y {
             f.area.y - gap - h
         } else {
             screen.bottom() - h - gap * 2
         };
-        let r = rect(x, y, w, h);
+        self.put_bar(b, rect(x, y, w, h));
+    }
+
+    fn put_bar(&mut self, b: &mut dyn Backend, r: Rect) {
+        let Some(f) = &mut self.filming else { return };
         match f.bar {
             Some((id, old)) => {
                 if old != r {
@@ -175,18 +199,32 @@ impl App {
         let Some((id, r)) = f.bar else { return };
         match i {
             Input::Move(p, _) => {
+                if let Some((from, old)) = f.grab {
+                    let d = p - from;
+                    let (screen, _) = b.screen_at(p);
+                    let to = old.offset(d.x, d.y).clamp_into(&screen);
+                    // Not into the picture, where it cannot be left out of it.
+                    if f.view.stage != Stage::Ready && to.intersects(&f.area) && !b.leave_out(id) {
+                        return;
+                    }
+                    f.spot = Some(to.center());
+                    return self.put_bar(b, to);
+                }
                 let h = f.view.at(p - pt(r.x, r.y));
                 if h != f.view.hover {
                     f.view.hover = h;
-                    b.cursor(id, if h.is_some() { Cursor::Hand } else { Cursor::Arrow });
+                    b.cursor(id, if h.is_some() { Cursor::Hand } else { Cursor::Move });
                     self.paint_bar(b);
                 }
             }
             Input::Down { at, button: Button::Left, .. } => {
                 if let Some(c) = f.view.at(at - pt(r.x, r.y)) {
                     self.bar_do(b, c);
+                } else {
+                    f.grab = Some((at, r));
                 }
             }
+            Input::Up { button: Button::Left, .. } => f.grab = None,
             _ => {}
         }
     }
@@ -254,6 +292,41 @@ impl App {
         if c == BarCmd::Camera {
             if self.config.film.camera { self.open_camera(b) } else { self.close_camera(b) }
         }
+        if c == BarCmd::Mic {
+            self.listen_in(b);
+        }
+    }
+
+    /// Hear the microphone while it is chosen and nothing runs yet, and only then.
+    fn listen_in(&mut self, b: &mut dyn Backend) {
+        let Some(f) = &mut self.filming else { return };
+        let on = f.view.film.mic && f.view.stage == Stage::Ready;
+        if on == f.ears.is_some() {
+            return;
+        }
+        f.view.loud = [0; 2];
+        if let Some((_, mut c)) = f.ears.take() {
+            self.spawn(move || {
+                drop(c.stdin.take());
+                let _ = c.wait();
+            });
+            return;
+        }
+        self.films += 1;
+        let number = self.films;
+        if let Ok(mut c) = apart::start(&["listen"])
+            && let Some(from) = c.stdout.take()
+        {
+            f.ears = Some((number, c));
+            self.listen(b, number, from);
+        }
+    }
+
+    /// A press on the seconds that are still to count: enough waiting.
+    pub(super) fn count_input(&mut self, b: &mut dyn Backend, i: Input) {
+        if matches!(i, Input::Down { button: Button::Left, .. }) {
+            self.start_recorder(b);
+        }
     }
 
     // ---- beginning and ending -----------------------------------------------------------------
@@ -264,6 +337,8 @@ impl App {
             return;
         }
         (f.view.stage, f.view.hover) = (Stage::Soon, None);
+        self.listen_in(b);
+        let Some(f) = &mut self.filming else { return };
         let (screen, scale) = b.screen_at(f.area.center());
         let n = f.view.film.count;
         // Where the bar can neither lie outside the picture nor be left out of it, it goes
@@ -296,6 +371,8 @@ impl App {
         let r = rect(f.area.center().x - side / 2, f.area.center().y - side / 2, side, side);
         match b.open(Role::Ghost, r) {
             Ok(id) => {
+                b.click_through(id, false);
+                b.cursor(id, Cursor::Hand);
                 f.count = Some((id, r, n, Instant::now()));
                 self.paint_count(b);
             }
@@ -392,6 +469,21 @@ impl App {
         f.view.stage = if paused { Stage::Running } else { Stage::Paused };
         self.order(if paused { "go" } else { "pause" });
         self.paint_bar(b);
+        self.show_clock(b);
+    }
+
+    /// What the tray says: for how long something is recorded, or that nothing is.
+    pub(super) fn show_clock(&mut self, b: &mut dyn Backend) {
+        let clock = self.filming.as_ref().and_then(|f| match f.view.stage {
+            Stage::Running => Some(film::clock(f.view.at)),
+            Stage::Paused => Some(format!("{} {}", film::clock(f.view.at), tr("暂停了", "paused"))),
+            _ => None,
+        });
+        let now = (clock, self.replay.is_some());
+        if self.resident && now != self.clock {
+            b.filming(now.0.as_deref(), now.1);
+            self.clock = now;
+        }
     }
 
     /// The shortcut, the tray icon: whatever comes next.
@@ -438,7 +530,12 @@ impl App {
     fn close_film(&mut self, b: &mut dyn Backend) {
         self.clear_air(b);
         self.close_camera(b);
+        if let Some(f) = &mut self.filming {
+            f.view.stage = Stage::Ending;
+            self.listen_in(b);
+        }
         let Some(f) = self.filming.take() else { return };
+        self.show_clock(b);
         f.marks.into_iter().chain(f.bar.map(|b| b.0)).for_each(|w| b.close(w));
         if let Some((mut child, to)) = f.recorder {
             drop(to);
@@ -452,6 +549,18 @@ impl App {
         let (what, rest) = line.split_once(' ').unwrap_or((line, ""));
         if self.replay.as_ref().is_some_and(|r| r.number == number) {
             return self.replay_news(b, what, rest);
+        }
+        if let Some(f) = self.filming.as_mut().filter(|f| f.ears.as_ref().is_some_and(|e| e.0 == number)) {
+            match what {
+                "loud" => f.view.loud[1] = rest.parse().unwrap_or(0),
+                // Better now than after everything was said.
+                "deaf" => {
+                    let text = rest.to_string();
+                    return self.tell(b, Icon::Mic, &text);
+                }
+                _ => return,
+            }
+            return self.paint_bar(b);
         }
         let Some(f) = self.filming.as_mut().filter(|f| f.number == number) else { return };
         let mut n = rest.split(' ').map_while(|n| n.parse::<i32>().ok());
@@ -469,11 +578,20 @@ impl App {
                     f.view.stage = Stage::Running;
                 }
                 self.paint_bar(b);
+                self.show_clock(b);
             }
             "done" => {
-                let (file, about, area) = (PathBuf::from(rest), f.about.clone(), f.area);
+                let (file, about, area, full) = (PathBuf::from(rest), f.about.clone(), f.area, f.full);
                 self.close_film(b);
                 self.film_done(b, file, about, Some(area));
+                if full {
+                    let text = tr("磁盘快满了，录到这里就停了，已经存好", "The disk is nearly full: the recording stopped here and is saved");
+                    self.tell(b, Icon::Film, text);
+                }
+            }
+            "full" => {
+                f.full = true;
+                self.stop_film(b);
             }
             "note" => {
                 let text = format!("{rest}{}", tr("，这次不录它", ": recording without it"));
@@ -732,6 +850,7 @@ impl App {
         match self.start_take(b, &spec, &never, Some(secs)) {
             Ok((child, to)) => {
                 self.replay = Some(Replay { number, child, to, about: About::default(), size });
+                self.show_clock(b);
                 let key = self.config.keys[JOBS.iter().position(|j| *j == Job::Replay).unwrap_or(0)].map(|k| k.show());
                 let how = key.unwrap_or_else(|| tr("托盘菜单", "the tray menu").into());
                 let text = if tr("zh", "") == "zh" {
@@ -749,6 +868,7 @@ impl App {
         if let Some(mut r) = self.replay.take() {
             let _ = writeln!(r.to, "drop").and_then(|_| r.to.flush());
             self.spawn(move || _ = r.child.wait());
+            self.show_clock(b);
             self.tell(b, Icon::Check, tr("不再留着了，内存里的也丢掉了", "No longer kept, and what was is gone"));
         }
     }
@@ -761,7 +881,10 @@ impl App {
                 self.film_done(b, PathBuf::from(rest), about, None);
             }
             "no" => self.tell(b, Icon::Close, rest),
-            "end" => self.replay = None,
+            "end" => {
+                self.replay = None;
+                self.show_clock(b);
+            }
             _ => {}
         }
     }

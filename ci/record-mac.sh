@@ -8,11 +8,11 @@ mem() { echo "MEMORY $1 $(footprint $P 2>/dev/null | grep -i 'phys_footprint:' |
 echo 'Something to film' > page.txt; open -a TextEdit page.txt; sleep 2; osascript -e 'tell application "TextEdit" to set bounds of window 1 to {60, 60, 760, 500}'; sleep 1
 export JIE_TONE=1 JIE_SEEN=1; "$J" 2> err.txt & P=$!; sleep 2; mem waiting
 echo "== the bar, the camera"
-"$J" record; sleep 1; drag 100,100 500,300 900,560; cliclick c:470,595 w:300; sleep 2.5; look ready
-drag 190,470 400,300 760,250; cliclick c:704,595 w:300; sleep 1; look count; sleep 4
+"$J" record; sleep 2.5; drag 100,100 500,300 900,560; cliclick c:470,595 w:300 c:432,595 w:300; sleep 2.5; look ready
+drag 190,470 400,300 760,250; drag 330,595 380,620 430,660; cliclick c:804,660 w:300; sleep 1; look count; cliclick c:500,330 w:300; sleep 1.5; look running
 echo "== clicks, keys, drawing"
 cliclick kd:cmd,shift t:k ku:cmd,shift w:200 dd:300,300 w:300; look click; cliclick du:300,300 w:300
-cliclick c:478,595 w:400; drag 200,200 300,350 520,420; look draw; mem recording
+cliclick c:578,660 w:400; drag 200,200 300,350 520,420; look draw; mem recording
 echo "== the cutting window"
 "$J" record; sleep 4; look cutter; cliclick kp:space w:200; sleep 1; look playing; cliclick kp:space w:200
 grep -avE 'Input|ms$|Timer|Wake' err.txt | tail -15

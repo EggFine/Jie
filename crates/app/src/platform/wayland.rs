@@ -130,7 +130,7 @@ struct Wl {
     focus: u32,
     click: (Instant, Point, u8, Button),
     held: u32,
-    /// A pin being moved: the pointer's own movement counts, not where it is on the pin.
+    /// A window being moved: the pointer's own movement counts, not where it is on the window.
     pull: Option<(f64, f64)>,
     wheel: f64,
     notched: bool,
@@ -778,9 +778,6 @@ impl Wl {
                 let near = (p.x - at.x).abs() <= 4 && (p.y - at.y).abs() <= 4;
                 let clicks = if b == button && near && t.elapsed() < Duration::from_millis(400) { n + 1 } else { 1 };
                 self.click = (Instant::now(), at, clicks, button);
-                if button == Button::Left && self.g.relative != 0 && self.wins.get(&self.over).is_some_and(|w| w.role == Role::Pin) {
-                    self.pull = Some((at.x as f64, at.y as f64));
-                }
                 self.hub.queue.push_back(Event::Input(self.over, Input::Down { at, button, clicks, mods }));
             }
             4 => {
@@ -1519,6 +1516,11 @@ impl Backend for Wl {
         if let Some(b) = self.beside_has(id) {
             return b.place(id, r);
         }
+        // While a button is held some desktops say where the pointer is from where the window
+        // was, others from where it is: from now on only how far it goes counts.
+        if self.held > 0 && self.over == id && self.g.relative != 0 && self.pull.is_none() {
+            self.pull = Some((self.at.x as f64, self.at.y as f64));
+        }
         let out = self.out_at(r.center());
         let Some(w) = self.wins.get_mut(&id) else { return };
         let resized = (w.r.w, w.r.h) != (r.w, r.h);
@@ -1769,6 +1771,12 @@ impl Backend for Wl {
 
     fn tray(&mut self, on: bool) {
         self.tray = on.then(super::tray::Tray::new).flatten();
+    }
+
+    fn filming(&mut self, clock: Option<&str>, keeps: bool) {
+        if let Some(t) = &mut self.tray {
+            t.filming(clock, keeps);
+        }
     }
 
     fn autostart(&mut self, on: bool) -> Result<()> {
