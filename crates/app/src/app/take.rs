@@ -75,15 +75,19 @@ pub fn serve(words: &[&str]) -> Result<()> {
     let mut go = || -> Result<()> {
         // Sound first: it takes longer to begin, and what comes too early is left out.
         let mut sounds = Vec::new();
+        if spec.system && spec.mic {
+            // Most players know only the first: that one has both. The others are for cutting.
+            sounds.push(("mix", None, film::press()?));
+        }
         for (on, name, mic) in [(spec.system, "system", false), (spec.mic, "mic", true)] {
             if on {
-                sounds.push((name, film::ear(mic)?, film::press()?));
+                sounds.push((name, Some(film::ear(mic)?), film::press()?));
             }
         }
         #[cfg(debug_assertions)]
         if std::env::var_os("JIE_TONE").is_some() {
             let whole = Box::new(take::Lossless::new());
-            sounds = vec![("system", tone(), film::press()?), ("mic", tone(), whole)];
+            sounds = vec![("system", Some(tone()), film::press()?), ("mic", Some(tone()), whole)];
         }
         let eye = spec.area.map(|r| film::eye(&spec, r)).transpose()?;
         if eye.is_none() && sounds.is_empty() {

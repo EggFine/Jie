@@ -122,7 +122,8 @@ impl Clock {
 /// Makes one unbroken line of the bits of sound that come in.
 struct Line {
     name: &'static str,
-    from: Receiver<Heard>,
+    /// None for the one that holds all others together.
+    from: Option<Receiver<Heard>>,
     press: Box<dyn Press>,
     /// Moments given to the encoder so far, and what waits to fill a block.
     done: u64,
@@ -161,12 +162,14 @@ impl Line {
         }
     }
 
-    fn press(&mut self, track: usize, last: bool, out: &mut Vec<Sample>) -> Result<()> {
+    /// Encode what is there, up to a moment.
+    fn press(&mut self, track: usize, last: bool, until: u64, out: &mut Vec<Sample>) -> Result<()> {
         let n = self.press.block() * 2;
         if last && !self.wait.is_empty() {
             self.wait.resize(self.wait.len().next_multiple_of(n), 0);
         }
-        let full = self.wait.len() / n * n;
+        let most = if last { usize::MAX } else { until.saturating_sub(self.done) as usize * 2 };
+        let full = self.wait.len().min(most) / n * n;
         let mut parts = Vec::new();
         for b in self.wait[..full].chunks(n) {
             self.press.put(b, &mut parts)?;
@@ -182,6 +185,23 @@ impl Line {
         }
         Ok(())
     }
+}
+
+/// Add up what the other lines have by now; how far that goes.
+fn mix(all: &mut [Line]) -> u64 {
+    let end = all.iter().filter(|l| l.from.is_some()).map(Line::end).min().unwrap_or(0);
+    let (one, rest): (Vec<&mut Line>, Vec<&mut Line>) = all.iter_mut().partition(|l| l.from.is_none());
+    for m in one {
+        let from = m.end();
+        m.wait.extend((from * 2..end * 2).map(|i| {
+            let sum: i32 = rest.iter().map(|l| l.wait[(i - l.done * 2) as usize] as i32).sum();
+            // Two loud ones together stay within bounds without cracking.
+            let (a, room) = (sum.abs(), i16::MAX as i32 - 24_000);
+            let soft = if a <= 24_000 { a } else { 24_000 + (a - 24_000) * room / (a - 24_000 + room) };
+            (soft * sum.signum()) as i16
+        }));
+    }
+    end
 }
 
 /// Where everything goes.
@@ -204,7 +224,7 @@ pub type Tell<'a> = &'a mut dyn FnMut(&str);
 pub fn run(
     plan: &Plan,
     mut eye: Option<Box<dyn Eye>>,
-    sounds: Vec<(&'static str, Receiver<Heard>, Box<dyn Press>)>,
+    sounds: Vec<(&'static str, Option<Receiver<Heard>>, Box<dyn Press>)>,
     orders: &Receiver<String>,
     tell: Tell,
 ) -> Result<()> {
@@ -220,7 +240,7 @@ pub fn run(
     let (mut bytes, mut told) = (0u64, Instant::now());
     let step = Duration::from_secs(1) / plan.fps.max(1);
     let (mut next, mut last, mut began, mut whole) = (Instant::now(), None::<u64>, false, true);
-    let mut ended = None;
+    let (mut ended, mut heard) = (None, Vec::new());
     tell("on");
     loop {
         match orders.try_recv() {
@@ -303,13 +323,18 @@ pub fn run(
         }
         let now = Instant::now();
         let long = clock.long(now);
-        for (i, l) in lines.iter_mut().enumerate() {
-            while let Ok(h) = l.from.try_recv() {
-                l.take(&h, &clock);
+        for l in lines.iter_mut() {
+            let Some(from) = &l.from else { continue };
+            while let Ok(h) = from.try_recv() {
+                heard.push(h);
             }
+            heard.drain(..).for_each(|h| l.take(&h, &clock));
             let late = if end { Duration::ZERO } else { Duration::from_millis(400) };
             l.fill(long.saturating_sub(late));
-            l.press(first + i, end, &mut out)?;
+        }
+        let until = mix(&mut lines);
+        for (i, l) in lines.iter_mut().enumerate() {
+            l.press(first + i, end, until, &mut out)?;
         }
         bytes += out.iter().map(|s| s.data.len() as u64).sum::<u64>();
         match &into {
@@ -351,7 +376,8 @@ pub fn run(
         }
         if now.duration_since(told) > Duration::from_millis(100) {
             told = now;
-            let loud: String = lines.iter_mut().map(|l| format!(" {}={}", l.name, std::mem::take(&mut l.loud) / 328)).collect();
+            let loud: String =
+                lines.iter_mut().filter(|l| l.from.is_some()).map(|l| format!(" {}={}", l.name, std::mem::take(&mut l.loud) / 328)).collect();
             tell(&format!("at {} {bytes}{loud}", long.as_millis()));
         }
     }
