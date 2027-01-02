@@ -72,6 +72,10 @@ fn work(img: Image, at: Rect, app: &str, m: &Means, tell: &dyn Fn(TalkNews)) -> 
     if said.rows.is_empty() {
         return Some(said.note.unwrap_or(tr("没认出文字", "No text found").into()));
     }
+    #[cfg(debug_assertions)]
+    if std::env::var_os("JIE_BLOCKS").is_some() {
+        said.rows.iter().for_each(|r| eprintln!("row {:?} {}", r.r, r.text));
+    }
     let places: Vec<Rect> =
         said.rows.iter().flat_map(|r| secrets::find(&r.text).into_iter().map(|f| r.span(f.start, f.end).grow(r.r.h / 6))).collect();
     let t = std::time::Instant::now();
@@ -222,7 +226,8 @@ pub fn reason(f: &Failure, c: &Setup) -> String {
 fn first_line(from: &mut impl BufRead) -> Result<Json> {
     let mut l = String::new();
     from.read_line(&mut l)?;
-    Json::parse(l.trim()).ok_or_else(|| "nothing was asked".into())
+    // PowerShell puts a mark in front of what it pipes.
+    Json::parse(l.trim_start_matches('\u{feff}').trim()).ok_or_else(|| "nothing was asked".into())
 }
 
 /// The key goes only to the host it was kept for.

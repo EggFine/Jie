@@ -13,6 +13,8 @@ def lines(asked):
     """Each piece as a line of JSON."""
     q = json.loads(asked)
     for p in q["pieces"]:
+        if (q["to"], plain(p["text"])) not in known:
+            print("UNKNOWN", p["text"].encode("ascii", "replace").decode(), file=sys.stderr, flush=True)
         yield json.dumps({"id": p["id"], "text": known.get((q["to"], plain(p["text"])), p["text"])}, ensure_ascii=False) + "\n"
 
 

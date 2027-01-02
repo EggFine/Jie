@@ -409,7 +409,8 @@ impl Page {
             let r = self.rows[i].r;
             let fits = |b: &&mut Vec<usize>| {
                 let l = self.rows[*b.last().unwrap()].r;
-                let (gap, h) = (r.y - l.bottom(), l.h.min(r.h));
+                // A row without tall letters is lower than its neighbours.
+                let (gap, h) = (r.y - l.bottom(), (l.h + r.h) / 2);
                 // Steps in code go further than the row above reaches.
                 let all = b.iter().fold(Rect::EMPTY, |a, &i| a.union(&self.rows[i].r));
                 let over = all.right().min(r.right()) - all.x.max(r.x);

@@ -240,27 +240,37 @@ impl Ink {
             }
         }
         let mut tight = Rect::EMPTY;
-        let mut most: Vec<u8> = Vec::new();
         // Faint edges would make everything a little larger than it is.
         let top = d.iter().zip(&on).filter(|p| *p.1).map(|p| *p.0).max()? as i32;
+        // How far each one is from the ground, channel by channel.
+        let mut away: Vec<[f32; 3]> = Vec::new();
         for (i, _) in on.iter().enumerate().filter(|p| *p.1) {
+            let (x, y) = (r.x + (i % w) as i32, r.y + (i / w) as i32);
             if d[i] as i32 * 5 >= top * 2 {
-                tight = tight.union(&rect(r.x + (i % w) as i32, r.y + (i / w) as i32, 1, 1));
+                tight = tight.union(&rect(x, y, 1, 1));
             }
-            most.push(d[i]);
+            let (c, under) = (split(img.get(x, y)), g.color(x, y));
+            away.push(std::array::from_fn(|k| (c[k] - under[k]) as f32));
         }
-        most.sort_unstable();
-        let strong = most[most.len() * 9 / 10] as i32;
-        let (mut sum, mut n, mut amount) = ([0i64; 3], 0i64, 0.0);
-        for (i, _) in on.iter().enumerate().filter(|p| *p.1) {
-            amount += (d[i] as f32 / strong.max(1) as f32).min(1.0);
-            if d[i] as i32 >= strong {
-                let c = split(img.get(r.x + (i % w) as i32, r.y + (i / w) as i32));
-                (0..3).for_each(|k| sum[k] += c[k] as i64);
-                n += 1;
-            }
-        }
-        let color = join(std::array::from_fn(|k| (sum[k] / n.max(1)) as i32));
+        // Windows gives the edges of letters a tint, red on one side and blue on the other.
+        // Taken together they have the colour that was meant; how strong it is, the fullest
+        // parts of pixels tell.
+        let sum: [f32; 3] = std::array::from_fn(|k| away.iter().map(|a| a[k]).sum());
+        let most = sum.iter().fold(1.0f32, |m, s| m.max(s.abs()));
+        let way = sum.map(|s| s / most);
+        let full = |a: &[f32; 3]| (0..3).filter(|k| way[*k].abs() > 0.5).map(|k| a[k] / way[k]).fold(0.0, f32::max);
+        let mut fullest: Vec<f32> = away.iter().map(full).collect();
+        fullest.sort_unstable_by(f32::total_cmp);
+        let fullest = &fullest[fullest.len() * 9 / 10..];
+        let strong = (fullest.iter().sum::<f32>() / fullest.len() as f32).max(1.0);
+        let whole = way.iter().map(|w| w * w).sum::<f32>() * strong;
+        let covered = |a: &[f32; 3]| ((0..3).map(|k| a[k] * way[k]).sum::<f32>() / whole).clamp(0.0, 1.0);
+        let amount = match g.rough {
+            Some(_) => d.iter().zip(&on).filter(|p| *p.1).map(|p| (*p.0 as f32 / top as f32).min(1.0)).sum(),
+            None => away.iter().map(covered).sum(),
+        };
+        let under = g.color(tight.center().x, tight.center().y);
+        let color = join(g.rough.unwrap_or(std::array::from_fn(|k| (under[k] as f32 + way[k] * strong).round() as i32)));
         (!tight.is_empty()).then_some(Ink { r, on, tight, color, amount })
     }
 }

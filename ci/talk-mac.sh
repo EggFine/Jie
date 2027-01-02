@@ -5,7 +5,7 @@ conf="$HOME/Library/Application Support/jie/jie.conf"; mkdir -p "$(dirname "$con
 setup() { printf 'guided = yes\nseen_help = yes\nlanguage = zh\nthumb = 0\ntalk = %s\n' "$1" > "$conf"; }
 sw_vers; ls -l "$J" Jie.app/Contents/Frameworks 2>&1 | awk '{print "SIZE " $5, $9}'
 "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless --disable-gpu --hide-scrollbars --screenshot="$PWD/page.png" --window-size=980,690 "file://$PWD/ci/page.html" 2>/dev/null & C=$!
-sleep 6; kill $C 2>/dev/null; ls -l page.png
+for i in $(seq 30); do [ -s page.png ] && break; sleep 1; done; sleep 1; kill $C 2>/dev/null; ls -l page.png
 python3 -I ci/words.py 8123 > asked.txt 2>&1 & S=$!; sleep 1
 
 echo "== keys"
@@ -16,7 +16,7 @@ echo '{"service":"other","base":"https://api.github.com","model":"x","key":"none
 echo '{"service":"other","base":"http://127.0.0.1:8123/v1","model":"x"}' | "$J" --apart zh models
 echo '{"service":"other","base":"http://example.com/v1","model":"x","key":"none"}' | "$J" --apart zh models
 echo "== the system's own translator"
-(echo '{"service":"apple","to":"zh-Hans","pieces":[{"id":1,"text":"Everything you need to ship faster","kind":"title","room":20}]}'; sleep 8) | "$J" --apart zh ask
+(echo '{"service":"apple","to":"zh-Hans","pieces":[{"id":1,"text":"Everything you need to ship faster","kind":"title","room":20}]}'; sleep 45) | "$J" --apart zh ask & T=$!
 for to in zh-Hans ar hi th uk; do
   echo "== into $to"
   setup '{"on":true,"service":"other","base":"http://127.0.0.1:8123/v1","model":"m","sees":true,"to":"'$to'"}'
@@ -32,4 +32,4 @@ echo "== settings"
 "$J" 2> err.txt & P=$!; sleep 2; footprint $P 2>/dev/null | grep -i 'phys_footprint:' | head -1
 "$J" settings; sleep 1; read -r W H < <(osascript -e 'tell application "Finder" to get bounds of window of desktop' | tr -d ',' | awk '{print $3, $4}'); echo "screen $W $H"
 cliclick c:$((W/2-380+78)),$((H/2-280+240)) w:500; sleep 0.5; look settings; "$J" quit
-cat asked.txt; kill $S; rm -f "$conf"; true
+echo "== what the system's translator said"; wait $T; cat asked.txt; kill $S; rm -f "$conf"; true
