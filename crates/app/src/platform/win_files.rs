@@ -101,6 +101,8 @@ struct Hand;
 
 impl IDropSource_Impl for Hand_Impl {
     fn QueryContinueDrag(&self, esc: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
+        #[cfg(debug_assertions)]
+        eprintln!("hand: {} {:x}", esc.as_bool(), keys.0);
         match () {
             _ if esc.as_bool() => DRAGDROP_S_CANCEL,
             _ if keys.0 & MK_LBUTTON.0 == 0 => DRAGDROP_S_DROP,
@@ -134,9 +136,18 @@ pub fn drag(f: &Path, small: &Image) -> Result<bool> {
                 let _ = DeleteObject(pic.hbmpDragImage.into());
             }
         }
-        let _ = ReleaseCapture();
+        #[cfg(debug_assertions)]
+        let way = std::env::var("JIE_DRAG").unwrap_or_default();
+        #[cfg(not(debug_assertions))]
+        let way = "";
+        if way != "keep" {
+            let _ = ReleaseCapture();
+        }
         let mut done = DROPEFFECT_NONE;
-        DoDragDrop(&data, &IDropSource::from(Hand), DROPEFFECT_COPY, &mut done).ok()?;
+        let r = DoDragDrop(&data, &IDropSource::from(Hand), DROPEFFECT_COPY, &mut done);
+        #[cfg(debug_assertions)]
+        eprintln!("hand: {way} {r:?} {done:?} left {:x} {:x}", GetKeyState(1), GetAsyncKeyState(1));
+        r.ok()?;
         Ok(done != DROPEFFECT_NONE)
     }
 }

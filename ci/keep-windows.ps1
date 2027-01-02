@@ -16,6 +16,19 @@ Set-Content note.txt $text
 $n = Start-Process notepad "$PWD\note.txt" -PassThru; Wait-Ms 2500; $n.Refresh(); [U]::MoveWindow($n.MainWindowHandle, 60, 40, 700, 460, $true) | Out-Null
 New-Item -Force -ItemType Directory drop | Out-Null; Remove-Item drop\* -ErrorAction SilentlyContinue
 
+"== dragging out, in two ways"
+foreach ($way in 'keep', 'release') {
+  $env:JIE_DRAG = $way; Setup 'thumb = 20'; $p = Jie; Wait-Ms 1500
+  Tell shot; Wait-Ms 900; Drag 80 100 740 430; Tap 0x0D; Wait-Ms 1200
+  if (!$e) { Start-Process explorer "$PWD\drop"; Wait-Ms 3000; $e = (New-Object -ComObject Shell.Application).Windows() | Select-Object -Last 1; if ($e) { $e.Left = 60; $e.Top = 60; $e.Width = 560; $e.Height = 420 }; Wait-Ms 500 }
+  Move-To 900 640; Wait-Ms 300; [U]::mouse_event(2,0,0,0,0); Wait-Ms 200
+  foreach ($i in 1..12) { Move-To (900 - 42*$i) (640 - 25*$i); Wait-Ms 60 }; Look "carry-$way"; [U]::mouse_event(4,0,0,0,0); Wait-Ms 1500
+  Get-Content err.txt | Select-String 'hand|dropped' | Select-Object -First 4; Get-Content err.txt | Select-String 'hand|dropped' | Select-Object -Last 4
+  Tell quit; Wait-Ms 600
+}
+if ($e) { $e.Quit(); $e = $null }
+"dropped: $((Get-ChildItem drop | ForEach-Object { "$($_.Name) $($_.Length)" }) -join '; ')"; Remove-Item drop\* -ErrorAction SilentlyContinue
+
 "== covering, looks, corner"
 Setup 'language = zh', 'thumb = 20'
 $p = Jie; Wait-Ms 1500; Size $p 'waiting'
