@@ -102,7 +102,12 @@ struct Hand;
 impl IDropSource_Impl for Hand_Impl {
     fn QueryContinueDrag(&self, esc: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
         #[cfg(debug_assertions)]
-        eprintln!("hand: {} {:x}", esc.as_bool(), keys.0);
+        unsafe {
+            let (c, mut class) = (GetCapture(), [0u16; 60]);
+            let n = GetClassNameW(c, &mut class) as usize;
+            let k = [VK_ESCAPE, VK_RBUTTON, VK_MBUTTON, VK_RETURN].map(|k| (GetKeyState(k.0 as i32), GetAsyncKeyState(k.0 as i32)));
+            eprintln!("hand: {} {:x} capture {c:?} {} {k:?}", esc.as_bool(), keys.0, String::from_utf16_lossy(&class[..n]));
+        }
         match () {
             _ if esc.as_bool() => DRAGDROP_S_CANCEL,
             _ if keys.0 & MK_LBUTTON.0 == 0 => DRAGDROP_S_DROP,

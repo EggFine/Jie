@@ -221,7 +221,14 @@ pub fn read_text(img: &Image) -> Result<Vec<Row>> {
         if let Some(k) = std::env::var("JIE_VISION").ok().and_then(|v| v.chars().next()?.to_digit(10)) {
             return read(img, k as i32).map(in_rows);
         }
-        return read(img, most(2)).map(in_rows);
+        let mut rows = read(img, most(2))?;
+        // Small letters are easily overlooked, but not the same ones at another size.
+        let mut tall: Vec<i32> = rows.iter().map(|l| l.r.h).collect();
+        jie_core::order(&mut tall, |h| *h as i64);
+        if cfg!(target_os = "macos") && tall.get(tall.len() / 2).is_none_or(|h| *h < 18) && most(3) > 2 {
+            rows.extend(read(img, 3)?);
+        }
+        return Ok(in_rows(rows));
     }
     // This one is quick and choosy: a first look tells how small the text is.
     let first = read(img, 1)?;

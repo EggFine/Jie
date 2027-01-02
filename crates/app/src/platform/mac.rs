@@ -1566,6 +1566,18 @@ impl Backend for Mac {
 
 /// The recognition built into macOS.
 pub mod ocr {
+    /// Keys are read with letters of other alphabets that look the same as our own.
+    fn plain(s: &str) -> String {
+        const LIKE: &str = "АAВBẞBСCЕEНHІIКKМMОOРPȘSŞSТTȚTУYХXаaăaсcеeіiıiоoрpяqșsşsțtţtуyхx₽p";
+        let like = |c: char| LIKE.chars().step_by(2).zip(LIKE.chars().skip(1).step_by(2)).find(|l| l.0 == c).map_or(c, |l| l.1);
+        let word = |w: &str| {
+            let usual = w.chars().filter(char::is_ascii_alphanumeric).count();
+            let key = usual > 10 && !w.is_ascii() && w.contains(|c: char| c.is_ascii_digit());
+            w.chars().map(|c| if key { like(c) } else { c }).collect::<String>()
+        };
+        s.split(' ').map(word).collect::<Vec<_>>().join(" ")
+    }
+
     /// Words, and runs of four Chinese characters, with where they begin.
     fn pieces(s: &str) -> Vec<(usize, &str)> {
         let (mut out, mut from, mut n) = (Vec::new(), 0, 0);
@@ -1597,7 +1609,12 @@ pub mod ocr {
                 ask.setUsesLanguageCorrection(true);
                 // Otherwise letters lower than a 32nd of the picture are left out.
                 ask.setMinimumTextHeight(0.0);
-                let langs = ["zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR"].map(NSString::from_str);
+                // English first, or brackets and commas come out as wide as Chinese ones.
+                let langs = ["en-US", "zh-Hans", "zh-Hant", "ja-JP", "ko-KR"].map(NSString::from_str);
+                // Since macOS 13.
+                if objc2::msg_send![&ask, respondsToSelector: objc2::sel!(setAutomaticallyDetectsLanguage:)] {
+                    ask.setAutomaticallyDetectsLanguage(true);
+                }
                 ask.setRecognitionLanguages(&NSArray::from_retained_slice(&langs));
                 #[cfg(debug_assertions)]
                 let way = std::env::var("JIE_VISION").unwrap_or_default();
@@ -1631,7 +1648,7 @@ pub mod ocr {
                             (b.size.height * h) as i32,
                         )
                     };
-                    let (text, all) = (t.string().to_string(), place(o.boundingBox()));
+                    let (text, all) = (plain(&t.string().to_string()), place(o.boundingBox()));
                     #[cfg(debug_assertions)]
                     eprintln!("vision {way}: {:.2} {all:?} {text}", t.confidence());
                     // Word by word, and a few Chinese characters at a time.

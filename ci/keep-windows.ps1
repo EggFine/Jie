@@ -26,6 +26,18 @@ foreach ($way in 'front', 'join') {
   Get-Content err.txt | Select-String 'hand|dropped' | Select-Object -First 4; Get-Content err.txt | Select-String 'hand|dropped' | Select-Object -Last 4
   Tell quit; Wait-Ms 600
 }
+@'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$f = New-Object Windows.Forms.Form; $f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'; $f.TopMost = $true; $f.BackColor = 'Orange'
+$f.Location = New-Object Drawing.Point 800, 560; $f.Size = New-Object Drawing.Size 200, 160
+$f.Add_QueryContinueDrag({ [Console]::WriteLine("form: $($_.EscapePressed) $($_.KeyState) $($_.Action)") })
+$f.Add_MouseMove({ if ($_.Button -eq 'Left') { $d = New-Object Windows.Forms.DataObject; $c = New-Object Collections.Specialized.StringCollection; $c.Add("$PWD\note.txt") | Out-Null; $d.SetFileDropList($c); [Console]::WriteLine("form: ended $($f.DoDragDrop($d, 'Copy'))"); $f.Close() } })
+[Windows.Forms.Application]::Run($f)
+'@ | Out-File form.ps1
+$q = Start-Process powershell '-ExecutionPolicy Bypass -File form.ps1' -PassThru -WindowStyle Hidden -RedirectStandardOutput form.txt; Wait-Ms 4000
+Move-To 900 640; Wait-Ms 300; [U]::mouse_event(2,0,0,0,0); Wait-Ms 200
+foreach ($i in 1..12) { Move-To (900 - 42*$i) (640 - 25*$i); Wait-Ms 60 }; Look "carry-form"; [U]::mouse_event(4,0,0,0,0); Wait-Ms 1500
+Get-Content form.txt | Select-Object -First 4; Get-Content form.txt | Select-Object -Last 4; Stop-Process $q -ErrorAction SilentlyContinue
 if ($e) { $e.Quit(); $e = $null }
 "dropped: $((Get-ChildItem drop | ForEach-Object { "$($_.Name) $($_.Length)" }) -join '; ')"; Remove-Item drop\* -ErrorAction SilentlyContinue
 

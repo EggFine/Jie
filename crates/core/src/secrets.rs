@@ -29,7 +29,12 @@ fn mails(s: &str, out: &mut Vec<Range<usize>>) {
     for (at, _) in s.match_indices('@') {
         // A blank right before or after the sign is the recogniser's.
         let (l, r) = (s[..at].strip_suffix(' ').unwrap_or(&s[..at]), at + 1 + s[at + 1..].starts_with(' ') as usize);
-        let a = l.len() - l.chars().rev().take_while(|c| name(*c)).count();
+        let back = |l: &str| l.len() - l.chars().rev().take_while(|c| name(*c)).count();
+        let mut a = back(l);
+        // Another one may stand behind a dot within the name.
+        if a < l.len() && l[..a].ends_with(". ") {
+            a = back(&l[..a - 1]);
+        }
         let b = r + s[r..].chars().take_while(|c| host(*c)).count();
         let domain = s[r..b].trim_end_matches(['.', '-']);
         let end = domain.rsplit('.').next().unwrap_or("");
