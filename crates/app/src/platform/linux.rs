@@ -7,7 +7,7 @@ use jie_core::formats::Format;
 use jie_core::geom::{Rect, rect};
 use jie_core::image::Image;
 use jie_core::input::Key;
-use jie_core::text::Fonts;
+use jie_core::text::{Fonts, System};
 use jie_core::ui::tr;
 use jie_core::words::Row;
 use std::io::Write;
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Map a file into memory for good; pages load only when glyphs are used.
-fn map_file(path: &str) -> Option<&'static [u8]> {
+pub fn map_file(path: &str) -> Option<&'static [u8]> {
     use std::os::fd::AsRawFd;
     let f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len() as usize;
@@ -59,7 +59,8 @@ pub fn fonts() -> Fonts {
             }
         }
     }
-    Fonts::new(found.iter().filter_map(|(f, i)| Some((map_file(f)?, *i))))
+    let system = System { more: Some(super::letters::more), shape: Some(super::letters::shape) };
+    Fonts::with(found.iter().filter_map(|(f, i)| Some((map_file(f)?, *i))), system)
 }
 
 pub fn user_folder(what: &str) -> Option<PathBuf> {

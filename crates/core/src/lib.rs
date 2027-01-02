@@ -17,6 +17,7 @@ pub mod input;
 pub mod look;
 pub mod marks;
 pub mod panels;
+pub mod script;
 pub mod secrets;
 pub mod settings;
 pub mod shelf;

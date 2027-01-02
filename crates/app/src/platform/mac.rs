@@ -4,14 +4,14 @@
 use super::{Backend, Capture, Event, Paint, Result, Role, Skip, WinId};
 use crate::app::{App, Ask};
 use block2::RcBlock;
-use jie_core::canvas::Canvas;
+use jie_core::canvas::{Canvas, Mask};
 use jie_core::codec::{Effort, decode_png, encode_png};
 use jie_core::config::Hotkey;
 use jie_core::editor::Shot;
 use jie_core::geom::{Point, Rect, pt, rect};
 use jie_core::image::Image;
 use jie_core::input::{Button, Cursor, Input, Key, Mods, WinInfo};
-use jie_core::text::Fonts;
+use jie_core::text::{Fonts, System};
 use jie_core::ui::tr;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol, ProtocolObject, Sel};
@@ -68,7 +68,37 @@ pub fn fonts() -> Fonts {
         ("AppleSDGothicNeo.ttc", 0),
         ("Supplemental/Arial Unicode.ttf", 0),
     ];
-    Fonts::new(list.into_iter().filter_map(|(f, i)| Some((map_file(&format!("/System/Library/Fonts/{f}"))?, i))))
+    let files = list.into_iter().filter_map(|(f, i)| Some((map_file(&format!("/System/Library/Fonts/{f}"))?, i)));
+    Fonts::with(files, System { more: None, shape: Some(shape) })
+}
+
+#[link(name = "CoreText", kind = "framework")]
+unsafe extern "C" {
+    fn CTLineCreateWithAttributedString(text: &NSAttributedString) -> Option<NonNull<CFType>>;
+    fn CTLineGetTypographicBounds(line: &CFType, up: *mut f64, down: *mut f64, between: *mut f64) -> f64;
+    fn CTLineDraw(line: &CFType, c: &CGContext);
+}
+
+/// Letters that join or stack, as macOS itself sets them.
+fn shape(word: &str, px: f32) -> Option<(Mask, f32)> {
+    autoreleasepool(|_| unsafe {
+        let font = NSFont::systemFontOfSize(px as f64);
+        let font: &AnyObject = &font;
+        let look = NSDictionary::from_slices(&[NSFontAttributeName], &[font]);
+        let text = NSAttributedString::new_with_attributes(&NSString::from_str(word), &look);
+        let line = CFRetained::from_raw(CTLineCreateWithAttributedString(&text)?);
+        let wide = CTLineGetTypographicBounds(&line, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        // Room for what hangs over on every side.
+        let (pad, up, down) = (px.ceil() as i32, (px * 1.6).ceil() as i32, px.ceil() as i32);
+        let mut m = Mask::new(rect(-pad, -up, wide.ceil() as i32 + 2 * pad, up + down));
+        let (w, h) = (m.r.w as usize, m.r.h as usize);
+        // Nothing but coverage: one byte for each pixel.
+        let c = CGBitmapContextCreate(m.a.as_mut_ptr().cast(), w, h, 8, w, None, CGImageAlphaInfo::Only.0)?;
+        CGContext::set_text_position(Some(&c), pad as f64, down as f64);
+        CTLineDraw(&line, &c);
+        drop(c);
+        Some((m, wide as f32))
+    })
 }
 
 // ---- screens -----------------------------------------------------------------------

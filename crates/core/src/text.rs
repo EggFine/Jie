@@ -4,8 +4,9 @@
 use crate::canvas::{Canvas, Color, Mask, Path, premul, scale_px};
 use crate::geom::{Rect, rect};
 use crate::image::Image;
-use std::cell::RefCell;
-use std::collections::HashMap;
+use crate::script;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use ttf_parser::{Face, GlyphId, OutlineBuilder, RgbaColor, colr};
 
@@ -18,10 +19,36 @@ enum Drawn {
 
 type Key = (u8, u16, u32, u8);
 
+/// Font data and the index inside a collection.
+pub type Source = (&'static [u8], u32);
+
+/// Draws a word this large. Gives its letters and how wide they are.
+pub type Shaper = fn(&str, f32) -> Option<(Mask, f32)>;
+
+/// What the system does beyond the fonts named at the start.
+#[derive(Clone, Copy, Default)]
+pub struct System {
+    /// A font that has this letter.
+    pub more: Option<fn(char) -> Option<Source>>,
+    /// Draw letters that join, this large, with their left edge and baseline at zero; and how
+    /// wide they are.
+    pub shape: Option<Shaper>,
+}
+
+/// In place of a font: drawn by the system.
+const SHAPED: u8 = 255;
+
+type Shapes = HashMap<(String, u32), Option<(Rc<Mask>, f32)>>;
+
 /// The fonts in order of preference; a character uses the first that has it.
 pub struct Fonts {
-    faces: Vec<Face<'static>>,
+    faces: RefCell<Vec<Face<'static>>>,
     cache: RefCell<HashMap<Key, Drawn>>,
+    system: System,
+    shapes: RefCell<Shapes>,
+    /// Letters no font has, and how often the system was asked.
+    without: RefCell<HashSet<char>>,
+    asked: Cell<u32>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -37,7 +64,10 @@ pub struct Glyph {
 
 #[derive(Clone, Debug, Default)]
 pub struct Line {
+    /// In the order they are read, which is not always the one they stand in.
     pub glyphs: Vec<Glyph>,
+    /// What the system drew for some of them.
+    shapes: Vec<Rc<Mask>>,
     pub width: f32,
     /// Byte range of the line in the source text.
     pub start: usize,
@@ -56,33 +86,63 @@ impl Line {
 }
 
 impl Fonts {
-    /// `files` holds (font data, index inside a collection).
-    pub fn new(files: impl IntoIterator<Item = (&'static [u8], u32)>) -> Fonts {
+    pub fn new(files: impl IntoIterator<Item = Source>) -> Fonts {
+        Fonts::with(files, System::default())
+    }
+
+    pub fn with(files: impl IntoIterator<Item = Source>, system: System) -> Fonts {
         let faces = files.into_iter().filter_map(|(d, i)| Face::parse(d, i).ok()).collect();
-        Fonts { faces, cache: RefCell::default() }
+        Fonts {
+            faces: RefCell::new(faces),
+            cache: RefCell::default(),
+            system,
+            shapes: RefCell::default(),
+            without: RefCell::default(),
+            asked: Cell::new(0),
+        }
     }
 
     /// Drop the drawn letters kept for speed.
     pub fn forget(&self) {
         self.cache.take();
+        self.shapes.take();
     }
 
     pub fn len(&self) -> usize {
-        self.faces.len()
+        self.faces.borrow().len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.faces.is_empty()
+        self.faces.borrow().is_empty()
     }
 
     fn find(&self, c: char) -> Option<(u8, u16)> {
+        if let Some(hit) = self.among(c) {
+            return Some(hit);
+        }
+        // Ask the system once for each letter, and not for ever.
+        let more = self.system.more?;
+        if c.is_control() || self.asked.get() > 40 || self.len() > 100 || !self.without.borrow_mut().insert(c) {
+            return None;
+        }
+        self.asked.set(self.asked.get() + 1);
+        let (data, index) = more(c)?;
+        let face = Face::parse(data, index).ok()?;
+        face.glyph_index(c).filter(|id| id.0 != 0)?;
+        self.faces.borrow_mut().push(face);
+        self.without.borrow_mut().clear();
+        self.among(c)
+    }
+
+    fn among(&self, c: char) -> Option<(u8, u16)> {
+        let faces = self.faces.borrow();
         let usable = |i: usize| -> Option<(u8, u16)> {
-            let id = self.faces[i].glyph_index(c)?;
+            let id = faces[i].glyph_index(c)?;
             (id.0 != 0).then_some((i as u8, id.0))
         };
         // Emoji go to a colour font even when a text font has a plain glyph.
         if is_emoji(c) {
-            for (i, f) in self.faces.iter().enumerate() {
+            for (i, f) in faces.iter().enumerate() {
                 let t = f.tables();
                 if (t.cbdt.is_some() || t.sbix.is_some() || t.colr.is_some())
                     && let Some(hit) = usable(i)
@@ -91,13 +151,13 @@ impl Fonts {
                 }
             }
         }
-        (0..self.faces.len()).find_map(usable)
+        (0..faces.len()).find_map(usable)
     }
 
     /// Distance from the top of a line to its baseline, and the line height.
     pub fn metrics(&self, px: f32) -> (f32, f32) {
         let (mut asc, mut desc) = (px * 0.88, px * 0.22);
-        if let Some(f) = self.faces.first() {
+        if let Some(f) = self.faces.borrow().first() {
             let k = px / f.units_per_em() as f32;
             asc = f.ascender() as f32 * k;
             desc = -(f.descender() as f32) * k;
@@ -107,17 +167,75 @@ impl Fonts {
         (((h - asc - desc) / 2.0 + asc).round(), h)
     }
 
+    /// A word whose letters join, drawn by the system.
+    fn shape(&self, word: &str, px: f32) -> Option<(Rc<Mask>, f32)> {
+        let f = self.system.shape?;
+        let key = (word.to_string(), (px * 16.0) as u32);
+        if let Some(s) = self.shapes.borrow().get(&key) {
+            return s.clone();
+        }
+        let s = f(word, px).map(|(m, w)| (Rc::new(m), w));
+        let mut all = self.shapes.borrow_mut();
+        if all.len() > 600 {
+            all.clear();
+        }
+        all.insert(key, s.clone());
+        s
+    }
+
     pub fn line(&self, text: &str, px: f32) -> Line {
+        self.placed(self.read(text, px), text)
+    }
+
+    /// Move the letters of a row to where they stand, when some run from right to left.
+    fn placed(&self, mut l: Line, text: &str) -> Line {
+        if !script::has_right(text) || l.glyphs.is_empty() {
+            return l;
+        }
+        let cs: Vec<char> = l.glyphs.iter().map(|g| text[g.at..].chars().next().unwrap_or(' ')).collect();
+        let levels = script::levels(&cs, script::runs_right(text));
+        let ends = l.glyphs.iter().skip(1).map(|g| g.x).chain([l.width]);
+        let wide: Vec<f32> = l.glyphs.iter().zip(ends).map(|(g, e)| e - g.x).collect();
+        let mut x = 0.0;
+        for i in script::visual(&levels) {
+            let g = &mut l.glyphs[i];
+            if levels[i] % 2 == 1
+                && let Some(hit) = script::mirrored(cs[i]).and_then(|c| self.find(c))
+            {
+                (g.face, g.id) = hit;
+            }
+            g.x = x;
+            x += wide[i];
+        }
+        l
+    }
+
+    /// The letters one after the other, as they are read.
+    fn read(&self, text: &str, px: f32) -> Line {
         let mut out = Line { end: text.len(), ..Line::default() };
         let mut x = 0.0;
         let mut prev: Option<(u8, u16)> = None;
+        let mut done = 0;
         for (at, c) in text.char_indices() {
+            if at < done {
+                continue;
+            }
+            if script::joined(c).is_some()
+                && let n = script::unit(&text[at..])
+                && let Some((m, w)) = self.shape(&text[at..at + n], px)
+            {
+                out.glyphs.push(Glyph { face: SHAPED, id: out.shapes.len() as u16, x, advance: w, at });
+                out.shapes.push(m);
+                (x, done, prev) = (x + w, at + n, None);
+                continue;
+            }
             if matches!(c, '\u{FE0E}' | '\u{FE0F}' | '\u{200D}') || c.is_control() && c != '\t' {
                 continue;
             }
             let hit = self.find(if c == '\t' { ' ' } else { c }).or_else(|| self.find('\u{25A1}')).or_else(|| self.find('?'));
             let Some((face, id)) = hit else { continue };
-            let f = &self.faces[face as usize];
+            let faces = self.faces.borrow();
+            let f = &faces[face as usize];
             let k = px / f.units_per_em() as f32;
             if let Some((pf, pid)) = prev
                 && pf == face
@@ -146,7 +264,7 @@ impl Fonts {
         let mut out = Vec::new();
         let mut base = 0;
         for part in text.split('\n') {
-            let whole = self.line(part, px);
+            let whole = self.read(part, px);
             let shift = |mut l: Line| {
                 l.start += base;
                 l.end += base;
@@ -167,7 +285,7 @@ impl Fonts {
                                 Some(s) if s > from && c.is_ascii_alphanumeric() => s,
                                 _ => i,
                             };
-                            out.push(shift(slice(&whole, from, cut)));
+                            out.push(shift(self.placed(slice(&whole, from, cut), part)));
                             from = cut;
                             i = cut;
                             last_space = None;
@@ -178,9 +296,9 @@ impl Fonts {
                         }
                         i += 1;
                     }
-                    out.push(shift(slice(&whole, from, whole.glyphs.len())));
+                    out.push(shift(self.placed(slice(&whole, from, whole.glyphs.len()), part)));
                 }
-                _ => out.push(shift(whole)),
+                _ => out.push(shift(self.placed(whole, part))),
             }
             base += part.len() + 1;
         }
@@ -202,7 +320,8 @@ impl Fonts {
     }
 
     fn render(&self, g: &Glyph, px: f32, dx: f32) -> Drawn {
-        let f = &self.faces[g.face as usize];
+        let faces = self.faces.borrow();
+        let f = &faces[g.face as usize];
         let id = GlyphId(g.id);
         let k = px / f.units_per_em() as f32;
         if let Some(img) = f.glyph_raster_image(id, px.ceil() as u16)
@@ -223,7 +342,7 @@ impl Fonts {
                 return Drawn::Color(Rc::new(img), origin.x, origin.y);
             }
         }
-        let mut o = Outline { path: Path::new(), k, dx };
+        let mut o = Outline { path: Path::new(), k, dx, dy: 0.0 };
         if f.outline_glyph(id, &mut o).is_none() {
             return Drawn::Blank;
         }
@@ -233,11 +352,22 @@ impl Fonts {
 
     /// Draw a laid-out line with its baseline at `y`.
     pub fn draw(&self, c: &mut Canvas, line: &Line, x: f32, y: i32, px: f32, color: Color) {
-        let x0 = line.glyphs.first().map_or(0.0, |g| g.x);
+        let x0 = line.glyphs.iter().fold(f32::MAX, |a, g| a.min(g.x));
         for g in &line.glyphs {
             let gx = x + g.x - x0;
-            let cell = rect(gx as i32 - px as i32, y - 2 * px as i32, 3 * px as i32 + 2, 3 * px as i32);
+            let wide = (3.0 * px).max(g.advance + 2.0 * px) as i32 + 2;
+            let cell = rect(gx as i32 - px as i32, y - 2 * px as i32, wide, 3 * px as i32);
             if !c.sees(cell) {
+                continue;
+            }
+            if g.face == SHAPED {
+                let m = &line.shapes[g.id as usize];
+                let (whole, part) = (gx.floor(), ((gx - gx.floor()) * 4.0).round() / 4.0);
+                if part == 0.0 {
+                    c.mask(m, whole as i32, y, color)
+                } else {
+                    c.mask(&nudged(m, part), whole as i32, y, color)
+                }
                 continue;
             }
             let whole = gx.floor();
@@ -299,7 +429,31 @@ fn slice(l: &Line, from: usize, to: usize) -> Line {
         start: gs.first().map_or(l.start, |g| g.at),
         end: l.glyphs.get(to).map_or(l.end, |g| g.at),
         glyphs,
+        shapes: l.shapes.clone(),
     }
+}
+
+/// Letters of one font, set by someone else: number and place of each from the left edge and
+/// the baseline, in units of the font.
+pub fn outlined((data, index): Source, letters: &[(u16, f32, f32)], px: f32) -> Option<Mask> {
+    let face = Face::parse(data, index).ok()?;
+    let k = px / face.units_per_em() as f32;
+    let mut all = Path::new();
+    for &(id, x, y) in letters {
+        let mut o = Outline { path: std::mem::take(&mut all), k, dx: x * k, dy: -y * k };
+        face.outline_glyph(GlyphId(id), &mut o);
+        o.path.close();
+        all = o.path;
+    }
+    Some(all.to_mask())
+}
+
+pub fn units((data, index): Source) -> f32 {
+    Face::parse(data, index).map_or(1000.0, |f| f.units_per_em() as f32)
+}
+
+pub fn has((data, index): Source, c: char) -> bool {
+    Face::parse(data, index).is_ok_and(|f| f.glyph_index(c).is_some_and(|id| id.0 != 0))
 }
 
 fn kern(f: &Face, a: u16, b: u16) -> Option<i16> {
@@ -315,11 +469,12 @@ struct Outline {
     path: Path,
     k: f32,
     dx: f32,
+    dy: f32,
 }
 
 impl Outline {
     fn p(&self, x: f32, y: f32) -> (f32, f32) {
-        (x * self.k + self.dx, -y * self.k)
+        (x * self.k + self.dx, self.dy - y * self.k)
     }
 }
 
@@ -355,7 +510,7 @@ struct ColorPainter<'a, 'b> {
 
 impl<'a> colr::Painter<'a> for ColorPainter<'a, '_> {
     fn outline_glyph(&mut self, id: GlyphId) {
-        let mut o = Outline { path: Path::new(), k: self.k, dx: 0.0 };
+        let mut o = Outline { path: Path::new(), k: self.k, dx: 0.0, dy: 0.0 };
         self.face.outline_glyph(id, &mut o);
         o.path.close();
         self.outline = o.path;
@@ -379,6 +534,20 @@ impl<'a> colr::Painter<'a> for ColorPainter<'a, '_> {
     fn pop_layer(&mut self) {}
     fn push_transform(&mut self, _: ttf_parser::Transform) {}
     fn pop_transform(&mut self) {}
+}
+
+/// A mask moved to the right by part of a pixel.
+fn nudged(m: &Mask, part: f32) -> Mask {
+    let mut out = Mask::new(rect(m.r.x, m.r.y, m.r.w + 1, m.r.h));
+    let b = (part * 256.0) as u32;
+    for y in 0..m.r.h {
+        let (from, to) = (&m.a[(y * m.r.w) as usize..((y + 1) * m.r.w) as usize], (y * out.r.w) as usize);
+        for (x, &a) in from.iter().enumerate() {
+            out.a[to + x] += ((a as u32 * (256 - b)) >> 8) as u8;
+            out.a[to + x + 1] += ((a as u32 * b) >> 8) as u8;
+        }
+    }
+    out
 }
 
 /// Thicken a coverage mask by `r` pixels: the outline behind lettering.

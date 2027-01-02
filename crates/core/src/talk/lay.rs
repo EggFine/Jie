@@ -5,13 +5,16 @@ use super::place::{Block, Side};
 use crate::canvas::{Canvas, with_alpha};
 use crate::geom::{Rect, pt, rect};
 use crate::image::{Image, luma};
-use crate::text::{Fonts, Line, dilate};
+use crate::script::{begins, joined, runs_right};
+use crate::text::{Fonts, Glyph, Line, dilate};
 
 /// A translation, set in rows.
 pub struct Set {
     lines: Vec<(Line, f32)>,
     px: f32,
     pitch: f32,
+    /// Where the rows line up: paragraphs that run from right to left begin at the right.
+    side: Side,
     /// Not all of it had room.
     pub cut: bool,
 }
@@ -41,7 +44,9 @@ fn bits(t: &str) -> Vec<&str> {
         let word = |c: char| !wide(c) && !c.is_whitespace();
         // A dash or a slash inside a long word is a place to break.
         let inner = matches!(a, '-' | '/' | '_' | '\\') && word(b) && i > 2;
-        let split = (a.is_whitespace() && !b.is_whitespace() || wide(a) || wide(b) || inner) && !tails(b) && !heads(a) && !b.is_whitespace();
+        // Thai has no spaces, but some of its syllables show where they begin.
+        let thai = begins(b) && joined(a).is_some();
+        let split = (a.is_whitespace() && !b.is_whitespace() || wide(a) || wide(b) || inner || thai) && !tails(b) && !heads(a) && !b.is_whitespace();
         if split {
             out.push(&t[from..at]);
             from = at;
@@ -86,7 +91,12 @@ fn rows(f: &Fonts, t: &str, px: f32, w: f32) -> Vec<(String, f32)> {
         // A word wider than the row goes over the edge and is broken by force.
         while airy(f, row.trim_end(), px).width > w && row.chars().count() > 1 {
             let l = airy(f, &row, px);
-            let at = l.glyphs.iter().skip(1).find(|g| g.x + g.advance > w).map_or(row.len(), |g| g.at);
+            let mut x = 0.0;
+            let over = |g: &&Glyph| {
+                x += g.advance;
+                g.at > 0 && x > w
+            };
+            let at = l.glyphs.iter().find(over).map_or(row.len(), |g| g.at);
             if at >= row.len() {
                 break;
             }
@@ -136,7 +146,8 @@ pub fn set(f: &Fonts, b: &Block, t: &str) -> Option<Set> {
                 return None;
             }
             let lines = all.iter().map(|r| airy(f, &r.0, px)).map(|l| (l.width, l)).map(|(w, l)| (l, w)).collect();
-            return Some(Set { lines, px, pitch, cut });
+            let side = if b.side == Side::Left && all.len() > 1 && runs_right(t) { Side::Right } else { b.side };
+            return Some(Set { lines, px, pitch, side, cut });
         }
         px = (px - 0.5).max(least);
     }
@@ -147,7 +158,7 @@ impl Set {
     pub fn area(&self, b: &Block) -> Rect {
         let old = b.area();
         let w = self.lines.iter().fold(0.0f32, |a, l| a.max(l.1)).ceil() as i32;
-        let x = match b.side {
+        let x = match self.side {
             Side::Left => old.x,
             Side::Center => old.center().x - w / 2,
             Side::Right => old.right() - w,
@@ -162,7 +173,7 @@ impl Set {
         // One row stays where the old one was. More rows than before share its middle.
         let up = if b.rows.len() == 1 && self.lines.len() > 1 && b.side == Side::Center { (n - 1.0) * self.pitch / 2.0 } else { 0.0 };
         for (i, (l, w)) in self.lines.iter().enumerate() {
-            let x = match b.side {
+            let x = match self.side {
                 Side::Left => old.x as f32,
                 Side::Center => old.center().x as f32 - w / 2.0,
                 Side::Right => old.right() as f32 - w,
