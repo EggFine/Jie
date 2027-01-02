@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Take what was built from this commit
         run: |
-          run=$(gh api "repos/$GH_REPO/actions/workflows/build.yml/runs?head_sha=842d5c479e3c9df1613ef6860d879969dea25482&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
+          run=$(gh api "repos/$GH_REPO/actions/workflows/build.yml/runs?head_sha=adbe1baf27b324c6b040850868fd0776a497a91f&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
           [ -n "$run" ] || { echo "build.yml has not finished well for $GITHUB_SHA yet"; exit 1; }
           echo "built by run $run from $GITHUB_SHA"
           gh run download "$run" -D got
