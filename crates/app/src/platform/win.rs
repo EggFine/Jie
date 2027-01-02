@@ -11,7 +11,7 @@ use jie_core::geom::{Point, Rect, pt, rect};
 use jie_core::image::Image;
 use jie_core::input::{Button, Cursor, Input, Key, Mods, WinInfo};
 use jie_core::text::{Fonts, System};
-use jie_core::ui::{Lang, tr};
+use jie_core::ui::{Lang, Taste, Theme, tr};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
@@ -31,6 +31,7 @@ use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Controls::{Dialogs, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::Ime::*;
@@ -91,7 +92,33 @@ pub fn language() -> String {
     .into()
 }
 
-pub fn is_dark() -> bool {
+pub fn taste() -> Taste {
+    let mut high = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
+    let mut moves: BOOL = true.into();
+    unsafe {
+        let _ = SystemParametersInfoW(SPI_GETHIGHCONTRAST, high.cbSize, Some((&raw mut high).cast()), Default::default());
+        let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut moves).cast()), Default::default());
+    }
+    let strong = high.dwFlags.contains(HCF_HIGHCONTRASTON);
+    // The colours that the user has chosen for this.
+    let of = |n: SYS_COLOR_INDEX| {
+        let c = unsafe { GetSysColor(n) };
+        0xFF00_0000 | (c & 0xFF) << 16 | c & 0xFF00 | c >> 16 & 0xFF
+    };
+    let colours = strong.then(|| Theme {
+        panel: of(COLOR_WINDOW),
+        text: of(COLOR_WINDOWTEXT),
+        faint: of(COLOR_WINDOWTEXT),
+        hover: jie_core::canvas::mix(of(COLOR_WINDOW), of(COLOR_WINDOWTEXT), 50),
+        line: of(COLOR_WINDOWTEXT),
+        accent: of(COLOR_HIGHLIGHT),
+        on_accent: of(COLOR_HIGHLIGHTTEXT),
+        soft_accent: jie_core::canvas::mix(of(COLOR_WINDOW), of(COLOR_HIGHLIGHT), 70),
+    });
+    Taste { dark: is_dark(), strong, colours, still: !moves.as_bool() }
+}
+
+fn is_dark() -> bool {
     let (mut v, mut n) = (1u32, 4u32);
     let r = unsafe {
         RegGetValueW(

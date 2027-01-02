@@ -1054,7 +1054,7 @@ impl Settings {
         }
         self.paint_parts(c, f, o);
         self.paint_list(c, f, o);
-        c.frame(all, 1, mix(t.panel, t.text, 45));
+        c.frame(all, 1, crate::ui::rim(&t));
         if self.page == Page::Welcome && self.note.is_empty() {
             return;
         }

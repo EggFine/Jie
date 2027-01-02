@@ -2,7 +2,7 @@
 
 use jie_core::config::{Config, name_file};
 use jie_core::image::Image;
-use jie_core::ui::{Lang, set_lang, tr, tr_in};
+use jie_core::ui::{Lang, Taste, set_lang, tr, tr_in};
 use std::path::PathBuf;
 
 pub fn home() -> PathBuf {
@@ -163,11 +163,12 @@ pub fn speak(c: &Config) {
     set_lang(c.language.or_else(|| Lang::read(&system_language())).unwrap_or(Lang::En));
 }
 
-pub fn system_is_dark() -> bool {
+/// How the system is set up to look.
+pub fn taste() -> Taste {
     #[cfg(windows)]
-    return crate::platform::win::is_dark();
+    return crate::platform::win::taste();
     #[cfg(target_os = "macos")]
-    return crate::platform::mac::is_dark();
+    return crate::platform::mac::taste();
     #[cfg(target_os = "linux")]
-    crate::platform::linux::is_dark()
+    crate::platform::linux::taste()
 }

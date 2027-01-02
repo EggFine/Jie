@@ -5,7 +5,7 @@ use jie_core::codec::decode_png;
 use jie_core::config::Hotkey;
 use jie_core::image::Image;
 use jie_core::input::Key;
-use jie_core::ui::tr;
+use jie_core::ui::{Taste, tr};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
@@ -494,6 +494,38 @@ impl Bus {
         }
         Some(v)
     }
+}
+
+/// How the desktop is set up to look, if it is there to answer: nothing is started for this.
+pub fn taste() -> Option<Taste> {
+    let (ours, gnome, needs) = ("org.freedesktop.appearance", "org.gnome.desktop.interface", "org.gnome.desktop.a11y.interface");
+    let m = Message {
+        kind: 1,
+        quiet: true,
+        to: PORTAL.into(),
+        path: DESK.into(),
+        interface: "org.freedesktop.portal.Settings".into(),
+        member: "ReadAll".into(),
+        body: vec![Array("s".into(), [ours, gnome, needs].map(text).to_vec())],
+        ..Message::default()
+    };
+    let all = Bus::connect().ok()?.ask(m, 1).ok()?;
+    let get = |of: &str, key: &str| all.first()?.field(of)?.field(key);
+    let num = |key: &str| get(ours, key).and_then(|v| v.int());
+    let is = |of: &str, key: &str| match get(of, key) {
+        Some(Variant(v)) => {
+            if let Bool(b) = **v {
+                Some(b)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let dark = num("color-scheme").map_or_else(|| get(gnome, "color-scheme").and_then(|v| v.str()).is_some_and(|v| v.contains("dark")), |n| n == 1);
+    let strong = num("contrast") == Some(1) || is(needs, "high-contrast") == Some(true);
+    let still = num("reduced-motion") == Some(1) || is(gnome, "enable-animations") == Some(false);
+    Some(Taste { dark, strong, colours: None, still })
 }
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";

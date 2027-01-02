@@ -886,7 +886,7 @@ impl Cutter {
             f.put_centered(c, text, r, 13.0 * s, if on { t.accent } else { t.text });
         }
         self.paint_foot(c, f, o);
-        c.frame(all, 1, mix(t.panel, t.text, 45));
+        c.frame(all, 1, crate::ui::rim(&t));
     }
 
     fn paint_picture(&self, c: &mut Canvas, f: &Fonts, o: Point) {

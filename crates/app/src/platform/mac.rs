@@ -13,7 +13,7 @@ use jie_core::image::Image;
 use jie_core::input::{Button, Cursor, Input, Key, Mods, WinInfo};
 use jie_core::talk::json::{self, Json};
 use jie_core::text::{Fonts, System};
-use jie_core::ui::{Lang, tr};
+use jie_core::ui::{Lang, Taste, tr};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
@@ -46,9 +46,15 @@ pub fn language() -> String {
     NSLocale::preferredLanguages().firstObject().map_or_else(|| "en".into(), |s| s.to_string())
 }
 
-pub fn is_dark() -> bool {
+pub fn taste() -> Taste {
     let style = NSUserDefaults::standardUserDefaults().stringForKey(ns_string!("AppleInterfaceStyle"));
-    style.is_some_and(|s| s.to_string().eq_ignore_ascii_case("dark"))
+    let desk = NSWorkspace::sharedWorkspace();
+    Taste {
+        dark: style.is_some_and(|s| s.to_string().eq_ignore_ascii_case("dark")),
+        strong: desk.accessibilityDisplayShouldIncreaseContrast(),
+        colours: None,
+        still: desk.accessibilityDisplayShouldReduceMotion(),
+    }
 }
 
 /// Map a file instead of reading it: fonts are large and little of them is used.

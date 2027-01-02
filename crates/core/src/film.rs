@@ -355,7 +355,7 @@ impl Bar {
         let s = self.scale;
         let all = c.bounds;
         c.fill_rect(all, t.panel);
-        c.frame(all, 1, mix(t.panel, t.text, 45));
+        c.frame(all, 1, crate::ui::rim(&t));
         let mid = |px: f32| all.y + (all.h - f.metrics(px).1 as i32) / 2;
         let x = all.x + self.u(14.0);
         let wide = self.u(Bar::INFO - 22.0) as f32;

@@ -8,7 +8,7 @@ use jie_core::geom::{Rect, rect};
 use jie_core::image::Image;
 use jie_core::input::Key;
 use jie_core::text::{Fonts, System};
-use jie_core::ui::{Lang, tr};
+use jie_core::ui::{Lang, Taste, tr};
 use jie_core::words::Row;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -80,12 +80,17 @@ pub fn user_folder(what: &str) -> Option<PathBuf> {
     })
 }
 
-pub fn is_dark() -> bool {
-    if let Ok(t) = std::env::var("GTK_THEME") {
-        return t.to_lowercase().contains("dark");
+pub fn taste() -> Taste {
+    let mut t = super::dbus::taste().unwrap_or_else(|| {
+        // No desktop that could be asked at once.
+        let get = |of: &str, key: &str| answer("gsettings", &["get", of, key]).unwrap_or_default();
+        Taste { dark: get("org.gnome.desktop.interface", "color-scheme").contains("dark"), ..Taste::default() }
+    });
+    if let Ok(name) = std::env::var("GTK_THEME") {
+        t.dark = name.to_lowercase().contains("dark");
+        t.strong |= name.contains("HighContrast");
     }
-    let out = Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "color-scheme"]).stderr(Stdio::null()).output();
-    out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("dark"))
+    t
 }
 
 pub fn open_link(url: &str) {
@@ -145,7 +150,7 @@ pub fn wallpaper() -> Option<PathBuf> {
         if *s == "org.mate.background" {
             return setting(s, "picture-filename");
         }
-        let dark = is_dark().then(|| setting(s, "picture-uri-dark")).flatten();
+        let dark = taste().dark.then(|| setting(s, "picture-uri-dark")).flatten();
         return dark.or_else(|| setting(s, "picture-uri"));
     }
     // Small desktops leave it to a program of its own, which names the file when it starts.

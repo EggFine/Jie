@@ -17,14 +17,14 @@ Tree; Tap 9; Tap 9; Tap 9; Focus; Look 'ring'; Tap 0x0D; Focus; foreach ($i in 1
 "== and through the reader"
 $e = Find '*圆角*'; Told $e; $s = Find '圆角'; $v = $s.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern); "slider $($v.Current.Value)"; $v.SetValue(80); Wait-Ms 400; "slider $($v.Current.Value)"
 (Find '录屏').GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); Wait-Ms 500; Focus
-$t = Find '显示按了什么键'; $o = $t.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern); "toggle $($o.Current.ToggleState)"; $o.Toggle(); Wait-Ms 400; "toggle $($o.Current.ToggleState)"
-$r = $t.Current.BoundingRectangle; "under the pointer: $(Told $A::FromPoint((New-Object Windows.Point ($r.X + 5), ($r.Y + 5))))"
+$box = Find '显示按了什么键'; $o = $box.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern); "toggle $($o.Current.ToggleState)"; $o.Toggle(); Wait-Ms 400; "toggle $($o.Current.ToggleState)"
+$r = $box.Current.BoundingRectangle; "under the pointer: $(Told $A::FromPoint((New-Object Windows.Point ($r.X + 5), ($r.Y + 5))))"
 (Find '翻译').GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); Wait-Ms 500; Tree; Look 'pressed'; Tap 0x1B; Wait-Ms 400
 $p.Refresh(); "MEMORY with a reader $([int]($p.WorkingSet64/1KB)) KB"
 
 "== a screenshot, by keys"
 Tell shot; Wait-Ms 1200; "front: $(Front)"; Tree; Drag 200 200 700 500; Wait-Ms 300; Tree; Tap 9; Tap 9; Tap 9; Tap 0x0D; Wait-Ms 200; Focus; Look 'tools'
-foreach ($i in 1..11) { Tap 9 }; Focus; Tap 0x0D; Wait-Ms 900
+foreach ($i in 1..10) { Tap 9 }; Focus; Tap 0x0D; Wait-Ms 900
 "== the recording bar has the keys"
 "front: $(Front)"; Tree; Tap 9; Tap 9; Focus; Look 'bar'; Tap 0x1B; Wait-Ms 500; "front: $(Front)"
 "== history"

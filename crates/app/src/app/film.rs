@@ -717,7 +717,7 @@ impl App {
         let Some(f) = &self.filming else { return };
         let Some(k) = &f.ring else { return };
         let (at, other, scale, room) = (k.at, k.other, f.view.scale, film::ring_room(f.view.scale));
-        let t = k.gone.map_or(0.0, |g| g.elapsed().as_secs_f32() / 0.3).min(1.0);
+        let t = k.gone.filter(|_| !ui::still()).map_or(0.0, |g| g.elapsed().as_secs_f32() / 0.3).min(1.0);
         b.paint(k.win, &[rect(at.x - room, at.y - room, room * 2, room * 2)], &mut |c| film::ring(c, at, scale, t, other));
     }
 

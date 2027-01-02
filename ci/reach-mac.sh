@@ -12,7 +12,7 @@ echo "== the settings, by keys"
 echo "== and through the reader"
 ./tree $P more 圆角; sleep 0.4; ./tree $P | grep Slider; ./tree $P press 录屏; sleep 0.5; ./tree $P focus; ./tree $P press 显示按了什么键; sleep 0.4; ./tree $P | grep CheckBox; ./tree $P press 翻译; sleep 0.5; ./tree $P; look pressed; cliclick kp:esc w:300
 echo "== a screenshot, by keys"
-"$J" shot; sleep 1.2; ./tree $P; drag 200,200 400,300 700,500; ./tree $P; tab 3; cliclick kp:return w:200; ./tree $P focus; look tools; tab 11; ./tree $P focus; cliclick kp:return; sleep 1
+"$J" shot; sleep 1.2; ./tree $P; drag 200,200 400,300 700,500; ./tree $P; tab 3; cliclick kp:return w:200; ./tree $P focus; look tools; tab 10; ./tree $P focus; cliclick kp:return; sleep 1
 echo "== the recording bar has the keys"
 ./tree $P; tab 2; ./tree $P focus; look bar; cliclick kp:esc; sleep 0.5; ./tree $P
 echo "== history"

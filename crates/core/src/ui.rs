@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fmt::Display;
 use std::rc::Rc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 /// A language of the interface.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -46,7 +46,9 @@ impl Lang {
 }
 
 static LANG: AtomicU8 = AtomicU8::new(0);
-static DARK: AtomicBool = AtomicBool::new(false);
+static COLOURS: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
+static STRONG: AtomicBool = AtomicBool::new(false);
+static STILL: AtomicBool = AtomicBool::new(false);
 
 pub fn set_lang(l: Lang) {
     LANG.store(l as u8, Ordering::Relaxed);
@@ -56,8 +58,27 @@ pub fn lang() -> Lang {
     Lang::ALL[LANG.load(Ordering::Relaxed) as usize]
 }
 
-pub fn set_dark(on: bool) {
-    DARK.store(on, Ordering::Relaxed);
+/// How the system is set up to look: for the taste of its user, and for eyes that need it.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Taste {
+    pub dark: bool,
+    /// Strong contrast is wanted; where the system has colours of its own for that, these.
+    pub strong: bool,
+    pub colours: Option<Theme>,
+    /// Nothing is to move that need not.
+    pub still: bool,
+}
+
+pub fn set_taste(t: Taste) {
+    let c = t.colours.filter(|_| t.strong).unwrap_or(Theme::of(t.dark, t.strong));
+    let all = [c.panel, c.text, c.faint, c.hover, c.line, c.accent, c.on_accent, c.soft_accent];
+    COLOURS.iter().zip(all).for_each(|(a, c)| a.store(c, Ordering::Relaxed));
+    STRONG.store(t.strong, Ordering::Relaxed);
+    STILL.store(t.still, Ordering::Relaxed);
+}
+
+pub fn still() -> bool {
+    STILL.load(Ordering::Relaxed)
 }
 
 /// Chinese and English live side by side in the code. Traditional Chinese is turned out of the
@@ -125,7 +146,7 @@ pub const PIN: &str = if cfg!(target_os = "macos") { "⌘T" } else { "F3" };
 
 pub const ACCENT: Color = 0xFF00A389;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Theme {
     pub panel: Color,
     pub text: Color,
@@ -137,30 +158,74 @@ pub struct Theme {
     pub soft_accent: Color,
 }
 
-pub fn theme() -> Theme {
-    if DARK.load(Ordering::Relaxed) {
-        Theme {
-            panel: 0xFF24272B,
-            text: 0xFFE8EAED,
-            faint: 0xFF9AA0A6,
-            hover: 0xFF34383D,
-            line: 0xFF3A3E44,
-            accent: 0xFF2CC4A8,
-            on_accent: 0xFF06231E,
-            soft_accent: 0xFF1F4740,
-        }
-    } else {
-        Theme {
-            panel: 0xFFFFFFFF,
-            text: 0xFF25292E,
-            faint: 0xFF7A8087,
-            hover: 0xFFF0F2F4,
-            line: 0xFFE3E6E9,
-            accent: ACCENT,
-            on_accent: 0xFFFFFFFF,
-            soft_accent: 0xFFD9F3EE,
+impl Theme {
+    pub const fn of(dark: bool, strong: bool) -> Theme {
+        match (dark, strong) {
+            (false, false) => Theme {
+                panel: 0xFFFFFFFF,
+                text: 0xFF25292E,
+                faint: 0xFF7A8087,
+                hover: 0xFFF0F2F4,
+                line: 0xFFE3E6E9,
+                accent: ACCENT,
+                on_accent: 0xFFFFFFFF,
+                soft_accent: 0xFFD9F3EE,
+            },
+            (true, false) => Theme {
+                panel: 0xFF24272B,
+                text: 0xFFE8EAED,
+                faint: 0xFF9AA0A6,
+                hover: 0xFF34383D,
+                line: 0xFF3A3E44,
+                accent: 0xFF2CC4A8,
+                on_accent: 0xFF06231E,
+                soft_accent: 0xFF1F4740,
+            },
+            (false, true) => Theme {
+                panel: 0xFFFFFFFF,
+                text: 0xFF000000,
+                faint: 0xFF33383D,
+                hover: 0xFFDDE1E5,
+                line: 0xFF000000,
+                accent: 0xFF00594A,
+                on_accent: 0xFFFFFFFF,
+                soft_accent: 0xFFC9F2EA,
+            },
+            (true, true) => Theme {
+                panel: 0xFF000000,
+                text: 0xFFFFFFFF,
+                faint: 0xFFDADDE0,
+                hover: 0xFF333333,
+                line: 0xFFFFFFFF,
+                accent: 0xFF5CF5D9,
+                on_accent: 0xFF000000,
+                soft_accent: 0xFF00382F,
+            },
         }
     }
+}
+
+pub fn theme() -> Theme {
+    let c = |n: usize| COLOURS[n].load(Ordering::Relaxed);
+    if c(0) == 0 {
+        // Nobody has said yet.
+        return Theme::of(false, false);
+    }
+    Theme { panel: c(0), text: c(1), faint: c(2), hover: c(3), line: c(4), accent: c(5), on_accent: c(6), soft_accent: c(7) }
+}
+
+/// The line around a panel, which is hardly to be seen unless somebody needs it.
+fn edge(t: &Theme) -> Color {
+    match STRONG.load(Ordering::Relaxed) {
+        true => t.line,
+        false if crate::image::luma(t.panel) > 128 => 0x1E000000,
+        false => 0x2EFFFFFF,
+    }
+}
+
+/// The line around a window.
+pub fn rim(t: &Theme) -> Color {
+    if STRONG.load(Ordering::Relaxed) { t.line } else { mix(t.panel, t.text, 45) }
 }
 
 /// Annotation colours, tuned to stay readable on light and dark pictures.
@@ -481,7 +546,7 @@ pub fn panel(c: &mut Canvas, r: Rect, rad: f32, s: f32) {
     let t = theme();
     c.shadow(r, rad, 14.0 * s, (4.0 * s) as i32, 90);
     c.fill_rrect(r, rad, t.panel);
-    c.stroke_rrect(r, rad, 1.0, if t.panel == 0xFFFFFFFF { 0x1E000000 } else { 0x2EFFFFFF });
+    c.stroke_rrect(r, rad, 1.0, edge(&t));
 }
 
 /// Room the shadow of `panel` needs around it.

@@ -494,7 +494,7 @@ impl Gallery {
             c.fill_rrect(r, 8.0 * s, t.accent);
             f.put_centered(c, &self.note, r, 13.0 * s, t.on_accent);
         }
-        c.frame(all, 1, mix(t.panel, t.text, 45));
+        c.frame(all, 1, crate::ui::rim(&t));
     }
 
     fn paint_cell(&self, c: &mut Canvas, f: &Fonts, n: usize, cell: Rect, o: Point) {

@@ -341,9 +341,10 @@ impl App {
             // Each writes some of the same letters its own way.
             self.fonts.renew(crate::platform::fonts());
         }
-        ui::set_dark(match self.config.theme {
-            Choice::Auto => store::system_is_dark(),
-            c => c == Choice::B,
+        let t = store::taste();
+        ui::set_taste(match self.config.theme {
+            Choice::Auto => t,
+            c => ui::Taste { dark: c == Choice::B, colours: None, ..t },
         });
     }
 

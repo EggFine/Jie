@@ -74,7 +74,7 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let img = decode_png(&std::fs::read(&a[1]).unwrap()).unwrap();
     let k: f32 = a.get(3).map_or(1.0, |s| s.parse().unwrap());
-    jie_core::ui::set_dark(a.get(4).is_some_and(|s| s == "dark"));
+    jie_core::ui::set_taste(jie_core::ui::Taste { dark: a.get(4).is_some_and(|s| s == "dark"), ..Default::default() });
     jie_core::ui::set_lang(a.get(5).and_then(|s| Lang::read(s)).unwrap_or(Lang::Zh));
     let fonts = Rc::new(Fonts::new([font("sans-serif"), font("sans-serif:lang=zh-cn"), font("emoji")]));
     let (w, h) = (img.w, img.h);

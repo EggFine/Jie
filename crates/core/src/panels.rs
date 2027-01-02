@@ -11,7 +11,7 @@ use crate::ui::{ACCENT, Icon, icon, theme, tr};
 fn body(c: &mut Canvas, r: Rect) {
     let t = theme();
     c.fill_rect(r, t.panel);
-    c.frame(r, 1, mix(t.panel, t.text, 45));
+    c.frame(r, 1, crate::ui::rim(&t));
 }
 
 // ---- menu ---------------------------------------------------------------------

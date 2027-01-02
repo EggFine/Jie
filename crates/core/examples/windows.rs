@@ -16,7 +16,7 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let font: &'static [u8] = Box::leak(std::fs::read(&a[1]).unwrap().into_boxed_slice());
     let fonts = Fonts::new([(font, 0)]);
-    jie_core::ui::set_dark(a.len() > 3);
+    jie_core::ui::set_taste(jie_core::ui::Taste { dark: a.len() > 3, ..Default::default() });
     for (i, p) in [Page::Welcome, Page::Keys, Page::Shot, Page::Look, Page::Save, Page::History, Page::General].into_iter().enumerate() {
         let mut c = Config { look: Look { dress: Dress::Back, caption: "Jie 截的图".into(), ..Look::default() }, ..Config::default() };
         c.looks = vec![("给 PPT 用".into(), c.look.clone()), ("发朋友圈".into(), Look::default())];

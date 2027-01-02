@@ -17,7 +17,7 @@ fn font(query: &str) -> (&'static [u8], u32) {
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let scale: f32 = a.get(2).map_or(1.0, |s| s.parse().unwrap());
-    jie_core::ui::set_dark(a.iter().any(|s| s == "dark"));
+    jie_core::ui::set_taste(jie_core::ui::Taste { dark: a.iter().any(|s| s == "dark"), ..Default::default() });
     jie_core::ui::set_lang(a.iter().filter(|s| s.len() != 1).find_map(|s| Lang::ALL.into_iter().find(|l| l.code() == s)).unwrap_or(Lang::Zh));
     let f = Fonts::new([font("sans-serif"), font("sans-serif:lang=zh-cn")]);
     let save = |name: &str, (w, h): (i32, i32), paint: &dyn Fn(&mut Canvas)| {
