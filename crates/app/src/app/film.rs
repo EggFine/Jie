@@ -472,6 +472,10 @@ impl App {
                 self.close_film(b);
                 self.film_done(b, file, about, Some(area));
             }
+            "note" => {
+                let text = format!("{rest}{}", tr("，这次不录它", ": recording without it"));
+                self.tell(b, Icon::Film, &text);
+            }
             "gone" => {
                 let again = std::mem::take(&mut f.again);
                 f.recorder = None;

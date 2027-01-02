@@ -460,14 +460,20 @@ extern "C" fn bye(_: libc::c_int) {
 }
 
 impl Hub {
-    pub fn new(listen: bool) -> Hub {
+    /// Without commands and signals: another one has those.
+    pub fn quiet() -> Hub {
         let mut p = [0; 2];
         unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) };
-        BYE.store(p[1], std::sync::atomic::Ordering::Relaxed);
+        let wake = unsafe { (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1])) };
+        Hub { wake, listener: None, timers: Vec::new(), queue: VecDeque::new(), quit: false, ended: false }
+    }
+
+    pub fn new(listen: bool) -> Hub {
+        let mut hub = Hub::quiet();
+        BYE.store(hub.wake.1.as_raw_fd(), std::sync::atomic::Ordering::Relaxed);
         for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
             unsafe { libc::signal(s, bye as *const () as libc::sighandler_t) };
         }
-        let wake = unsafe { (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1])) };
         let listener = listen.then(|| {
             let path = socket_path();
             // Nobody answered on it, or we would not be here.
@@ -476,7 +482,8 @@ impl Hub {
                 let _ = l.set_nonblocking(true);
             })
         });
-        Hub { wake, listener: listener.flatten(), timers: Vec::new(), queue: VecDeque::new(), quit: false, ended: false }
+        hub.listener = listener.flatten();
+        hub
     }
 
     /// No more commands from here on, and a signal ends the program at once.

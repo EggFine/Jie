@@ -1,6 +1,7 @@
 //! Wayland. Windows are layer surfaces where the desktop has them (Sway, Hyprland, KDE and
 //! most others) and ordinary full-screen windows where it does not (GNOME).
 
+use super::beside::Beside;
 use super::dbus::Shortcuts;
 use super::linux::{self, Clip, Hub};
 use super::wire::{Arg, Ev, Kind, Shared, Wire};
@@ -151,6 +152,8 @@ struct Wl {
     /// Windows to take away at the end of the turn, when others need their focus until then.
     dying: Vec<WinId>,
     synced: Option<u32>,
+    /// For small windows, where the desktop would place ours.
+    beside: Option<Beside>,
     tray: Option<super::tray::Tray>,
     shortcuts: Option<Shortcuts>,
     /// Memory that a capture was copied into, with what it is like.
@@ -206,8 +209,10 @@ pub fn run(mut app: App, ask: Ask, listen: bool) -> Result<()> {
             break;
         }
         x.pump(false)?;
+        x.read_beside(&app);
         if x.hub.queue.is_empty() {
-            let fds = [x.w.fd(), x.tray.as_ref().map_or(-1, |t| t.fd()), x.shortcuts.as_ref().map_or(-1, |s| s.fd())];
+            let beside = x.beside.as_ref().map_or(-1, |b| b.fd());
+            let fds = [x.w.fd(), x.tray.as_ref().map_or(-1, |t| t.fd()), x.shortcuts.as_ref().map_or(-1, |s| s.fd()), beside];
             x.w.flush()?;
             let ready = x.hub.wait(&fds);
             if ready[0] {
@@ -263,6 +268,30 @@ pub fn serve(clip: Clip, ready: impl FnOnce()) -> Result<()> {
 }
 
 impl Wl {
+    fn read_beside(&mut self, app: &App) {
+        if let Some(b) = &mut self.beside {
+            match b.read(app) {
+                Ok(all) => self.hub.queue.extend(all),
+                Err(_) => self.beside = None,
+            }
+        }
+    }
+
+    /// The way to X, if this window is better off there.
+    fn better_beside(&mut self, role: Role) -> Option<&mut Beside> {
+        if self.g.layers.0 != 0 || !matches!(role, Role::Panel | Role::Mark | Role::Ghost | Role::Corner) {
+            return None;
+        }
+        if self.beside.is_none() && std::env::var_os("DISPLAY").is_some() {
+            self.beside = Beside::new(self.outs.iter().map(|o| o.px).collect()).ok();
+        }
+        self.beside.as_mut()
+    }
+
+    fn beside_has(&mut self, id: WinId) -> Option<&mut Beside> {
+        self.beside.as_mut().filter(|b| b.has(id))
+    }
+
     fn new(hub: Hub) -> Result<Wl> {
         let mut x = Wl {
             w: Wire::connect()?,
@@ -302,6 +331,7 @@ impl Wl {
             pressed: 0,
             dying: Vec::new(),
             synced: None,
+            beside: None,
             tray: None,
             shortcuts: None,
             spare: None,
@@ -1426,6 +1456,12 @@ impl Backend for Wl {
     }
 
     fn open(&mut self, role: Role, r: Rect) -> Result<WinId> {
+        if let Some(b) = self.better_beside(role) {
+            return b.open(role, r);
+        }
+        if self.g.layers.0 == 0 && matches!(role, Role::Mark | Role::Ghost) {
+            return Err("this desktop has no place for it".into());
+        }
         let out = self.out_at(r.center());
         if role == Role::Overlay {
             self.sink_pins(true);
@@ -1463,6 +1499,9 @@ impl Backend for Wl {
     }
 
     fn close(&mut self, id: WinId) {
+        if let Some(b) = self.beside_has(id) {
+            return b.close(id);
+        }
         if self.typing.is_some_and(|t| t.0 == id) {
             self.text_input(id, None);
         }
@@ -1470,6 +1509,9 @@ impl Backend for Wl {
     }
 
     fn place(&mut self, id: WinId, r: Rect) {
+        if let Some(b) = self.beside_has(id) {
+            return b.place(id, r);
+        }
         let out = self.out_at(r.center());
         let Some(w) = self.wins.get_mut(&id) else { return };
         let resized = (w.r.w, w.r.h) != (r.w, r.h);
@@ -1513,6 +1555,9 @@ impl Backend for Wl {
     }
 
     fn paint(&mut self, id: WinId, areas: &[Rect], f: Paint) {
+        if let Some(b) = self.beside_has(id) {
+            return b.paint(id, areas, f);
+        }
         let Some(w) = self.wins.get_mut(&id) else { return };
         let rad = 10.0 * self.outs[w.out.min(self.outs.len() - 1)].k as f32;
         let (bw, bh) = (w.r.w.max(1), w.r.h.max(1));
@@ -1538,6 +1583,9 @@ impl Backend for Wl {
     }
 
     fn cursor(&mut self, id: WinId, c: Cursor) {
+        if let Some(b) = self.beside_has(id) {
+            return b.cursor(id, c);
+        }
         let new = self.wins.get_mut(&id).is_some_and(|w| std::mem::replace(&mut w.cursor, c) != c);
         if new && id == self.over {
             self.shape(c);
@@ -1553,6 +1601,9 @@ impl Backend for Wl {
     }
 
     fn opacity(&mut self, id: WinId, a: f32) {
+        if let Some(b) = self.beside_has(id) {
+            return b.opacity(id, a);
+        }
         if let Some(w) = self.wins.get_mut(&id) {
             w.opacity = a;
             let all = rect(0, 0, w.r.w, w.r.h);
@@ -1563,6 +1614,9 @@ impl Backend for Wl {
     }
 
     fn click_through(&mut self, id: WinId, on: bool) {
+        if let Some(b) = self.beside_has(id) {
+            return b.click_through(id, on);
+        }
         if on {
             self.no_input(id);
         } else {
@@ -1666,6 +1720,9 @@ impl Backend for Wl {
     }
 
     fn drag_out(&mut self, id: WinId, f: &Path, small: &Image) -> bool {
+        if let Some(b) = self.beside_has(id) {
+            return b.drag_out(id, f, small);
+        }
         self.carry(id, f, small).unwrap_or(false)
     }
 
@@ -1720,6 +1777,7 @@ impl Backend for Wl {
     }
 
     fn rest(&mut self) {
+        self.beside.take_if(|b| b.is_empty());
         linux::rest();
     }
 

@@ -16,6 +16,8 @@ use jie_film::take::Press;
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
+mod beside;
+#[cfg(target_os = "linux")]
 mod cast;
 #[cfg(target_os = "linux")]
 mod dbus;

@@ -11,7 +11,7 @@ use jie_core::geom::{Point, Rect, pt, rect};
 use jie_core::image::Image;
 use jie_core::input::{Button, Cursor, Input, Key, Mods, WinInfo};
 use std::collections::HashMap;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -341,7 +341,7 @@ impl super::Hands for Looker {
 }
 
 pub fn run(mut app: App, ask: Ask, listen: bool) -> Result<()> {
-    let mut x = X11::new(listen)?;
+    let mut x = X11::new(Hub::new(listen))?;
     app.start(&mut x);
     if ask != Ask::default() {
         app.ask(&mut x, ask);
@@ -408,7 +408,20 @@ fn helper_window(conn: &RustConnection, root: Window) -> Result<Window> {
 }
 
 impl X11 {
-    fn new(listen: bool) -> Result<X11> {
+    /// For a few windows of somebody who otherwise does without X.
+    pub fn beside() -> Result<X11> {
+        X11::new(Hub::quiet())
+    }
+
+    pub fn fd(&self) -> RawFd {
+        self.conn.stream().as_raw_fd()
+    }
+
+    pub fn flush(&self) {
+        let _ = self.conn.flush();
+    }
+
+    fn new(hub: Hub) -> Result<X11> {
         let (conn, screen, a) = connect()?;
         let s = &conn.setup().roots[screen];
         let (root, depth, visual) = (s.root, s.root_depth, s.root_visual);
@@ -433,7 +446,7 @@ impl X11 {
             soft_gc: 0,
             gc,
             scale,
-            hub: Hub::new(listen),
+            hub,
             wins: HashMap::new(),
             focus: Vec::new(),
             grabbed: false,
@@ -453,7 +466,7 @@ impl X11 {
         })
     }
 
-    fn monitors(&self) -> Vec<Rect> {
+    pub fn monitors(&self) -> Vec<Rect> {
         let m = self.conn.randr_get_monitors(self.root, true).ok().and_then(|c| c.reply().ok());
         let mut v: Vec<Rect> =
             m.map(|m| m.monitors.iter().map(|m| rect(m.x as i32, m.y as i32, m.width as i32, m.height as i32)).collect()).unwrap_or_default();
@@ -712,14 +725,14 @@ impl X11 {
 
     // ---- events ------------------------------------------------------------------------
 
-    fn read_events(&mut self) -> Result<()> {
+    pub fn read_events(&mut self) -> Result<()> {
         while let Some(e) = self.conn.poll_for_event()? {
             self.pending.push(e);
         }
         Ok(())
     }
 
-    fn next(&mut self, app: &App) -> Option<Event> {
+    pub fn next(&mut self, app: &App) -> Option<Event> {
         loop {
             if let Some(e) = self.hub.queue.pop_front() {
                 if matches!(e, Event::Timer(T_GRAB)) {
