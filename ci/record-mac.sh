@@ -8,7 +8,7 @@ mem() { echo "MEMORY $1 $(footprint $P 2>/dev/null | grep -i 'phys_footprint:' |
 echo 'Something to film' > page.txt; open -a TextEdit page.txt; sleep 2; osascript -e 'tell application "TextEdit" to set bounds of window 1 to {60, 60, 760, 500}'; sleep 1
 export JIE_TONE=1 JIE_SEEN=1; "$J" 2> err.txt & P=$!; sleep 2; mem waiting
 echo "== the bar, the camera"
-"$J" record; sleep 2.5; drag 100,100 500,300 900,560; cliclick c:470,595 w:300 c:432,595 w:300; sleep 2.5; look ready
+"$J" record; sleep 2.5; drag 100,100 500,300 900,560; cliclick c:470,595 w:300 c:432,595 w:300; sleep 2.5; look ready; grep -a Input err.txt | head -12 | cut -c1-120
 drag 190,470 400,300 760,250; drag 330,595 380,620 430,660; cliclick c:804,660 w:300; sleep 1; look count; cliclick c:500,330 w:300; sleep 1.5; look running
 echo "== clicks, keys, drawing"
 cliclick kd:cmd,shift t:k ku:cmd,shift w:200 dd:300,300 w:300; look click; cliclick du:300,300 w:300

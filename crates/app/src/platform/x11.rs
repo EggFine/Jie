@@ -108,6 +108,9 @@ struct Win {
     buf: Option<Pixels>,
     cursor: Option<Cursor>,
     opacity: f32,
+    /// Catches the pointer where the window itself is not there: for drawing on the screen
+    /// of a desktop that does not blend windows.
+    glass: Window,
 }
 
 /// Conversation with the input method, for typing Chinese and the like.
@@ -507,6 +510,11 @@ impl X11 {
         Ok(Image { w: r.w, h: r.h, px })
     }
 
+    /// The window of ours that an event on this one is for.
+    fn owner(&self, w: Window) -> Window {
+        self.wins.iter().find(|o| o.1.glass == w).map_or(w, |o| *o.0)
+    }
+
     /// Visible windows, topmost first, without invisible shadow borders.
     fn windows(&self, only: Option<Window>) -> Vec<WinInfo> {
         let c = &self.conn;
@@ -805,9 +813,10 @@ impl X11 {
             }
             XEvent::MotionNotify(e) => {
                 let p = pt(e.root_x as i32, e.root_y as i32);
-                self.hub.queue.push_back(Event::Input(e.event, Input::Move(p, Self::mods(e.state))));
+                self.hub.queue.push_back(Event::Input(self.owner(e.event), Input::Move(p, Self::mods(e.state))));
             }
             XEvent::ButtonPress(e) => {
+                let win = self.owner(e.event);
                 let at = pt(e.root_x as i32, e.root_y as i32);
                 let mods = Self::mods(e.state);
                 let button = match e.detail {
@@ -818,7 +827,7 @@ impl X11 {
                         let steps = if e.detail % 2 == 0 { 1.0 } else { -1.0 };
                         // Sideways wheels do what the wheel does with Shift.
                         let mods = Mods { shift: mods.shift || e.detail > 5, ..mods };
-                        return self.hub.queue.push_back(Event::Input(e.event, Input::Wheel { at, steps, mods }));
+                        return self.hub.queue.push_back(Event::Input(win, Input::Wheel { at, steps, mods }));
                     }
                     _ => return,
                 };
@@ -829,7 +838,7 @@ impl X11 {
                 if self.wins.get(&e.event).is_some_and(|w| w.role == Role::Pin) {
                     let _ = self.conn.set_input_focus(InputFocus::PARENT, e.event, e.time);
                 }
-                self.hub.queue.push_back(Event::Input(e.event, Input::Down { at, button, clicks, mods }));
+                self.hub.queue.push_back(Event::Input(win, Input::Down { at, button, clicks, mods }));
             }
             XEvent::ButtonRelease(e) => {
                 let button = match e.detail {
@@ -839,7 +848,7 @@ impl X11 {
                     _ => return,
                 };
                 let at = pt(e.root_x as i32, e.root_y as i32);
-                self.hub.queue.push_back(Event::Input(e.event, Input::Up { at, button, mods: Self::mods(e.state) }));
+                self.hub.queue.push_back(Event::Input(self.owner(e.event), Input::Up { at, button, mods: Self::mods(e.state) }));
             }
             XEvent::Expose(e) => {
                 if let Some(w) = self.wins.get(&e.window) {
@@ -848,7 +857,12 @@ impl X11 {
                 }
             }
             XEvent::VisibilityNotify(e) if e.state != Visibility::UNOBSCURED => self.raise_pin(e.window),
-            XEvent::LeaveNotify(e) if e.mode == NotifyMode::NORMAL => self.hub.queue.push_back(Event::Leave(e.event)),
+            // For the large windows this word means that they are to be closed.
+            XEvent::LeaveNotify(e) if e.mode == NotifyMode::NORMAL => {
+                if self.wins.get(&e.event).is_some_and(|w| w.role != Role::Window) {
+                    self.hub.queue.push_back(Event::Leave(e.event));
+                }
+            }
             XEvent::ClientMessage(e) if e.type_ == self.a.WM_PROTOCOLS && e.data.as_data32()[0] == self.a.WM_DELETE_WINDOW => {
                 self.hub.queue.push_back(Event::Leave(e.window));
             }
@@ -1125,6 +1139,17 @@ fn ui_scale(conn: &RustConnection) -> f32 {
     (dpi / 96.0).max(gdk).clamp(1.0, 4.0)
 }
 
+/// A window that cannot be seen, right above another one.
+fn glass(c: &RustConnection, root: Window, over: Window, r: Rect) -> Result<Window> {
+    let id = c.generate_id()?;
+    let mask = EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION;
+    let aux = CreateWindowAux::new().override_redirect(1).event_mask(mask);
+    c.create_window(0, id, root, r.x as i16, r.y as i16, r.w.max(1) as u16, r.h.max(1) as u16, 0, WindowClass::INPUT_ONLY, 0, &aux)?;
+    c.map_window(id)?;
+    c.configure_window(id, &ConfigureWindowAux::new().sibling(over).stack_mode(StackMode::ABOVE))?;
+    Ok(id)
+}
+
 impl Backend for X11 {
     fn capture(&mut self, skip: Skip) -> Result<Capture> {
         let scale = self.scale;
@@ -1250,7 +1275,7 @@ impl Backend for X11 {
                 c.configure_window(*w.0, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
             }
         }
-        self.wins.insert(id, Win { role, r, soft: soft.is_some(), buf: None, cursor: None, opacity: 1.0 });
+        self.wins.insert(id, Win { role, r, soft: soft.is_some(), buf: None, cursor: None, opacity: 1.0, glass: 0 });
         if matches!(role, Role::Overlay | Role::Menu | Role::Window) {
             self.focus.push(id);
         }
@@ -1264,6 +1289,9 @@ impl Backend for X11 {
     fn close(&mut self, id: WinId) {
         let Some(w) = self.wins.remove(&id) else { return };
         let _ = self.conn.destroy_window(id);
+        if w.glass != 0 {
+            let _ = self.conn.destroy_window(w.glass);
+        }
         if let Some(b) = w.buf {
             b.free(&self.conn);
         }
@@ -1292,7 +1320,9 @@ impl Backend for X11 {
         }
         w.r = r;
         let aux = ConfigureWindowAux::new().x(r.x).y(r.y).width(r.w.max(1) as u32).height(r.h.max(1) as u32);
-        let _ = self.conn.configure_window(id, &aux);
+        for w in [id, w.glass].into_iter().filter(|w| *w != 0) {
+            let _ = self.conn.configure_window(w, &aux);
+        }
     }
 
     fn paint(&mut self, id: WinId, areas: &[Rect], f: Paint) {
@@ -1320,6 +1350,20 @@ impl Backend for X11 {
                 }
             }
             let _ = conn.shape_rectangles(shape::SO::SET, shape::SK::BOUNDING, ClipOrdering::UNSORTED, id, 0, 0, &there);
+            // Almost nothing, instead of nothing, asks for the pointer.
+            let holds = buf.px()[..len].iter().any(|p| p >> 24 == 1);
+            if holds && w.glass == 0 {
+                w.glass = glass(&conn, self.root, id, r).unwrap_or(0);
+                let cur = w.cursor.take();
+                for w in self.wins.iter().filter(|w| w.1.role == Role::Panel) {
+                    let _ = conn.configure_window(*w.0, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+                }
+                if let Some(c) = cur {
+                    self.cursor(id, c);
+                }
+            } else if !holds && w.glass != 0 {
+                let _ = conn.destroy_window(std::mem::take(&mut w.glass));
+            }
         }
         self.put(id, areas);
         // The server reads the shared memory later: wait before drawing again.
@@ -1340,7 +1384,10 @@ impl Backend for X11 {
                 x
             }
         };
-        let _ = self.conn.change_window_attributes(id, &ChangeWindowAttributesAux::new().cursor(cur));
+        let glass = w.glass;
+        for w in [id, glass].into_iter().filter(|w| *w != 0) {
+            let _ = self.conn.change_window_attributes(w, &ChangeWindowAttributesAux::new().cursor(cur));
+        }
     }
 
     fn text_input(&mut self, id: WinId, caret: Option<Rect>) {
