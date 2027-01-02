@@ -30,9 +30,11 @@ public func words(_ from: UnsafePointer<CChar>, _ to: UnsafePointer<CChar>, _ te
     let (a, b) = (Locale.Language(identifier: String(cString: from)), Locale.Language(identifier: String(cString: to)))
     guard let all = try? JSONDecoder().decode([String].self, from: Data(String(cString: texts).utf8)) else { return 4 }
     let (told, end, done) = (Told(to: whom, tell: tell), End(), DispatchSemaphore(value: 0))
+    let trace = ProcessInfo.processInfo.environment["JIE_TRACE"] != nil
     Task.detached {
         defer { done.signal() }
         end.code = await state(a, b)
+        if trace { "macOS says \(end.code) to \(a.minimalIdentifier) into \(b.minimalIdentifier)".withCString { told.tell(told.to, -1, $0) } }
         if end.code != 0 { return }
         let session = TranslationSession(installedSource: a, target: b)
         let requests = all.enumerated().map { TranslationSession.Request(sourceText: $1, clientIdentifier: String($0)) }
@@ -47,6 +49,9 @@ public func words(_ from: UnsafePointer<CChar>, _ to: UnsafePointer<CChar>, _ te
             "\(error)".withCString { told.tell(told.to, -1, $0) }
         }
     }
-    done.wait()
+    // Its answers come by way of the main thread, which must not sleep meanwhile.
+    while done.wait(timeout: .now() + (Thread.isMainThread ? 0 : 1)) == .timedOut {
+        if Thread.isMainThread { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
+    }
     return end.code
 }

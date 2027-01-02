@@ -222,11 +222,8 @@ name = "jie-core"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
- "jpeg-encoder",
+ "jie-px",
  "miniz_oxide 0.9.1",
- "png",
- "rqrr",
- "ttf-parser",
 ]
 
 [[package]]
@@ -234,6 +231,16 @@ name = "jie-film"
 version = "0.1.0"
 dependencies = [
  "jie-core",
+]
+
+[[package]]
+name = "jie-px"
+version = "0.1.0"
+dependencies = [
+ "jpeg-encoder",
+ "png",
+ "rqrr",
+ "ttf-parser",
 ]
 
 [[package]]
