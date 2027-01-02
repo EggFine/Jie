@@ -90,7 +90,7 @@ fn two_rows(px: [&[u32]; 2], y: &mut [u8], u: &mut [u8], v: &mut [u8]) {
         let four = [px[0][a], px[0][b], px[1][a], px[1][b]];
         let sum = |s: u32| four.iter().map(|p| (p >> s & 255) as i32).sum::<i32>();
         let (r, g, b) = (sum(16), sum(8), sum(0));
-        u[x] = ((-26 * r - 87 * g + 112 * b + (128 << 10) + 512) >> 10).clamp(0, 255) as u8;
+        u[x] = ((-26 * r - 86 * g + 112 * b + (128 << 10) + 512) >> 10).clamp(0, 255) as u8;
         v[x] = ((112 * r - 102 * g - 10 * b + (128 << 10) + 512) >> 10).clamp(0, 255) as u8;
     }
 }
@@ -119,4 +119,22 @@ pub fn shift(old: &Planes, new: &Planes) -> (i16, i16) {
         }
     }
     if best.0 * 3 > few.len() { (0, best.1 as i16) } else { (0, 0) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn greys_stay_grey() {
+        for g in 0..=255u32 {
+            let px = vec![0xFF00_0000 | g << 16 | g << 8 | g; 16];
+            let mut p = Planes::new(4, 4);
+            p.fill(&px, 4, 4);
+            assert!(p.p[1].iter().chain(&p.p[2]).all(|c| *c == 128), "{g}");
+            let mut back = Vec::new();
+            pixels(&p.p[0], 4, &|_, _| (128, 128), 4, 4, &mut back);
+            assert!((back[5] & 255).abs_diff(g) <= 1, "{g}: {:x}", back[5]);
+        }
+    }
 }

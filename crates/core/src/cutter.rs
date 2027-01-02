@@ -54,7 +54,7 @@ impl Out {
     fn name(self) -> &'static str {
         match self {
             Out::Mp4 => "MP4",
-            Out::Hevc => tr("MP4 更小", "MP4 smaller"),
+            Out::Hevc => "HEVC",
             Out::Mov => "MOV",
             Out::Gif => "GIF",
             Out::Webp => "WebP",
@@ -67,7 +67,9 @@ impl Out {
     fn about(self) -> &'static str {
         match self {
             Out::Mp4 => tr("哪里都能放", "Plays everywhere"),
-            Out::Hevc => tr("小很多，旧电脑和网页可能放不了（HEVC）", "Much smaller; old computers and web pages may not play it (HEVC)"),
+            Out::Hevc => {
+                tr("画面动得多时比 MP4 小，旧电脑和网页可能放不了", "Smaller than MP4 where much moves; old computers and web pages may not play it")
+            }
             Out::Mov => tr("给剪辑软件用，画质最好，背景可以透明，文件很大", "For editing programs: best picture, can be see-through, very large"),
             Out::Gif => tr("到处都能贴的动图，颜色少，没有声音", "Goes everywhere, few colours, no sound"),
             Out::Webp => tr("动图，清楚又小，背景可以透明，没有声音", "Moving picture, sharp and small, can be see-through, no sound"),
