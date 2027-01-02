@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/app"]
+members = ["crates/px", "crates/core", "crates/film", "crates/app", "crates/g2p"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,9 @@ rust-version = "1.88"
 # EggFine; see LICENSE and COMMERCIAL.md.
 license = "GPL-3.0-only"
 
+[patch.crates-io]
+g2p = { path = "crates/g2p" }
+
 [profile.release]
 opt-level = "z"
 lto = "fat"
@@ -17,8 +20,8 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
-# The pixel loops live in the core crate: speed there, size everywhere else.
-[profile.release.package.jie-core]
+# The pixel loops live in a crate of their own: speed there, size everywhere else.
+[profile.release.package.jie-px]
 opt-level = 3
 
 [profile.dev]

@@ -1,13 +1,13 @@
 [package]
 name = "jie-core"
-description = "Platform-independent heart of Jie: renderer, editor, edge snapping, stitching"
+description = "Platform-independent heart of Jie: editor, settings and what they are made of"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-ttf-parser = { version = "0.25", default-features = false, features = ["std", "opentype-layout", "glyph-names"] }
-png = "0.18"
-rqrr = { version = "0.12", default-features = false }
-jpeg-encoder = { version = "0.7", default-features = false, features = ["std"] }
+jie-px = { path = "../px" }
+# Already there for PNG.
+crc32fast = "1"
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }

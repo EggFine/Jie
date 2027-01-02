@@ -6,7 +6,10 @@ use jie_core::editor::{Cmd, Editor, Reading, Shot, Tool};
 use jie_core::geom::{pt, rect};
 use jie_core::image::Image;
 use jie_core::input::*;
+use jie_core::look::{Dress, Ground};
 use jie_core::text::Fonts;
+use jie_core::ui::Lang;
+use jie_core::words::{Page, Row};
 use std::rc::Rc;
 
 fn font(query: &str) -> (&'static [u8], u32) {
@@ -71,8 +74,8 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let img = decode_png(&std::fs::read(&a[1]).unwrap()).unwrap();
     let k: f32 = a.get(3).map_or(1.0, |s| s.parse().unwrap());
-    jie_core::ui::set_dark(a.get(4).is_some_and(|s| s == "dark"));
-    jie_core::ui::set_english(a.get(5).is_some_and(|s| s == "en"));
+    jie_core::ui::set_taste(jie_core::ui::Taste { dark: a.get(4).is_some_and(|s| s == "dark"), ..Default::default() });
+    jie_core::ui::set_lang(a.get(5).and_then(|s| Lang::read(s)).unwrap_or(Lang::Zh));
     let fonts = Rc::new(Fonts::new([font("sans-serif"), font("sans-serif:lang=zh-cn"), font("emoji")]));
     let (w, h) = (img.w, img.h);
     let shot = Shot::new(img, pt(0, 0), k);
@@ -120,7 +123,7 @@ fn main() {
     s.go(Input::Preedit(String::new(), 0));
     s.go(Input::Key(Key::Esc, m));
     for (i, look) in [jie_core::annot::TextLook::Outlined, jie_core::annot::TextLook::Filled].into_iter().enumerate() {
-        s.e.run(Cmd::Look(look));
+        s.e.run(Cmd::Text(look));
         s.click(p(0.34, 0.64 + i as f32 * 0.04));
         s.go(Input::Text("描边 and 底色 Ag".into()));
         s.go(Input::Key(Key::Esc, m));
@@ -136,20 +139,52 @@ fn main() {
     s.go(Input::Up { at: pt(p(0.42, 0.45).0, p(0.42, 0.45).1), button: Button::Left, mods: m });
     s.e.run(Cmd::Tool(Tool::Pen));
     s.save("7-all");
-    s.e.run(Cmd::Backdrop);
-    s.go(Input::Move(pt(5, 5), m));
-    s.save("8-backdrop");
-    std::fs::write(format!("{}/9-result.png", s.out), encode_png(&s.e.render(), Effort::Small).unwrap()).unwrap();
-    s.e.run(Cmd::Backdrop);
+    s.e.run(Cmd::Tool(Tool::Glass));
+    s.drag(p(0.16, 0.2), p(0.22, 0.25));
+    s.e.run(Cmd::Line(1));
+    s.tool(Tool::Arrow);
+    s.e.run(Cmd::Line(1));
+    s.drag(p(0.6, 0.66), p(0.42, 0.55));
+    s.save("7b-glass");
+    s.e.run(Cmd::Tool(Tool::Arrow));
+    s.e.run(Cmd::Looks);
+    for (i, d) in [Dress::Clear, Dress::Back].into_iter().enumerate() {
+        s.e.run(Cmd::Dress(d));
+        s.go(Input::Move(pt(5, 5), m));
+        s.save(&format!("8-look{i}"));
+        std::fs::write(format!("{}/9-result{i}.png", s.out), encode_png(&s.e.render(), Effort::Small).unwrap()).unwrap();
+    }
+    s.e.look.caption = "截图 by EggFine".into();
+    s.e.run(Cmd::Ratio);
+    s.e.run(Cmd::Ratio);
+    s.e.run(Cmd::Ground(Ground::Blend(2)));
+    s.save("8-look2");
+    std::fs::write(format!("{}/9-result2.png", s.out), encode_png(&s.e.render(), Effort::Small).unwrap()).unwrap();
+    s.e.run(Cmd::Dress(Dress::Plain));
+    s.e.run(Cmd::Looks);
     let r = s.e.selection();
-    s.e.show_reading(Reading {
-        lines: vec![
-            (Default::default(), "https://example.com/some/page".into()),
-            (rect(r.x + 20, r.y + 20, 200, 22), "第一行识别出来的文字".into()),
-            (rect(r.x + 20, r.y + 50, 260, 22), "The second recognised line is a good deal longer than the card".into()),
-        ],
-        codes: 1,
-    });
-    s.go(Input::Move(pt(r.right() + 60, r.y + 70), m));
+    let rows = vec![
+        Row::word(rect(r.x + 20, r.y + 20, 200, 22), "第一行识别出来的文字"),
+        Row::word(rect(r.x + 20, r.y + 50, 460, 22), "The second recognised line is a good deal longer than the card"),
+        Row::word(rect(r.x + 20, r.y + 76, 160, 22), "and goes on here."),
+    ];
+    s.e.show_reading(Reading::new(Page::new(rows), vec![(rect(r.x + 500, r.y + 120, 90, 90), "https://example.com/some/page".into())]));
+    s.drag((r.x + 90, r.y + 30), (r.x + 200, r.y + 60));
     s.save("10-reading");
+    s.go(Input::Key(Key::Esc, m));
+    s.go(Input::Key(Key::Esc, m));
+    // A second area, and the ruler.
+    let sh = Mods { shift: true, ..m };
+    for i in [
+        Input::Down { at: pt(p(0.76, 0.1).0, p(0.76, 0.1).1), button: Button::Left, clicks: 1, mods: sh },
+        Input::Move(pt(p(0.9, 0.3).0, p(0.9, 0.3).1), sh),
+        Input::Up { at: pt(p(0.9, 0.3).0, p(0.9, 0.3).1), button: Button::Left, mods: sh },
+    ] {
+        s.go(i);
+    }
+    s.save("11-areas");
+    std::fs::write(format!("{}/11-result.png", s.out), encode_png(&s.e.render(), Effort::Small).unwrap()).unwrap();
+    s.go(Input::Key(Key::Char('m'), m));
+    s.go(Input::Move(pt(p(0.5, 0.3).0, p(0.5, 0.3).1), m));
+    s.save("12-ruler");
 }

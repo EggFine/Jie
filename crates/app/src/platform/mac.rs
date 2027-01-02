@@ -1,29 +1,32 @@
 //! macOS: borderless AppKit panels drawn from memory, ScreenCaptureKit for the pixels and
 //! Vision for text.
 
-use super::{Backend, Capture, Event, Paint, Result, Role, WinId};
+use super::{Backend, Capture, Event, Paint, Result, Role, Skip, WinId};
 use crate::app::{App, Ask};
 use block2::RcBlock;
-use jie_core::canvas::Canvas;
+use jie_core::canvas::{Canvas, Mask};
 use jie_core::codec::{Effort, decode_png, encode_png};
 use jie_core::config::Hotkey;
 use jie_core::editor::Shot;
 use jie_core::geom::{Point, Rect, pt, rect};
 use jie_core::image::Image;
 use jie_core::input::{Button, Cursor, Input, Key, Mods, WinInfo};
-use jie_core::text::Fonts;
-use jie_core::ui::tr;
+use jie_core::talk::json::{self, Json};
+use jie_core::text::{Fonts, System};
+use jie_core::ui::{Lang, Taste, tr};
 use objc2::rc::{Retained, autoreleasepool};
-use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol, Sel};
-use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol, ProtocolObject, Sel};
+use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGAffineTransform, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::*;
 use objc2_foundation::*;
-use objc2_screen_capture_kit::{SCContentFilter, SCDisplay, SCScreenshotManager, SCShareableContent, SCStreamConfiguration, SCWindow};
+use objc2_screen_capture_kit::{
+    SCCaptureDynamicRange, SCContentFilter, SCDisplay, SCScreenshotManager, SCShareableContent, SCStreamConfiguration, SCWindow,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::ffi::c_void;
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -32,15 +35,28 @@ use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+#[path = "mac_files.rs"]
+pub mod files;
+#[path = "mac_film.rs"]
+pub mod film;
+#[path = "mac_lens.rs"]
+mod lens;
+
 // ---- what the system prefers ------------------------------------------------------
 
 pub fn language() -> String {
     NSLocale::preferredLanguages().firstObject().map_or_else(|| "en".into(), |s| s.to_string())
 }
 
-pub fn is_dark() -> bool {
+pub fn taste() -> Taste {
     let style = NSUserDefaults::standardUserDefaults().stringForKey(ns_string!("AppleInterfaceStyle"));
-    style.is_some_and(|s| s.to_string().eq_ignore_ascii_case("dark"))
+    let desk = NSWorkspace::sharedWorkspace();
+    Taste {
+        dark: style.is_some_and(|s| s.to_string().eq_ignore_ascii_case("dark")),
+        strong: desk.accessibilityDisplayShouldIncreaseContrast(),
+        colours: None,
+        still: desk.accessibilityDisplayShouldReduceMotion(),
+    }
 }
 
 /// Map a file instead of reading it: fonts are large and little of them is used.
@@ -51,17 +67,91 @@ fn map_file(p: &str) -> Option<&'static [u8]> {
     (at != libc::MAP_FAILED).then(|| unsafe { std::slice::from_raw_parts(at.cast::<u8>(), len) })
 }
 
-fn fonts() -> Fonts {
+pub fn fonts() -> Fonts {
+    let own = match jie_core::ui::lang() {
+        Lang::Hant => ("STHeiti Light.ttc", 0),
+        Lang::Ja => ("ヒラギノ角ゴシック W3.ttc", 0),
+        _ => ("", 0),
+    };
     let list = [
         ("SFNS.ttf", 0),
         ("Helvetica.ttc", 0),
+        own,
         ("Hiragino Sans GB.ttc", 0),
         ("STHeiti Light.ttc", 1),
         ("Apple Color Emoji.ttc", 0),
         ("AppleSDGothicNeo.ttc", 0),
         ("Supplemental/Arial Unicode.ttf", 0),
     ];
-    Fonts::new(list.into_iter().filter_map(|(f, i)| Some((map_file(&format!("/System/Library/Fonts/{f}"))?, i))))
+    let files = list.into_iter().filter(|f| !f.0.is_empty()).filter_map(|(f, i)| Some((map_file(&format!("/System/Library/Fonts/{f}"))?, i)));
+    Fonts::with(files, System { more: None, shape: Some(shape) })
+}
+
+#[link(name = "CoreText", kind = "framework")]
+unsafe extern "C" {
+    fn CTLineCreateWithAttributedString(text: &NSAttributedString) -> Option<NonNull<CFType>>;
+    fn CTLineGetTypographicBounds(line: &CFType, up: *mut f64, down: *mut f64, between: *mut f64) -> f64;
+    fn CTLineDraw(line: &CFType, c: &CGContext);
+}
+
+/// Letters that join or stack, as macOS itself sets them.
+fn shape(word: &str, px: f32) -> Option<(Mask, f32)> {
+    autoreleasepool(|_| unsafe {
+        let font = NSFont::systemFontOfSize(px as f64);
+        let font: &AnyObject = &font;
+        let look = NSDictionary::from_slices(&[NSFontAttributeName], &[font]);
+        let text = NSAttributedString::new_with_attributes(&NSString::from_str(word), &look);
+        let line = CFRetained::from_raw(CTLineCreateWithAttributedString(&text)?);
+        let wide = CTLineGetTypographicBounds(&line, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        // Room for what hangs over on every side.
+        let (pad, up, down) = (px.ceil() as i32, (px * 1.6).ceil() as i32, px.ceil() as i32);
+        let mut m = Mask::new(rect(-pad, -up, wide.ceil() as i32 + 2 * pad, up + down));
+        let (w, h) = (m.r.w as usize, m.r.h as usize);
+        // Nothing but coverage: one byte for each pixel.
+        let c = CGBitmapContextCreate(m.a.as_mut_ptr().cast(), w, h, 8, w, None, CGImageAlphaInfo::Only.0)?;
+        // It would make them bolder than all the letters that Jie draws itself.
+        CGContext::set_allows_font_smoothing(Some(&c), false);
+        CGContext::set_text_position(Some(&c), pad as f64, down as f64);
+        CTLineDraw(&line, &c);
+        drop(c);
+        Some((m, wide as f32))
+    })
+}
+
+// ---- the translator of the system ---------------------------------------------------------
+
+type Words =
+    unsafe extern "C" fn(*const c_char, *const c_char, *const c_char, *mut c_void, unsafe extern "C" fn(*mut c_void, i32, *const c_char)) -> i32;
+
+/// The library that stands for it lies beside the program. Older systems can't open it.
+fn words() -> Option<Words> {
+    let at = std::env::current_exe().ok()?.canonicalize().ok()?.parent()?.parent()?.join("Frameworks/words.dylib");
+    let at = CString::new(at.to_str()?).ok()?;
+    unsafe {
+        let h = libc::dlopen(at.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+        let f = if h.is_null() { return None } else { libc::dlsym(h, c"jie_words".as_ptr()) };
+        (!f.is_null()).then(|| std::mem::transmute::<*mut c_void, Words>(f))
+    }
+}
+
+/// Without opening it: that would bring all of it into the program that waits.
+pub fn has_own_words() -> bool {
+    let there = || Some(std::env::current_exe().ok()?.canonicalize().ok()?.parent()?.parent()?.join("Frameworks/words.dylib").is_file());
+    NSProcessInfo::processInfo().operatingSystemVersion().majorVersion >= 26 && there() == Some(true)
+}
+
+/// Translate texts of one language. 0 is well, 1 the languages have to be fetched first,
+/// 2 it doesn't know them, 3 this system has none, 4 something else.
+pub fn own_words(from: &str, to: &str, texts: &[&str], take: &mut dyn FnMut(usize, &str)) -> i32 {
+    unsafe extern "C" fn tell(whom: *mut c_void, n: i32, t: *const c_char) {
+        let (take, t) = unsafe { (&mut *whom.cast::<&mut dyn FnMut(usize, &str)>(), CStr::from_ptr(t).to_string_lossy()) };
+        if n < 0 { eprintln!("jie: {t}") } else { take(n as usize, &t) }
+    }
+    let Some(f) = words() else { return 3 };
+    let list = Json::List(texts.iter().map(|t| json::s(*t)).collect()).write();
+    let (Ok(a), Ok(b), Ok(c)) = (CString::new(from), CString::new(to), CString::new(list)) else { return 4 };
+    let mut take = take;
+    unsafe { f(a.as_ptr(), b.as_ptr(), c.as_ptr(), (&raw mut take).cast(), tell) }
 }
 
 // ---- screens -----------------------------------------------------------------------
@@ -160,7 +250,11 @@ struct State {
     wins: HashMap<WinId, Window>,
     displays: Vec<Display>,
     typing: Option<(WinId, Rect)>,
-    wheel: f64,
+    wheel: [f64; 2],
+    /// The event that pressed the button, which is what starts a drag.
+    press: Option<Retained<NSEvent>>,
+    /// A file was let go: whether somebody took it.
+    dropped: Option<bool>,
 }
 
 thread_local! {
@@ -171,7 +265,12 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
 }
 
-fn push(e: Event) {
+/// A place on the desktop as the system counts: in points, from the bottom.
+pub(super) fn on_screen(r: Rect) -> NSRect {
+    with(|s| flip(to_points(&s.displays, r)))
+}
+
+pub(super) fn push(e: Event) {
     STATE.with(|s| {
         if let Ok(mut s) = s.try_borrow_mut() {
             s.queue.push_back(e)
@@ -305,6 +404,21 @@ define_class!(
             true
         }
 
+        #[unsafe(method_id(accessibilityChildren))]
+        fn children(&self) -> Option<Retained<NSArray>> {
+            Some(super::mac_reader::children(self.ivars().id.get()))
+        }
+
+        #[unsafe(method_id(accessibilityFocusedUIElement))]
+        fn focused_part(&self) -> Option<Retained<AnyObject>> {
+            super::mac_reader::focused(self.ivars().id.get()).map(Into::into)
+        }
+
+        #[unsafe(method_id(accessibilityHitTest:))]
+        fn hit_part(&self, p: NSPoint) -> Option<Retained<AnyObject>> {
+            super::mac_reader::hit(self.ivars().id.get(), p).map(Into::into)
+        }
+
         #[unsafe(method(isOpaque))]
         fn is_opaque(&self) -> bool {
             true
@@ -363,7 +477,7 @@ define_class!(
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _: &NSEvent) {
             let id = self.ivars().id.get();
-            if with(|s| s.wins.get(&id).is_some_and(|w| w.role == Role::Pin)) {
+            if with(|s| s.wins.get(&id).is_some_and(|w| matches!(w.role, Role::Pin | Role::Corner))) {
                 push(Event::Leave(id));
             }
         }
@@ -400,16 +514,19 @@ define_class!(
 
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, e: &NSEvent) {
-            let d = e.scrollingDeltaY();
-            // A trackpad reports points, a wheel reports lines.
-            let steps = with(|s| {
-                s.wheel += if e.hasPreciseScrollingDeltas() { d / 30.0 } else { d.signum() * d.abs().max(1.0).min(3.0) };
-                let n = s.wheel.trunc();
-                s.wheel -= n;
-                n
-            });
-            if steps != 0.0 {
-                self.send(Input::Wheel { at: self.at(), steps: steps as f32, mods: mods(e.modifierFlags()) });
+            // Sideways does what Shift does.
+            for (i, d) in [e.scrollingDeltaY(), e.scrollingDeltaX()].into_iter().enumerate().filter(|d| d.1 != 0.0) {
+                // A trackpad reports points, a wheel reports lines.
+                let steps = with(|s| {
+                    s.wheel[i] += if e.hasPreciseScrollingDeltas() { d / 30.0 } else { d.signum() * d.abs().clamp(1.0, 3.0) };
+                    let n = s.wheel[i].trunc();
+                    s.wheel[i] -= n;
+                    n
+                });
+                if steps != 0.0 {
+                    let m = mods(e.modifierFlags());
+                    self.send(Input::Wheel { at: self.at(e), steps: steps as f32, mods: Mods { shift: m.shift || i == 1, ..m } });
+                }
             }
         }
 
@@ -429,6 +546,13 @@ define_class!(
             }
         }
 
+        #[unsafe(method(keyUp:))]
+        fn key_up(&self, e: &NSEvent) {
+            if key_of(e) == Key::Space && with(|s| s.typing.is_none()) {
+                self.send(Input::Lift(Key::Space));
+            }
+        }
+
         // Keys held with Command come here instead of keyDown.
         #[unsafe(method(performKeyEquivalent:))]
         fn key_equivalent(&self, e: &NSEvent) -> bool {
@@ -441,11 +565,29 @@ define_class!(
             if matches!(e.keyCode(), 56 | 60) && e.modifierFlags().contains(NSEventModifierFlags::Shift) {
                 self.send(Input::Key(Key::Shift, mods(e.modifierFlags())));
             }
+            if matches!(e.keyCode(), 58 | 61) {
+                let down = e.modifierFlags().contains(NSEventModifierFlags::Option);
+                self.send(if down { Input::Key(Key::Alt, mods(e.modifierFlags())) } else { Input::Lift(Key::Alt) });
+            }
         }
 
         // Editing commands were handled as keys already.
         #[unsafe(method(doCommandBySelector:))]
         fn do_command(&self, _: Sel) {}
+    }
+
+    unsafe impl NSDraggingSource for View {
+        #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
+        fn allowed(&self, _: &NSDraggingSession, _: NSDraggingContext) -> NSDragOperation {
+            NSDragOperation::Copy
+        }
+
+        #[unsafe(method(draggingSession:endedAtPoint:operation:))]
+        fn let_go(&self, _: &NSDraggingSession, _: NSPoint, done: NSDragOperation) {
+            with(|s| s.dropped = Some(done != NSDragOperation::None));
+            // Whoever waits for events waits for this as well.
+            nudge();
+        }
     }
 
     unsafe impl NSTextInputClient for View {
@@ -539,23 +681,26 @@ impl View {
         push(Event::Input(self.ivars().id.get(), i));
     }
 
-    fn at(&self) -> Point {
-        with(|s| to_px(&s.displays, mouse()))
+    /// Where the pointer was when it happened. By now it may be elsewhere.
+    fn at(&self, e: &NSEvent) -> Point {
+        let p = e.CGEvent().map_or_else(mouse, |c| CGEvent::location(Some(&c)));
+        with(|s| to_px(&s.displays, p))
     }
 
     fn moved(&self, e: &NSEvent) {
-        self.send(Input::Move(self.at(), mods(e.modifierFlags())));
+        self.send(Input::Move(self.at(e), mods(e.modifierFlags())));
     }
 
     fn pressed(&self, e: &NSEvent, button: Button, down: bool) {
         // Control and click is the right button on a Mac.
         let f = e.modifierFlags();
         let button = if button == Button::Left && f.contains(NSEventModifierFlags::Control) { Button::Right } else { button };
-        let (at, mods) = (self.at(), mods(f));
+        let (at, mods) = (self.at(e), mods(f));
+        with(|s| s.press = down.then(|| e.retain()));
         self.send(if down { Input::Down { at, button, clicks: e.clickCount().clamp(1, 9) as u8, mods } } else { Input::Up { at, button, mods } });
         let id = self.ivars().id.get();
         if down
-            && with(|s| s.wins.get(&id).is_some_and(|w| w.role != Role::Panel))
+            && with(|s| s.wins.get(&id).is_some_and(|w| !matches!(w.role, Role::Panel | Role::Corner)))
             && let Some(w) = self.window()
         {
             w.makeKeyWindow();
@@ -771,6 +916,10 @@ struct Mac {
     /// What ScreenCaptureKit calls the screens, kept because asking is slow.
     known: Vec<(CGDirectDisplayID, Retained<SCDisplay>)>,
     commands: Arc<Mutex<Vec<Vec<String>>>>,
+    /// The system's keys that Jie has for itself.
+    taken: Vec<i32>,
+    /// The menu for sharing, for as long as it may be open.
+    picker: Option<Retained<NSSharingServicePicker>>,
     quit: bool,
 }
 
@@ -778,6 +927,9 @@ pub fn run(ask: Ask, resident: bool) -> Result<()> {
     let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    let delegate = files::Delegate::new(mtm);
+    app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    unsafe { app.setServicesProvider(Some(&delegate)) };
     app.finishLaunching();
     let commands: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
     let listen = ask.out.is_none();
@@ -798,9 +950,22 @@ pub fn run(ask: Ask, resident: bool) -> Result<()> {
     }
     let spec = EventTypeSpec { class: u32::from_be_bytes(*b"keyb"), kind: 5 };
     unsafe { InstallEventHandler(GetApplicationEventTarget(), hot_key, 1, &spec, std::ptr::null_mut(), std::ptr::null_mut()) };
-    let mut m = Mac { mtm, app, timers: Vec::new(), bound: Vec::new(), tray: None, known: Vec::new(), commands, quit: false };
+    let mut m = Mac {
+        mtm,
+        app,
+        timers: Vec::new(),
+        bound: Vec::new(),
+        tray: None,
+        known: Vec::new(),
+        commands,
+        taken: Vec::new(),
+        picker: None,
+        quit: false,
+    };
     with(|s| s.displays = displays());
-    let mut app = App::new(crate::store::load(), fonts(), resident);
+    let config = crate::store::load();
+    crate::store::speak(&config);
+    let mut app = App::new(config, fonts(), resident);
     autoreleasepool(|_| {
         app.start(&mut m);
         if ask != Ask::default() {
@@ -817,6 +982,7 @@ pub fn run(ask: Ask, resident: bool) -> Result<()> {
             app.flush(&mut m);
         });
     }
+    m.taken.iter().for_each(|id| files::system_key(*id, false));
     if listen {
         let _ = std::fs::remove_file(socket_path());
     }
@@ -841,6 +1007,21 @@ impl Mac {
     /// Handle system events; sleeps only when nothing is waiting for the program.
     fn wait(&mut self) {
         let idle = with(|s| s.queue.is_empty());
+        self.pump(idle);
+        self.app.updateWindows();
+        for c in std::mem::take(&mut *self.commands.lock().unwrap()) {
+            push(Event::Command(c));
+        }
+        let now = Instant::now();
+        self.timers.retain(|t| {
+            if t.0 <= now {
+                push(Event::Timer(t.1));
+            }
+            t.0 > now
+        });
+    }
+
+    fn pump(&mut self, idle: bool) {
         let next = self.timers.iter().map(|t| t.0).min();
         let mut until = match (idle, next) {
             (false, _) => NSDate::distantPast(),
@@ -857,43 +1038,20 @@ impl Mac {
             }
             until = NSDate::distantPast();
         }
-        self.app.updateWindows();
-        for c in std::mem::take(&mut *self.commands.lock().unwrap()) {
-            push(Event::Command(c));
-        }
-        let now = Instant::now();
-        self.timers.retain(|t| {
-            if t.0 <= now {
-                push(Event::Timer(t.1));
-            }
-            t.0 > now
-        });
     }
 
     /// Pixels of an area in points of one screen; the whole screen without an area.
-    fn shoot(&mut self, d: &Display, part: Option<CGRect>) -> Result<Image> {
+    fn shoot(&mut self, d: &Display, part: Option<CGRect>, without: &NSArray<SCWindow>) -> Result<Image> {
         let size = part.map_or(d.pts.size, |p| p.size);
         let (w, h) = ((size.width * d.scale).round(), (size.height * d.scale).round());
         let img = if AnyClass::get(c"SCScreenshotManager").is_some() {
-            let screen = self.screen(d.id)?;
             unsafe {
-                let filter = SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &screen, &NSArray::<SCWindow>::new());
                 let c = SCStreamConfiguration::new();
-                c.setWidth(w as usize);
-                c.setHeight(h as usize);
-                c.setShowsCursor(false);
                 c.setColorSpaceName(kCGColorSpaceSRGB);
                 if let Some(p) = part {
                     c.setSourceRect(p);
                 }
-                let (tx, rx) = mpsc::channel();
-                let done = RcBlock::new(move |img: *mut CGImage, err: *mut NSError| {
-                    // A picture is safe to hand to another thread; the sender forgets it.
-                    let img = NonNull::new(img).map(|i| Handed(CFRetained::retain(i)));
-                    let _ = tx.send(img.ok_or_else(|| why(err)));
-                });
-                SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(&filter, &c, Some(&done));
-                rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "the system did not answer")??.0
+                come(self.ask(d, (w, h), &c, without)?)?
             }
         } else {
             let whole = old_capture(d.id).ok_or("the system gave no picture")?;
@@ -909,20 +1067,79 @@ impl Mac {
                 None => whole,
             }
         };
-        pixels(&img, w as i32, h as i32)
+        let mut out = pixels(&img, w as i32, h as i32)?;
+        out.make_opaque();
+        Ok(out)
+    }
+
+    /// The picture comes later, through what this gives back.
+    unsafe fn ask(&mut self, d: &Display, size: (f64, f64), c: &SCStreamConfiguration, without: &NSArray<SCWindow>) -> Result<Coming> {
+        let screen = self.screen(d.id)?;
+        unsafe {
+            let filter = SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &screen, without);
+            c.setWidth(size.0 as usize);
+            c.setHeight(size.1 as usize);
+            c.setShowsCursor(false);
+            let (tx, rx) = mpsc::channel();
+            let done = RcBlock::new(move |img: *mut CGImage, err: *mut NSError| {
+                // A picture is safe to hand to another thread; the sender forgets it.
+                let img = NonNull::new(img).map(|i| Handed(CFRetained::retain(i)));
+                let _ = tx.send(img.ok_or_else(|| why(err)));
+            });
+            SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(&filter, c, Some(&done));
+            Ok(rx)
+        }
+    }
+
+    /// The light of a screen that can be brighter than white. Numbers that go up to five
+    /// times white, as a good screen shows it, however far this one is turned down now.
+    fn lamp(&mut self, d: &Display, without: &NSArray<SCWindow>) -> Result<Coming> {
+        unsafe {
+            let c = SCStreamConfiguration::new();
+            c.setCaptureDynamicRange(SCCaptureDynamicRange::HDRCanonicalDisplay);
+            c.setPixelFormat(u32::from_be_bytes(*b"l10r"));
+            c.setColorSpaceName(kCGColorSpaceDisplayP3_PQ);
+            self.ask(d, (d.px.w as f64, d.px.h as f64), &c, without)
+        }
+    }
+
+    /// Whether the screen can be brighter than white now or after turning something down.
+    fn shines(&self, d: &Display) -> bool {
+        let full = flip(CGRect { origin: d.pts.origin, size: d.pts.size });
+        let at = |s: &NSScreen| (s.frame().origin.x - full.origin.x).abs() < 1.0 && (s.frame().origin.y - full.origin.y).abs() < 1.0;
+        let found = NSScreen::screens(self.mtm).iter().find(|s| at(s));
+        tried() || found.is_some_and(|s| s.maximumPotentialExtendedDynamicRangeColorComponentValue() > 1.0)
+    }
+
+    /// What there is on the screen, as ScreenCaptureKit sees it.
+    fn content(desktop: bool) -> Result<Retained<SCShareableContent>> {
+        let (tx, rx) = mpsc::channel();
+        let done = RcBlock::new(move |c: *mut SCShareableContent, err: *mut NSError| {
+            let c = unsafe { Retained::retain(c) }.map(Handed);
+            let _ = tx.send(c.ok_or_else(|| why(err)));
+        });
+        unsafe { SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(!desktop, true, &done) };
+        Ok(rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "the system did not answer")??.0)
+    }
+
+    /// The windows to leave out. Finder has one over each screen for the icons.
+    fn left_out(skip: Skip) -> Result<Retained<NSArray<SCWindow>>> {
+        let own = skip.own && with(|s| s.wins.values().any(|w| w.shown));
+        if !(own || skip.icons) || AnyClass::get(c"SCShareableContent").is_none() {
+            return Ok(NSArray::new());
+        }
+        let (me, icons) = (std::process::id() as i32, CGWindowLevelForKey(CGWindowLevelKey::DesktopIconWindowLevelKey) as isize);
+        let out =
+            |w: &SCWindow| unsafe { (own && w.owningApplication().is_some_and(|a| a.processID() == me)) || (skip.icons && w.windowLayer() == icons) };
+        let all: Vec<Retained<SCWindow>> = unsafe { Self::content(true)?.windows() }.iter().filter(|w| out(w)).collect();
+        Ok(NSArray::from_retained_slice(&all))
     }
 
     fn screen(&mut self, id: CGDirectDisplayID) -> Result<Retained<SCDisplay>> {
         if let Some(d) = self.known.iter().find(|k| k.0 == id) {
             return Ok(d.1.clone());
         }
-        let (tx, rx) = mpsc::channel();
-        let done = RcBlock::new(move |c: *mut SCShareableContent, err: *mut NSError| {
-            let c = unsafe { Retained::retain(c) }.map(Handed);
-            let _ = tx.send(c.ok_or_else(|| why(err)));
-        });
-        unsafe { SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(true, true, &done) };
-        let c = rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "the system did not answer")??.0;
+        let c = Self::content(false)?;
         self.known = unsafe { c.displays() }.iter().map(|d| (unsafe { d.displayID() }, d)).collect();
         self.known.iter().find(|k| k.0 == id).map(|d| d.1.clone()).ok_or_else(|| "this screen cannot be captured".into())
     }
@@ -950,6 +1167,48 @@ impl Mac {
         )
         .into())
     }
+}
+
+/// Whether the system tells how much brighter than white a screen is: macOS 15 on Apple's
+/// own processors.
+pub fn lamps() -> bool {
+    let there = || Some(AnyClass::get(c"SCStreamConfiguration")?.metaclass().responds_to(sel!(streamConfigurationWithPreset:)));
+    cfg!(target_arch = "aarch64") && there() == Some(true)
+}
+
+/// For trying it on a screen that is never brighter than white.
+fn tried() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("JIE_LAMP").is_some()
+}
+
+type Coming = mpsc::Receiver<std::result::Result<Handed<CFRetained<CGImage>>, String>>;
+
+fn come(from: Coming) -> Result<CFRetained<CGImage>> {
+    Ok(from.recv_timeout(Duration::from_secs(5)).map_err(|_| "the system did not answer")??.0)
+}
+
+/// How much brighter than white the places of a screen are. In `pic`, which was taken beside
+/// it, those get their colour back: taken the usual way, all of them are nearly white.
+fn lit(light: CFRetained<CGImage>, pic: &mut Image) -> Result<Option<Image>> {
+    let (w, h) = (pic.w as usize, pic.h as usize);
+    // Light itself, 1.0 being white, in half floats.
+    let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceExtendedLinearSRGB })).ok_or("no colour space")?;
+    let info = CGImageAlphaInfo::PremultipliedLast.0 | CGImageByteOrderInfo::Order16Little.0 | CGImageComponentInfo::Float.0;
+    let mut px = vec![[0u16; 4]; w * h];
+    let ctx = unsafe { CGBitmapContextCreate(px.as_mut_ptr().cast(), w, h, 16, w * 8, Some(&space), info) }.ok_or("cannot read the picture")?;
+    let all = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: w as f64, height: h as f64 } };
+    CGContext::set_blend_mode(Some(&ctx), CGBlendMode::Copy);
+    CGContext::draw_image(Some(&ctx), all, Some(&light));
+    drop(ctx);
+    let (seen, glow) = jie_core::light::Light::new(1.0).split(pic.w, pic.h, &|y| &px[y * w..(y + 1) * w]);
+    if let Some(g) = &glow {
+        for ((p, s), g) in pic.px.iter_mut().zip(&seen.px).zip(&g.px) {
+            if *g != 0xFF00_0000 {
+                *p = *s;
+            }
+        }
+    }
+    Ok(glow)
 }
 
 /// Something the system hands from its thread to ours, used by one of them at a time.
@@ -984,14 +1243,16 @@ fn pixels(img: &CGImage, w: i32, h: i32) -> Result<Image> {
     CGContext::set_blend_mode(Some(&ctx), CGBlendMode::Copy);
     CGContext::draw_image(Some(&ctx), all, Some(img));
     drop(ctx);
-    out.make_opaque();
     Ok(out)
 }
 
 /// Visible windows, topmost first.
-fn windows(ds: &[Display]) -> Vec<WinInfo> {
-    let what = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
-    let Some(list) = CGWindowListCopyWindowInfo(what, kCGNullWindowID) else { return Vec::new() };
+fn windows(ds: &[Display], one: Option<u32>) -> Vec<WinInfo> {
+    let what = match one {
+        Some(_) => CGWindowListOption::OptionIncludingWindow,
+        None => CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+    };
+    let Some(list) = CGWindowListCopyWindowInfo(what, one.unwrap_or(kCGNullWindowID)) else { return Vec::new() };
     // SAFETY: documented to be an array of dictionaries with string keys.
     let list: &CFArray<CFDictionary<CFString, CFType>> = unsafe { list.cast_unchecked() };
     let me = std::process::id() as i64;
@@ -1016,16 +1277,36 @@ fn windows(ds: &[Display]) -> Vec<WinInfo> {
             (r.size.width * s.scale) as i32,
             (r.size.height * s.scale) as i32,
         );
-        if r.w >= 24 && r.h >= 16 {
+        // The Dock lies over the whole screen, seen or not.
+        let sheet = layer != Some(0.0) && r.w >= s.px.w && r.h >= s.px.h;
+        if r.w >= 24 && r.h >= 16 && !sheet {
             let title = d.get(unsafe { kCGWindowName }).and_then(|v| v.downcast::<CFString>().ok()).map_or_else(String::new, |s| s.to_string());
-            out.push(WinInfo { rect: r, title });
+            let app = d.get(unsafe { kCGWindowOwnerName }).and_then(|v| v.downcast::<CFString>().ok()).map_or_else(String::new, |s| s.to_string());
+            let id = unsafe { num(&d, kCGWindowNumber) }.unwrap_or(0.0) as u64;
+            out.push(WinInfo { id, rect: r, title, app });
         }
     }
     out
 }
 
+fn tray_art() -> Image {
+    let art = jie_core::ui::icon_mask(jie_core::ui::Icon::Spotlight, 36);
+    let mut img = Image::new(36, 36);
+    Canvas::on(&mut img, pt(0, 0)).mask(&art, 0, 0, 0xFF000000);
+    img
+}
+
+/// A template is coloured by the menu bar to fit.
+fn set_tray(b: &NSStatusBarButton, img: &Image, template: bool) {
+    if let Some(i) = encode_png(img, Effort::Small).ok().and_then(|d| NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&d))) {
+        i.setSize(NSSize::new(18.0, 18.0));
+        i.setTemplate(template);
+        b.setImage(Some(&i));
+    }
+}
+
 impl Backend for Mac {
-    fn capture(&mut self) -> Result<Capture> {
+    fn capture(&mut self, skip: Skip) -> Result<Capture> {
         self.may_look()?;
         let ds = displays();
         if with(|s| s.displays != ds) {
@@ -1033,10 +1314,22 @@ impl Backend for Mac {
             with(|s| s.displays = ds.clone());
         }
         let pointer = self.pointer();
-        let wins = windows(&ds);
+        let wins = windows(&ds, None);
+        let without = Self::left_out(skip).unwrap_or_default();
         let mut shots = Vec::new();
         for d in &ds {
-            shots.push(Shot::new(self.shoot(d, None)?, pt(d.px.x, d.px.y), d.scale as f32));
+            let lamp = (skip.bright && lamps() && self.shines(d)).then(|| self.lamp(d, &without));
+            let mut pic = self.shoot(d, None, &without)?;
+            let glow = match lamp.map(|l| lit(come(l?)?, &mut pic)) {
+                Some(Err(e)) => {
+                    eprintln!("jie: {e}");
+                    None
+                }
+                g => g.and_then(|g| g.ok()).flatten(),
+            };
+            let mut s = Shot::new(pic, pt(d.px.x, d.px.y), d.scale as f32);
+            s.glow = glow.map(Arc::new);
+            shots.push(s);
         }
         Ok(Capture { shots, wins, pointer })
     }
@@ -1046,7 +1339,7 @@ impl Backend for Mac {
         let d = *display_of(&ds, r.center()).ok_or("no screen")?;
         let mut p = to_points(&ds, r);
         (p.origin.x, p.origin.y) = (p.origin.x - d.pts.origin.x, p.origin.y - d.pts.origin.y);
-        self.shoot(&d, Some(p))
+        self.shoot(&d, Some(p), &NSArray::new())
     }
 
     fn screen_at(&mut self, p: Point) -> (Rect, f32) {
@@ -1097,7 +1390,7 @@ impl Backend for Mac {
             Role::Overlay => NSScreenSaverWindowLevel,
             Role::Menu => NSPopUpMenuWindowLevel + 1,
             Role::Panel | Role::Mark => NSPopUpMenuWindowLevel,
-            Role::Pin => NSStatusWindowLevel,
+            Role::Pin | Role::Corner | Role::Ghost => NSStatusWindowLevel,
             Role::Window => NSFloatingWindowLevel,
         });
         win.setHidesOnDeactivate(false);
@@ -1108,17 +1401,17 @@ impl Backend for Mac {
                 | NSWindowCollectionBehavior::IgnoresCycle,
         );
         win.setAnimationBehavior(NSWindowAnimationBehavior::None);
-        win.setHasShadow(!matches!(role, Role::Overlay | Role::Mark));
+        win.setHasShadow(!matches!(role, Role::Overlay | Role::Mark | Role::Ghost));
         win.setAcceptsMouseMovedEvents(true);
-        win.setIgnoresMouseEvents(role == Role::Mark);
+        win.setIgnoresMouseEvents(matches!(role, Role::Mark | Role::Ghost));
         // The tool window of a long screenshot must not take the keyboard from the page.
-        win.setBecomesKeyOnlyIfNeeded(role == Role::Panel);
+        win.setBecomesKeyOnlyIfNeeded(matches!(role, Role::Panel | Role::Corner | Role::Ghost));
         // Nothing to see until the first picture is in place.
         win.setOpaque(false);
         win.setBackgroundColor(Some(&NSColor::clearColor()));
         win.setColorSpace(Some(&NSColorSpace::sRGBColorSpace()));
         let view = View::new(self.mtm, NSRect::new(NSPoint::ZERO, frame.size));
-        if matches!(role, Role::Menu | Role::Panel | Role::Window) {
+        if matches!(role, Role::Menu | Role::Panel | Role::Window | Role::Corner) {
             view.setWantsLayer(true);
             if let Some(l) = view.layer() {
                 l.setCornerRadius(10.0);
@@ -1225,6 +1518,18 @@ impl Backend for Mac {
         }
     }
 
+    fn focus(&mut self, id: WinId, on: bool) {
+        let Some((win, view)) = self.view(id) else { return };
+        if on {
+            win.makeKeyWindow();
+            win.makeFirstResponder(Some(&view));
+        } else if win.isKeyWindow() {
+            // The program in front has it again once this one is gone for a moment.
+            win.orderOut(None);
+            win.orderFrontRegardless();
+        }
+    }
+
     fn opacity(&mut self, id: WinId, a: f32) {
         if let Some((win, _)) = self.view(id) {
             win.setAlphaValue(a as f64);
@@ -1235,6 +1540,15 @@ impl Backend for Mac {
         if let Some((win, _)) = self.view(id) {
             win.setIgnoresMouseEvents(on);
         }
+    }
+
+    fn window(&mut self, id: u64) -> Option<Rect> {
+        with(|s| windows(&s.displays, Some(id as u32))).first().map(|w| w.rect)
+    }
+
+    fn leave_out(&mut self, _id: WinId) -> bool {
+        // The recorder does it, told their numbers.
+        true
     }
 
     fn warp(&mut self, p: Point) {
@@ -1269,12 +1583,22 @@ impl Backend for Mac {
         Ok(())
     }
 
+    fn copy_file(&mut self, f: &Path) -> Result<()> {
+        let p = NSPasteboard::generalPasteboard();
+        p.clearContents();
+        if files::put_file(&p, f) { Ok(()) } else { Err(tr("剪贴板不让写", "the clipboard refused it").into()) }
+    }
+
     fn paste_text(&mut self) -> Option<String> {
         unsafe { NSPasteboard::generalPasteboard().stringForType(NSPasteboardTypeString) }.map(|s| s.to_string())
     }
 
     fn paste_image(&mut self) -> Option<Image> {
         let p = NSPasteboard::generalPasteboard();
+        // First of all, because Finder adds a picture of the file's icon.
+        if let Some(f) = files::copied_file(&p) {
+            return crate::app::apart::open(&f).ok();
+        }
         unsafe {
             if let Some(d) = p.dataForType(NSPasteboardTypePNG) {
                 return decode_png(&d.to_vec()).ok();
@@ -1285,7 +1609,7 @@ impl Backend for Mac {
         }
     }
 
-    fn scroll(&mut self, at: Point, steps: i32) -> bool {
+    fn scroll(&mut self, at: Point, steps: i32, sideways: bool) -> bool {
         if !CGPreflightPostEventAccess() {
             // Shows the system's own question; the answer counts from the next try.
             CGRequestPostEventAccess();
@@ -1294,7 +1618,8 @@ impl Backend for Mac {
         if self.pointer() != at {
             self.warp(at);
         }
-        let Some(e) = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Line, 1, -3 * steps, 0, 0) else { return false };
+        let (down, right) = if sideways { (0, -3 * steps) } else { (-3 * steps, 0) };
+        let Some(e) = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Line, 2, down, right, 0) else { return false };
         CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&e));
         true
     }
@@ -1327,13 +1652,76 @@ impl Backend for Mac {
         ok.then(|| p.URL()).flatten().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string()))
     }
 
+    fn ask_picture(&mut self) -> Option<PathBuf> {
+        let p = NSOpenPanel::openPanel(self.mtm);
+        // Its successor needs one more framework.
+        #[allow(deprecated)]
+        p.setAllowedFileTypes(Some(&NSArray::from_slice(&[ns_string!("public.image")])));
+        self.come_forward();
+        let ok = p.runModal() == NSModalResponseOK;
+        ok.then(|| p.URL()).flatten().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string()))
+    }
+
     fn open_link(&mut self, url: &str) {
         if let Some(u) = NSURL::URLWithString(&NSString::from_str(url)) {
             NSWorkspace::sharedWorkspace().openURL(&u);
         }
     }
 
+    fn open_file(&mut self, f: &Path) {
+        files::open(f);
+    }
+
+    fn drag_out(&mut self, id: WinId, f: &Path, small: &Image) -> bool {
+        let Some((_, view)) = self.view(id) else { return false };
+        let Some(press) = with(|s| {
+            s.dropped = None;
+            s.press.take()
+        }) else {
+            return false;
+        };
+        let scale = with(|s| s.wins.get(&id).and_then(|w| display_of(&s.displays, w.r.center())).map_or(1.0, |d| d.scale));
+        if files::drag(&view, &press, f, small, scale).is_none() {
+            return false;
+        }
+        loop {
+            if let Some(d) = with(|s| s.dropped.take()) {
+                return d;
+            }
+            self.pump(true);
+        }
+    }
+
+    fn share(&mut self, id: WinId, f: &Path) {
+        if let Some((_, view)) = self.view(id) {
+            self.come_forward();
+            self.picker = Some(files::share(&view, f));
+        }
+    }
+
+    fn wallpaper(&mut self) -> Option<PathBuf> {
+        files::wallpaper(self.mtm)
+    }
+
+    fn locked(&self) -> bool {
+        !CGPreflightScreenCaptureAccess()
+    }
+
+    fn unlock(&mut self) {
+        // Puts Jie on the list there.
+        CGRequestScreenCaptureAccess();
+        self.open_link("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
+    }
+
     fn hotkeys(&mut self, keys: &[(u32, Hotkey)]) -> Vec<u32> {
+        for (id, c) in files::SYSTEM_KEYS {
+            let want = keys.iter().any(|k| k.1 == Hotkey { mods: Mods { ctrl: true, shift: true, alt: false }, meta: false, key: Key::Char(c) });
+            if want != self.taken.contains(&id) {
+                files::system_key(id, want);
+                self.taken.retain(|t| *t != id);
+                self.taken.extend(want.then_some(id));
+            }
+        }
         for k in self.bound.drain(..) {
             unsafe { UnregisterEventHotKey(k) };
         }
@@ -1363,15 +1751,7 @@ impl Backend for Mac {
         let item = bar.statusItemWithLength(NSSquareStatusItemLength);
         let target: Retained<TrayTarget> = unsafe { msg_send![super(TrayTarget::alloc(self.mtm).set_ivars(())), init] };
         if let Some(b) = item.button(self.mtm) {
-            // A template: the menu bar colours it to fit.
-            let art = jie_core::ui::icon_mask(jie_core::ui::Icon::Spotlight, 36);
-            let mut img = Image::new(36, 36);
-            Canvas::on(&mut img, pt(0, 0)).mask(&art, 0, 0, 0xFF000000);
-            if let Some(i) = encode_png(&img, Effort::Small).ok().and_then(|d| NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&d))) {
-                i.setSize(NSSize::new(18.0, 18.0));
-                i.setTemplate(true);
-                b.setImage(Some(&i));
-            }
+            set_tray(&b, &tray_art(), true);
             b.setToolTip(Some(&NSString::from_str(tr("截 Jie，单击截图", "Jie, click for a screenshot"))));
             unsafe {
                 b.setTarget(Some(&target));
@@ -1380,6 +1760,25 @@ impl Backend for Mac {
             b.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
         }
         self.tray = Some((item, target));
+    }
+
+    fn filming(&mut self, clock: Option<&str>, _: bool) {
+        let Some((item, _)) = &self.tray else { return };
+        let Some(b) = item.button(self.mtm) else { return };
+        // The time stands beside the icon, and the item is as wide as that needs.
+        item.setLength(if clock.is_some() { NSVariableStatusItemLength } else { NSSquareStatusItemLength });
+        b.setImagePosition(if clock.is_some() { NSCellImagePosition::ImageLeft } else { NSCellImagePosition::ImageOnly });
+        b.setTitle(&NSString::from_str(&clock.map_or(String::new(), |c| format!(" {c}"))));
+        if b.image().is_some_and(|i| i.isTemplate()) == clock.is_some() {
+            let img = if clock.is_some() { jie_core::film::stop_image(36) } else { tray_art() };
+            set_tray(&b, &img, clock.is_none());
+        }
+        let tip = if clock.is_some() {
+            tr("正在录屏，单击录完", "Recording, click to finish")
+        } else {
+            tr("截 Jie，单击截图", "Jie, click for a screenshot")
+        };
+        b.setToolTip(Some(&NSString::from_str(tip)));
     }
 
     fn autostart(&mut self, on: bool) -> Result<()> {
@@ -1413,6 +1812,19 @@ impl Backend for Mac {
         Box::new(nudge)
     }
 
+    fn reader(&mut self) -> bool {
+        super::mac_reader::wanted()
+    }
+
+    fn describe(&mut self, all: Vec<super::Spoken>) {
+        super::mac_reader::describe(all, |w| self.view(w).map(|(p, v)| (p, Retained::into_super(v))));
+    }
+
+    fn announce(&mut self, words: &str) {
+        let win: Retained<AnyObject> = self.app.keyWindow().map_or_else(|| self.app.clone().into(), Into::into);
+        super::mac_reader::announce(&win, words);
+    }
+
     fn quit(&mut self) {
         self.quit = true;
     }
@@ -1420,11 +1832,40 @@ impl Backend for Mac {
 
 /// The recognition built into macOS.
 pub mod ocr {
+    /// Keys are read with letters of other alphabets that look the same as our own.
+    fn plain(s: &str) -> String {
+        const LIKE: &str = "АAВBẞBСCЕEНHІIКKМMОOРPȘSŞSТTȚTУYХXаaăaсcеeіiıiоoрpяqșsşsțtţtуyхx₽p";
+        let like = |c: char| LIKE.chars().step_by(2).zip(LIKE.chars().skip(1).step_by(2)).find(|l| l.0 == c).map_or(c, |l| l.1);
+        let word = |w: &str| {
+            let usual = w.chars().filter(char::is_ascii_alphanumeric).count();
+            let key = usual > 10 && !w.is_ascii() && w.contains(|c: char| c.is_ascii_digit());
+            w.chars().map(|c| if key { like(c) } else { c }).collect::<String>()
+        };
+        s.split(' ').map(word).collect::<Vec<_>>().join(" ")
+    }
+
+    /// Words, and runs of four Chinese characters, with where they begin.
+    fn pieces(s: &str) -> Vec<(usize, &str)> {
+        let (mut out, mut from, mut n) = (Vec::new(), 0, 0);
+        for (i, c) in s.char_indices() {
+            n = if c as u32 >= 0x2E80 { n + 1 } else { 0 };
+            if c == ' ' || n > 4 {
+                out.push((from, &s[from..i]));
+                from = i + (c == ' ') as usize;
+                n = (c != ' ') as usize;
+            }
+        }
+        out.push((from, &s[from..]));
+        out.retain(|p| !p.1.trim().is_empty());
+        out
+    }
+
     use super::super::{Result, slices};
     use super::*;
+    use jie_core::words::Row;
     use objc2_vision::{VNImageRequestHandler, VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel};
 
-    pub fn read_text(img: &Image, k: i32) -> Result<Vec<(Rect, String)>> {
+    pub fn read_text(img: &Image, k: i32, english: bool) -> Result<Vec<Row>> {
         let mut out = Vec::new();
         for (top, part) in slices(img, 4000 / k) {
             let png = NSData::with_bytes(&encode_png(&part.resized(part.w * k, part.h * k), Effort::Instant)?);
@@ -1434,7 +1875,17 @@ pub mod ocr {
                 ask.setUsesLanguageCorrection(true);
                 // Otherwise letters lower than a 32nd of the picture are left out.
                 ask.setMinimumTextHeight(0.0);
-                let langs = ["zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR"].map(NSString::from_str);
+                let mut langs = match jie_core::ui::lang() {
+                    Lang::Hant => ["zh-Hant", "zh-Hans", "en-US", "ja-JP", "ko-KR"],
+                    Lang::Ja => ["ja-JP", "zh-Hans", "en-US", "zh-Hant", "ko-KR"],
+                    _ => ["zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR"],
+                };
+                langs[..3].rotate_right(english as usize);
+                let langs = langs.map(NSString::from_str);
+                // Since macOS 13.
+                if objc2::msg_send![&ask, respondsToSelector: objc2::sel!(setAutomaticallyDetectsLanguage:)] {
+                    ask.setAutomaticallyDetectsLanguage(true);
+                }
                 ask.setRecognitionLanguages(&NSArray::from_retained_slice(&langs));
                 let handler = VNImageRequestHandler::initWithData_options(VNImageRequestHandler::alloc(), &png, &NSDictionary::new());
                 let asks: Retained<NSArray<VNRequest>> = NSArray::from_slice(&[&***ask]);
@@ -1442,14 +1893,31 @@ pub mod ocr {
                 for o in ask.results().iter().flat_map(|r| r.iter()) {
                     let Some(t) = o.topCandidates(1).firstObject() else { continue };
                     // Fractions of the picture, counted from the bottom.
-                    let (b, w, h) = (o.boundingBox(), part.w as f64, part.h as f64);
-                    let r = rect(
-                        (b.origin.x * w) as i32,
-                        ((1.0 - b.origin.y - b.size.height) * h) as i32 + top,
-                        (b.size.width * w) as i32,
-                        (b.size.height * h) as i32,
-                    );
-                    out.push((r, t.string().to_string()));
+                    let (w, h) = (part.w as f64, part.h as f64);
+                    let place = |b: CGRect| {
+                        rect(
+                            (b.origin.x * w) as i32,
+                            ((1.0 - b.origin.y - b.size.height) * h) as i32 + top,
+                            (b.size.width * w) as i32,
+                            (b.size.height * h) as i32,
+                        )
+                    };
+                    let (text, all) = (plain(&t.string().to_string()), place(o.boundingBox()));
+                    #[cfg(debug_assertions)]
+                    eprintln!("vision {k} {english}: {:.2} {all:?} {text}", t.confidence());
+                    // Word by word, and a few Chinese characters at a time.
+                    let mut row: Option<Row> = None;
+                    for (from, word) in pieces(&text) {
+                        let units = |s: &str| s.encode_utf16().count();
+                        let range = NSRange { location: units(&text[..from]), length: units(word) };
+                        let r = t.boundingBoxForRange_error(range).map_or(all, |b| place(b.boundingBox()));
+                        let r = rect(r.x, all.y, r.w, all.h);
+                        match &mut row {
+                            Some(row) => row.join(Row::word(r, word)),
+                            None => row = Some(Row::word(r, word)),
+                        }
+                    }
+                    out.extend(row);
                 }
             }
         }

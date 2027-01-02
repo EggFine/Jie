@@ -16,9 +16,6 @@ encoding_rs 0.8.44  ((Apache-2.0 OR MIT) AND BSD-3-Clause)
 fdeflate 0.3.7  (MIT OR Apache-2.0)
 flate2 1.2.0  (MIT OR Apache-2.0)
 foldhash 0.2.0  (Zlib)
-g2gen 1.2.3  (MIT/Apache-2.0)
-g2p 1.2.3  (MIT/Apache-2.0)
-g2poly 1.2.3  (MIT/Apache-2.0)
 gethostname 1.1.0  (Apache-2.0)
 getrandom 0.4.4  (MIT OR Apache-2.0)
 hashbrown 0.17.2  (MIT OR Apache-2.0)
@@ -34,6 +31,8 @@ objc2 0.6.5  (MIT)
 objc2-app-kit 0.3.2  (Zlib OR Apache-2.0 OR MIT)
 objc2-av-foundation 0.3.2  (Zlib OR Apache-2.0 OR MIT)
 objc2-cloud-kit 0.3.2  (Zlib OR Apache-2.0 OR MIT)
+objc2-core-audio 0.3.2  (Zlib OR Apache-2.0 OR MIT)
+objc2-core-audio-types 0.3.2  (Zlib OR Apache-2.0 OR MIT)
 objc2-core-data 0.3.2  (Zlib OR Apache-2.0 OR MIT)
 objc2-core-foundation 0.3.2  (Zlib OR Apache-2.0 OR MIT)
 objc2-core-graphics 0.3.2  (Zlib OR Apache-2.0 OR MIT)
@@ -91,6 +90,9 @@ This software is based in part on the work of the Independent JPEG Group.
 It also holds parts of the Rust standard library, Copyright (c) The Rust Project
 Contributors, under the MIT license.
 
+The tables that turn Simplified and Traditional Chinese into each other were made from data
+of the Unicode Consortium (ICU and CLDR), whose license follows at the end.
+
 --------------------------------------------------------------------------------
 
 These crates come without a license file of their own and are used under the MIT license
@@ -102,6 +104,8 @@ objc2 0.6.5: MIT, by Mads Marquart, https://github.com/madsmtm/objc2
 objc2-app-kit 0.3.2: Zlib OR Apache-2.0 OR MIT, by its authors, https://github.com/madsmtm/objc2
 objc2-av-foundation 0.3.2: Zlib OR Apache-2.0 OR MIT, by its authors, https://github.com/madsmtm/objc2
 objc2-cloud-kit 0.3.2: Zlib OR Apache-2.0 OR MIT, by its authors, https://github.com/madsmtm/objc2
+objc2-core-audio 0.3.2: Zlib OR Apache-2.0 OR MIT, by its authors, https://github.com/madsmtm/objc2
+objc2-core-audio-types 0.3.2: Zlib OR Apache-2.0 OR MIT, by its authors, https://github.com/madsmtm/objc2
 objc2-core-data 0.3.2: Zlib OR Apache-2.0 OR MIT, by its authors, https://github.com/madsmtm/objc2
 objc2-core-foundation 0.3.2: Zlib OR Apache-2.0 OR MIT, by its authors, https://github.com/madsmtm/objc2
 objc2-core-graphics 0.3.2: Zlib OR Apache-2.0 OR MIT, by its authors, https://github.com/madsmtm/objc2
@@ -551,31 +555,6 @@ the following restrictions:
     misrepresented as being the original software.
 
 3. This notice may not be removed or altered from any source distribution.
-
---------------------------------------------------------------------------------
-
-g2gen, g2p, g2poly:
-
-The MIT License (MIT)
-Copyright (c) 2018 Moritz 'WanzenBug' Wanzenböck
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
-DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
-OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE
-OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
 
@@ -1606,3 +1585,47 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+Data of the Unicode Consortium
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2023 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.

@@ -1,7 +1,7 @@
 //! X11: speaks the protocol itself, needs no X library installed.
 
 use super::linux::{self, Clip, Hub};
-use super::{Backend, Capture, Event, Paint, Result, Role, WinId};
+use super::{Backend, Capture, Event, Paint, Result, Role, Skip, WinId};
 use crate::app::{App, Ask};
 use jie_core::canvas::Canvas;
 use jie_core::codec::{Effort, decode_png, encode_png};
@@ -11,7 +11,7 @@ use jie_core::geom::{Point, Rect, pt, rect};
 use jie_core::image::Image;
 use jie_core::input::{Button, Cursor, Input, Key, Mods, WinInfo};
 use std::collections::HashMap;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -20,6 +20,7 @@ use x11rb::protocol::Event as XEvent;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::shm::{self, ConnectionExt as _};
+use x11rb::protocol::xfixes;
 use x11rb::protocol::xproto::{self, *};
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
@@ -36,6 +37,11 @@ x11rb::atom_manager! {
         _NET_CLIENT_LIST_STACKING, _NET_FRAME_EXTENTS, _GTK_FRAME_EXTENTS, _NET_WM_NAME,
         _NET_WM_WINDOW_TYPE, _NET_WM_WINDOW_TYPE_DIALOG, _NET_WM_WINDOW_OPACITY,
         _MOTIF_WM_HINTS, WM_PROTOCOLS, WM_DELETE_WINDOW, _NET_WM_ICON,
+        _NET_WM_WINDOW_TYPE_DESKTOP, _XROOTPMAP_ID,
+        XdndAware, XdndSelection, XdndEnter, XdndPosition, XdndStatus, XdndLeave, XdndDrop, XdndFinished,
+        XdndActionCopy,
+        URIS: b"text/uri-list",
+        GNOME: b"x-special/gnome-copied-files",
     }
 }
 
@@ -101,6 +107,10 @@ struct Win {
     soft: bool,
     buf: Option<Pixels>,
     cursor: Option<Cursor>,
+    opacity: f32,
+    /// Catches the pointer where the window itself is not there: for drawing on the screen
+    /// of a desktop that does not blend windows.
+    glass: Window,
 }
 
 /// Conversation with the input method, for typing Chinese and the like.
@@ -149,6 +159,8 @@ impl Clipper {
         let (kind, data) = match (&self.clip, e.target) {
             (Some(Clip::Png(_)), t) if t == a.TARGETS => (a.ATOM, None),
             (Some(Clip::Text(_)), t) if t == a.TARGETS => (a.ATOM, None),
+            (Some(Clip::File(_)), t) if t == a.TARGETS => (a.ATOM, None),
+            (Some(Clip::File(u)), t) if t == a.URIS || t == a.GNOME => (t, Some(linux::file_words(u, t == a.GNOME))),
             (Some(Clip::Png(d)), t) if t == a.PNG => (t, Some(d.clone())),
             (Some(Clip::Text(s)), t) if t == a.UTF8_STRING || t == a.TEXT8 || t == u32::from(AtomEnum::STRING) => (t, Some(s.clone().into_bytes())),
             _ => (0, None),
@@ -157,6 +169,7 @@ impl Clipper {
         if kind == a.ATOM {
             let list = match &self.clip {
                 Some(Clip::Png(_)) => vec![a.TARGETS, a.PNG],
+                Some(Clip::File(_)) => vec![a.TARGETS, a.URIS, a.GNOME],
                 _ => vec![a.TARGETS, a.UTF8_STRING, a.TEXT8, AtomEnum::STRING.into()],
             };
             conn.change_property32(PropMode::REPLACE, e.requestor, prop, AtomEnum::ATOM, &list)?;
@@ -216,6 +229,8 @@ pub struct X11 {
     scale: f32,
     hub: Hub,
     wins: HashMap<WinId, Win>,
+    /// A panel that has the keyboard, and the window it is from.
+    lent: (WinId, Window),
     /// Windows that hold the keyboard, newest last.
     focus: Vec<WinId>,
     grabbed: bool,
@@ -239,8 +254,99 @@ fn connect() -> Result<(Rc<RustConnection>, usize, Atoms)> {
     Ok((Rc::new(conn), screen, a))
 }
 
+/// Looks at one area of the screen again and again.
+pub struct Watch {
+    conn: Rc<RustConnection>,
+    root: Window,
+    size: (i32, i32),
+    r: Rect,
+    buf: Pixels,
+    pointer: bool,
+    shape: Option<xfixes::GetCursorImageReply>,
+}
+
+pub fn watch(r: Rect, pointer: bool) -> Result<Watch> {
+    let (conn, screen, _) = connect()?;
+    let s = &conn.setup().roots[screen];
+    let (root, size) = (s.root, (s.width_in_pixels as i32, s.height_in_pixels as i32));
+    let pointer = pointer && xfixes::query_version(&conn, 4, 0).is_ok_and(|c| c.reply().is_ok());
+    let buf = Pixels::new(&conn, r.area() as usize);
+    Ok(Watch { conn, root, size, r, buf, pointer, shape: None })
+}
+
+impl super::linux::film::Camera for Watch {
+    fn shoot(&mut self, into: &mut Vec<u32>) -> Result<()> {
+        let (c, len) = (&self.conn, self.r.area() as usize);
+        let (x, y, w, h) = (self.r.x as i16, self.r.y as i16, self.r.w as u16, self.r.h as u16);
+        // Both asked at once, so that the pointer is where the picture shows it.
+        let look = if self.pointer { Some(xfixes::get_cursor_image(c)?) } else { None };
+        into.clear();
+        if let Some(seg) = self.buf.seg {
+            c.shm_get_image(self.root, x, y, w, h, !0, ImageFormat::Z_PIXMAP.into(), seg, 0)?.reply()?;
+            into.extend_from_slice(&self.buf.px()[..len]);
+        } else {
+            let d = c.get_image(ImageFormat::Z_PIXMAP, self.root, x, y, w, h, !0)?.reply()?.data;
+            into.extend(d.as_chunks::<4>().0.iter().map(|c| u32::from_ne_bytes(*c)));
+        }
+        if let Some(l) = look.and_then(|l| l.reply().ok()) {
+            self.shape = Some(l);
+        }
+        if let Some(s) = &self.shape {
+            let img = Image { w: s.width as i32, h: s.height as i32, px: s.cursor_image.clone() };
+            let at = pt(s.x as i32 - s.xhot as i32, s.y as i32 - s.yhot as i32);
+            Canvas::new(into, self.r.w as usize, self.r).blend(&img, at, 255);
+        }
+        Ok(())
+    }
+
+    fn follow(&mut self, x: i32, y: i32) {
+        (self.r.x, self.r.y) = (x.clamp(0, (self.size.0 - self.r.w).max(0)), y.clamp(0, (self.size.1 - self.r.h).max(0)));
+    }
+}
+
+/// Mouse and keyboard, asked again and again.
+pub struct Looker {
+    conn: Rc<RustConnection>,
+    root: Window,
+    first: u8,
+    wide: usize,
+    syms: Vec<u32>,
+}
+
+pub fn hands() -> Result<Looker> {
+    let (conn, screen, _) = connect()?;
+    let setup = conn.setup();
+    let (root, first, last) = (setup.roots[screen].root, setup.min_keycode, setup.max_keycode);
+    let map = conn.get_keyboard_mapping(first, last - first + 1)?.reply()?;
+    Ok(Looker { conn, root, first, wide: map.keysyms_per_keycode as usize, syms: map.keysyms })
+}
+
+impl super::Hands for Looker {
+    fn look(&mut self) -> super::Held {
+        let (p, k) = (self.conn.query_pointer(self.root), self.conn.query_keymap());
+        let mut h = super::Held::default();
+        if let Some(p) = p.ok().and_then(|c| c.reply().ok()) {
+            let on = |m: KeyButMask| u16::from(p.mask) & u16::from(m) != 0;
+            h.at = Some(pt(p.root_x as i32, p.root_y as i32));
+            (h.main, h.other) = (on(KeyButMask::BUTTON1), on(KeyButMask::BUTTON2) || on(KeyButMask::BUTTON3));
+            h.mods = X11::mods(p.mask);
+            h.meta = on(KeyButMask::MOD4);
+        }
+        let down = k.ok().and_then(|c| c.reply().ok()).map_or([0; 32], |r| r.keys);
+        for code in (self.first..=255).filter(|c| down[*c as usize / 8] >> (c % 8) & 1 == 1) {
+            let n = (code - self.first) as usize * self.wide;
+            let Some(all) = self.syms.get(n..n + self.wide) else { continue };
+            let key = linux::key_from_syms(all[0], all.iter().copied().find(|s| (0x21..0x7F).contains(s)));
+            if !matches!(key, Key::Shift | Key::Alt | Key::Other) {
+                h.keys.push(key);
+            }
+        }
+        h
+    }
+}
+
 pub fn run(mut app: App, ask: Ask, listen: bool) -> Result<()> {
-    let mut x = X11::new(listen)?;
+    let mut x = X11::new(Hub::new(listen))?;
     app.start(&mut x);
     if ask != Ask::default() {
         app.ask(&mut x, ask);
@@ -307,7 +413,20 @@ fn helper_window(conn: &RustConnection, root: Window) -> Result<Window> {
 }
 
 impl X11 {
-    fn new(listen: bool) -> Result<X11> {
+    /// For a few windows of somebody who otherwise does without X.
+    pub fn beside() -> Result<X11> {
+        X11::new(Hub::quiet())
+    }
+
+    pub fn fd(&self) -> RawFd {
+        self.conn.stream().as_raw_fd()
+    }
+
+    pub fn flush(&self) {
+        let _ = self.conn.flush();
+    }
+
+    fn new(hub: Hub) -> Result<X11> {
         let (conn, screen, a) = connect()?;
         let s = &conn.setup().roots[screen];
         let (root, depth, visual) = (s.root, s.root_depth, s.root_visual);
@@ -332,8 +451,9 @@ impl X11 {
             soft_gc: 0,
             gc,
             scale,
-            hub: Hub::new(listen),
+            hub,
             wins: HashMap::new(),
+            lent: (0, 0),
             focus: Vec::new(),
             grabbed: false,
             cursors: HashMap::new(),
@@ -352,7 +472,7 @@ impl X11 {
         })
     }
 
-    fn monitors(&self) -> Vec<Rect> {
+    pub fn monitors(&self) -> Vec<Rect> {
         let m = self.conn.randr_get_monitors(self.root, true).ok().and_then(|c| c.reply().ok());
         let mut v: Vec<Rect> =
             m.map(|m| m.monitors.iter().map(|m| rect(m.x as i32, m.y as i32, m.width as i32, m.height as i32)).collect()).unwrap_or_default();
@@ -393,8 +513,13 @@ impl X11 {
         Ok(Image { w: r.w, h: r.h, px })
     }
 
+    /// The window of ours that an event on this one is for.
+    fn owner(&self, w: Window) -> Window {
+        self.wins.iter().find(|o| o.1.glass == w).map_or(w, |o| *o.0)
+    }
+
     /// Visible windows, topmost first, without invisible shadow borders.
-    fn windows(&self) -> Vec<WinInfo> {
+    fn windows(&self, only: Option<Window>) -> Vec<WinInfo> {
         let c = &self.conn;
         let list = |w: Window, p: Atom| -> Vec<u32> {
             c.get_property(false, w, p, AtomEnum::ANY, 0, 4096)
@@ -408,6 +533,9 @@ impl X11 {
         let managed: Vec<Window> = ids.iter().map(|i| i.0).collect();
         if let Some(t) = c.query_tree(self.root).ok().and_then(|r| r.reply().ok()) {
             ids.extend(t.children.iter().filter(|w| !managed.contains(w)).map(|w| (*w, false)));
+        }
+        if let Some(w) = only {
+            ids = vec![(w, true)];
         }
         let asked: Vec<_> = ids
             .iter()
@@ -423,11 +551,13 @@ impl X11 {
                     c.get_property(false, w, self.a._NET_FRAME_EXTENTS, AtomEnum::CARDINAL, 0, 4),
                     c.get_property(false, w, self.a._GTK_FRAME_EXTENTS, AtomEnum::CARDINAL, 0, 4),
                     c.get_property(false, w, self.a._NET_WM_NAME, self.a.UTF8_STRING, 0, 64),
+                    c.get_property(false, w, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64),
+                    c.get_property(false, w, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 64),
                 )
             })
             .collect();
         let mut out = Vec::new();
-        for (_, managed, attr, geo, at, frame, gtk, name) in asked {
+        for (id, managed, attr, geo, at, frame, gtk, name, class, old_name) in asked {
             let (Ok(attr), Ok(geo), Ok(at)) = (attr, geo, at) else { continue };
             let (Ok(attr), Ok(geo), Ok(at)) = (attr.reply(), geo.reply(), at.reply()) else { continue };
             if attr.map_state != MapState::VIEWABLE || attr.class == WindowClass::INPUT_ONLY || (!managed && !attr.override_redirect) {
@@ -443,10 +573,27 @@ impl X11 {
             if r.w < 24 || r.h < 16 {
                 continue;
             }
-            let title = name.ok().and_then(|n| n.reply().ok()).map(|n| String::from_utf8_lossy(&n.value).into_owned()).unwrap_or_default();
-            out.push(WinInfo { rect: r, title });
+            let words = |r: Option<GetPropertyReply>| r.map(|n| String::from_utf8_lossy(&n.value).into_owned()).unwrap_or_default();
+            let (new, old) = (words(name.ok().and_then(|n| n.reply().ok())), words(old_name.ok().and_then(|n| n.reply().ok())));
+            let title = if new.is_empty() { old } else { new };
+            // Two names, each with a zero at its end; the second is the program's.
+            let class = class.ok().and_then(|n| n.reply().ok()).map(|n| String::from_utf8_lossy(&n.value).into_owned()).unwrap_or_default();
+            let app = linux::app_name(class.split('\0').nth(1).unwrap_or_default());
+            out.push(WinInfo { id: id as u64, rect: r, title, app });
         }
         out
+    }
+
+    /// Windows that hold the icons of the desktop, where the picture behind them stays
+    /// when they turn clear: it is the root window's own, or they never had one.
+    fn icons(&self) -> Vec<Window> {
+        let c = &self.conn;
+        let value = |w: Window, p: Atom| c.get_property(false, w, p, AtomEnum::ANY, 0, 64).ok()?.reply().ok();
+        let first = |w: Window, p: Atom| value(w, p).and_then(|r| r.value32()?.next());
+        let root = first(self.root, self.a._XROOTPMAP_ID).is_some();
+        let all: Vec<Window> = value(self.root, self.a._NET_CLIENT_LIST_STACKING).and_then(|r| Some(r.value32()?.collect())).unwrap_or_default();
+        let clear = |w: Window| c.get_geometry(w).ok().and_then(|g| g.reply().ok()).is_some_and(|g| g.depth == 32);
+        all.into_iter().filter(|w| first(*w, self.a._NET_WM_WINDOW_TYPE) == Some(self.a._NET_WM_WINDOW_TYPE_DESKTOP) && (root || clear(*w))).collect()
     }
 
     /// Pictures with transparency can be shown only while something blends the windows.
@@ -589,14 +736,14 @@ impl X11 {
 
     // ---- events ------------------------------------------------------------------------
 
-    fn read_events(&mut self) -> Result<()> {
+    pub fn read_events(&mut self) -> Result<()> {
         while let Some(e) = self.conn.poll_for_event()? {
             self.pending.push(e);
         }
         Ok(())
     }
 
-    fn next(&mut self, app: &App) -> Option<Event> {
+    pub fn next(&mut self, app: &App) -> Option<Event> {
         loop {
             if let Some(e) = self.hub.queue.pop_front() {
                 if matches!(e, Event::Timer(T_GRAB)) {
@@ -651,6 +798,16 @@ impl X11 {
                 }
                 self.key_press(&e);
             }
+            XEvent::KeyRelease(e) if !self.typing && matches!(self.key_of(e.detail), Key::Space | Key::Alt) => {
+                // A key held down repeats as a release and a press at the same moment.
+                let _ = self.read_events();
+                let again = matches!(self.pending.first(), Some(XEvent::KeyPress(p)) if p.detail == e.detail && p.time == e.time);
+                if let Some(&id) = self.focus.last()
+                    && !again
+                {
+                    self.hub.queue.push_back(Event::Input(id, Input::Lift(self.key_of(e.detail))));
+                }
+            }
             XEvent::KeyRelease(e) if self.typing && self.ime.ready => {
                 let (im, ic) = (self.ime.im, self.ime.ic);
                 if let Some(x) = &mut self.xim {
@@ -659,18 +816,21 @@ impl X11 {
             }
             XEvent::MotionNotify(e) => {
                 let p = pt(e.root_x as i32, e.root_y as i32);
-                self.hub.queue.push_back(Event::Input(e.event, Input::Move(p, Self::mods(e.state))));
+                self.hub.queue.push_back(Event::Input(self.owner(e.event), Input::Move(p, Self::mods(e.state))));
             }
             XEvent::ButtonPress(e) => {
+                let win = self.owner(e.event);
                 let at = pt(e.root_x as i32, e.root_y as i32);
                 let mods = Self::mods(e.state);
                 let button = match e.detail {
                     1 => Button::Left,
                     2 => Button::Middle,
                     3 => Button::Right,
-                    4 | 5 => {
-                        let steps = if e.detail == 4 { 1.0 } else { -1.0 };
-                        return self.hub.queue.push_back(Event::Input(e.event, Input::Wheel { at, steps, mods }));
+                    4..=7 => {
+                        let steps = if e.detail % 2 == 0 { 1.0 } else { -1.0 };
+                        // Sideways wheels do what the wheel does with Shift.
+                        let mods = Mods { shift: mods.shift || e.detail > 5, ..mods };
+                        return self.hub.queue.push_back(Event::Input(win, Input::Wheel { at, steps, mods }));
                     }
                     _ => return,
                 };
@@ -681,7 +841,7 @@ impl X11 {
                 if self.wins.get(&e.event).is_some_and(|w| w.role == Role::Pin) {
                     let _ = self.conn.set_input_focus(InputFocus::PARENT, e.event, e.time);
                 }
-                self.hub.queue.push_back(Event::Input(e.event, Input::Down { at, button, clicks, mods }));
+                self.hub.queue.push_back(Event::Input(win, Input::Down { at, button, clicks, mods }));
             }
             XEvent::ButtonRelease(e) => {
                 let button = match e.detail {
@@ -691,7 +851,7 @@ impl X11 {
                     _ => return,
                 };
                 let at = pt(e.root_x as i32, e.root_y as i32);
-                self.hub.queue.push_back(Event::Input(e.event, Input::Up { at, button, mods: Self::mods(e.state) }));
+                self.hub.queue.push_back(Event::Input(self.owner(e.event), Input::Up { at, button, mods: Self::mods(e.state) }));
             }
             XEvent::Expose(e) => {
                 if let Some(w) = self.wins.get(&e.window) {
@@ -700,7 +860,12 @@ impl X11 {
                 }
             }
             XEvent::VisibilityNotify(e) if e.state != Visibility::UNOBSCURED => self.raise_pin(e.window),
-            XEvent::LeaveNotify(e) if e.mode == NotifyMode::NORMAL => self.hub.queue.push_back(Event::Leave(e.event)),
+            // For the large windows this word means that they are to be closed.
+            XEvent::LeaveNotify(e) if e.mode == NotifyMode::NORMAL => {
+                if self.wins.get(&e.event).is_some_and(|w| w.role != Role::Window) {
+                    self.hub.queue.push_back(Event::Leave(e.event));
+                }
+            }
             XEvent::ClientMessage(e) if e.type_ == self.a.WM_PROTOCOLS && e.data.as_data32()[0] == self.a.WM_DELETE_WINDOW => {
                 self.hub.queue.push_back(Event::Leave(e.window));
             }
@@ -815,6 +980,151 @@ impl X11 {
     }
 }
 
+impl X11 {
+    /// Carry a file with the pointer until it is let go over another program, in the way
+    /// all X programs share ("XDND").
+    fn carry(&mut self, id: WinId, f: &Path, small: &Image) -> Result<bool> {
+        let (c, a) = (self.conn.clone(), self.a);
+        let uri = format!("file://{}\r\n", linux::escape(&f.display().to_string()));
+        c.set_selection_owner(id, a.XdndSelection, x11rb::CURRENT_TIME)?;
+        // The picture beside the pointer, never under it: what is there gets the file.
+        let k = (96.0 * self.scale / small.w.max(small.h) as f32).min(1.0);
+        let img = small.resized(((small.w as f32 * k) as i32).max(1), ((small.h as f32 * k) as i32).max(1));
+        let at = self.pointer() + pt(14, 14);
+        let icon = self.open(Role::Mark, rect(at.x, at.y, img.w, img.h))?;
+        let r = rect(at.x, at.y, img.w, img.h);
+        self.paint(icon, &[r], &mut |c| {
+            c.clear(r, 0xFFFFFFFF);
+            c.blend(&img, pt(r.x, r.y), 255);
+            c.frame(r, 1, 0xFF808080);
+        });
+        let hand = load_cursor(&c, self.screen, Cursor::Move).unwrap_or(x11rb::NONE);
+        let mask = EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION;
+        let got = c.grab_pointer(false, id, mask, GrabMode::ASYNC, GrabMode::ASYNC, x11rb::NONE, hand, x11rb::CURRENT_TIME)?.reply()?;
+        let taken = if got.status == GrabStatus::SUCCESS { self.carry_on(id, icon, &uri) } else { Ok(false) };
+        self.close(icon);
+        taken
+    }
+
+    fn carry_on(&mut self, id: WinId, icon: WinId, uri: &str) -> Result<bool> {
+        let (c, a) = (self.conn.clone(), self.a);
+        let tell = |to: Window, kind: Atom, data: [u32; 5]| -> Result<()> {
+            c.send_event(false, to, EventMask::NO_EVENT, ClientMessageEvent::new(32, to, kind, data))?;
+            Ok(())
+        };
+        let root = self.root;
+        // The window below the pointer that says it takes things, and its version.
+        let below = |own: &HashMap<WinId, Win>| -> Option<(Window, u32)> {
+            let mut w = root;
+            loop {
+                let child = c.query_pointer(w).ok()?.reply().ok()?.child;
+                if child == x11rb::NONE || own.contains_key(&child) {
+                    return None;
+                }
+                let p = c.get_property(false, child, a.XdndAware, AtomEnum::ATOM, 0, 1).ok()?.reply().ok()?;
+                if let Some(v) = p.value32().and_then(|mut v| v.next()) {
+                    return Some((child, v.min(5)));
+                }
+                w = child;
+            }
+        };
+        let (mut over, mut willing) = (None::<(Window, u32)>, false);
+        let mut dropped = None;
+        loop {
+            let e = match (dropped, c.poll_for_event()?) {
+                (_, Some(e)) => e,
+                (None, None) => c.wait_for_event()?,
+                (Some(since), None) => {
+                    if Instant::now().duration_since(since) > Duration::from_secs(4) {
+                        // Some never say that they are done, but have read the file by now.
+                        return Ok(true);
+                    }
+                    std::thread::sleep(Duration::from_millis(4));
+                    continue;
+                }
+            };
+            match e {
+                XEvent::MotionNotify(e) if dropped.is_none() => {
+                    let p = pt(e.root_x as i32, e.root_y as i32);
+                    if let Some(w) = self.wins.get(&icon) {
+                        let r = w.r;
+                        self.place(icon, rect(p.x + 14, p.y + 14, r.w, r.h));
+                    }
+                    let now = below(&self.wins);
+                    if now != over {
+                        if let Some((w, _)) = over {
+                            tell(w, a.XdndLeave, [id, 0, 0, 0, 0])?;
+                        }
+                        if let Some((w, v)) = now {
+                            tell(w, a.XdndEnter, [id, v << 24, a.URIS, 0, 0])?;
+                        }
+                        (over, willing) = (now, false);
+                    }
+                    if let Some((w, _)) = over {
+                        let xy = (p.x as u32) << 16 | (p.y as u32 & 0xFFFF);
+                        tell(w, a.XdndPosition, [id, 0, xy, e.time, a.XdndActionCopy])?;
+                    }
+                    c.flush()?;
+                }
+                XEvent::ClientMessage(e) if e.type_ == a.XdndStatus => willing = e.data.as_data32()[1] & 1 == 1,
+                XEvent::ClientMessage(e) if e.type_ == a.XdndFinished => return Ok(true),
+                XEvent::ButtonRelease(e) if dropped.is_none() => {
+                    c.ungrab_pointer(x11rb::CURRENT_TIME)?;
+                    self.place(icon, rect(-20000, 0, 1, 1));
+                    let Some((w, _)) = over else { return Ok(false) };
+                    // The last answer may still be on its way.
+                    let end = Instant::now() + Duration::from_millis(300);
+                    while !willing && Instant::now() < end {
+                        match c.poll_for_event()? {
+                            Some(XEvent::ClientMessage(e)) if e.type_ == a.XdndStatus => willing = e.data.as_data32()[1] & 1 == 1,
+                            Some(XEvent::SelectionRequest(e)) => self.give(&e, uri)?,
+                            Some(e) => self.pending.push(e),
+                            None => std::thread::sleep(Duration::from_millis(4)),
+                        }
+                    }
+                    if !willing {
+                        tell(w, a.XdndLeave, [id, 0, 0, 0, 0])?;
+                        return Ok(false);
+                    }
+                    tell(w, a.XdndDrop, [id, 0, e.time, 0, 0])?;
+                    c.flush()?;
+                    dropped = Some(Instant::now());
+                }
+                XEvent::SelectionRequest(e) if e.selection == a.XdndSelection => self.give(&e, uri)?,
+                // What the picture passed over has to be drawn again.
+                e @ XEvent::Expose(_) => self.translate(e),
+                e => self.pending.push(e),
+            }
+        }
+    }
+
+    /// The address of the file, for whoever asks while it is carried.
+    fn give(&mut self, e: &SelectionRequestEvent, uri: &str) -> Result<()> {
+        let (c, a) = (&self.conn, &self.a);
+        let prop = if e.property == x11rb::NONE { e.target } else { e.property };
+        let mut granted = prop;
+        if e.target == a.URIS {
+            c.change_property8(PropMode::REPLACE, e.requestor, prop, a.URIS, uri.as_bytes())?;
+        } else if e.target == a.TARGETS {
+            c.change_property32(PropMode::REPLACE, e.requestor, prop, AtomEnum::ATOM, &[a.TARGETS, a.URIS])?;
+        } else {
+            granted = x11rb::NONE;
+        }
+        let n = SelectionNotifyEvent {
+            response_type: SELECTION_NOTIFY_EVENT,
+            sequence: 0,
+            time: e.time,
+            requestor: e.requestor,
+            selection: e.selection,
+            target: e.target,
+            property: granted,
+        };
+        c.send_event(false, e.requestor, EventMask::NO_EVENT, n)?;
+        c.flush()?;
+        Ok(())
+    }
+}
+
 impl Role {
     /// Placed by us alone, without the window manager.
     fn is_popup(self) -> bool {
@@ -832,16 +1142,58 @@ fn ui_scale(conn: &RustConnection) -> f32 {
     (dpi / 96.0).max(gdk).clamp(1.0, 4.0)
 }
 
+/// A window that cannot be seen, right above another one.
+fn glass(c: &RustConnection, root: Window, over: Window, r: Rect) -> Result<Window> {
+    let id = c.generate_id()?;
+    let mask = EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE | EventMask::POINTER_MOTION;
+    let aux = CreateWindowAux::new().override_redirect(1).event_mask(mask);
+    c.create_window(0, id, root, r.x as i16, r.y as i16, r.w.max(1) as u16, r.h.max(1) as u16, 0, WindowClass::INPUT_ONLY, 0, &aux)?;
+    c.map_window(id)?;
+    c.configure_window(id, &ConfigureWindowAux::new().sibling(over).stack_mode(StackMode::ABOVE))?;
+    Ok(id)
+}
+
 impl Backend for X11 {
-    fn capture(&mut self) -> Result<Capture> {
+    fn capture(&mut self, skip: Skip) -> Result<Capture> {
         let scale = self.scale;
         let pointer = self.pointer();
-        let wins = self.windows();
-        let mut shots = Vec::new();
-        for m in self.monitors() {
-            shots.push(Shot::new(self.read_screen(m)?, pt(m.x, m.y), scale));
+        let wins = self.windows(None);
+        let own: Vec<Window> = if skip.own { self.wins.iter().filter(|w| w.1.r.x > -10000).map(|w| *w.0).collect() } else { Vec::new() };
+        let icons = if skip.icons { self.icons() } else { Vec::new() };
+        for w in own.iter().chain(&icons) {
+            // With something that blends windows this is enough, and nothing moves.
+            self.conn.change_property32(PropMode::REPLACE, *w, self.a._NET_WM_WINDOW_OPACITY, AtomEnum::CARDINAL, &[0])?;
         }
-        Ok(Capture { shots, wins, pointer })
+        let soft = self.soft().is_some();
+        if !soft {
+            own.iter().for_each(|w| drop(self.conn.unmap_window(*w)));
+        }
+        if !own.is_empty() || !icons.is_empty() {
+            self.conn.sync()?;
+            std::thread::sleep(Duration::from_millis(if soft { 50 } else { 120 }));
+        }
+        let mut shots = Vec::new();
+        let mut wrong = None;
+        for m in self.monitors() {
+            match self.read_screen(m) {
+                Ok(i) => shots.push(Shot::new(i, pt(m.x, m.y), scale)),
+                Err(e) => wrong = Some(e),
+            }
+        }
+        for w in &icons {
+            self.conn.delete_property(*w, self.a._NET_WM_WINDOW_OPACITY)?;
+        }
+        for w in own {
+            let a = self.wins.get(&w).map_or(1.0, |w| w.opacity);
+            self.opacity(w, a);
+            if !soft {
+                self.conn.map_window(w)?;
+            }
+        }
+        match wrong {
+            Some(e) => Err(e),
+            None => Ok(Capture { shots, wins, pointer }),
+        }
     }
 
     fn grab(&mut self, r: Rect) -> Result<Image> {
@@ -875,7 +1227,7 @@ impl Backend for X11 {
         }
         let mut aux =
             CreateWindowAux::new().background_pixmap(x11rb::NONE).border_pixel(0).override_redirect(role.is_popup() as u32).event_mask(mask);
-        let soft = if matches!(role, Role::Menu | Role::Panel | Role::Window) { self.soft() } else { None };
+        let soft = if matches!(role, Role::Menu | Role::Panel | Role::Window | Role::Corner | Role::Ghost) { self.soft() } else { None };
         if let Some((_, map)) = soft {
             aux = aux.colormap(map);
         }
@@ -913,11 +1265,20 @@ impl Backend for X11 {
             d.extend(&icon.px);
             c.change_property32(PropMode::REPLACE, id, self.a._NET_WM_ICON, AtomEnum::CARDINAL, &d)?;
         }
-        if role == Role::Mark {
+        if matches!(role, Role::Mark | Role::Ghost) {
             c.shape_rectangles(shape::SO::SET, shape::SK::INPUT, ClipOrdering::UNSORTED, id, 0, 0, &[])?;
         }
+        if role == Role::Ghost && soft.is_none() {
+            // Nothing to see until something is painted.
+            c.shape_rectangles(shape::SO::SET, shape::SK::BOUNDING, ClipOrdering::UNSORTED, id, 0, 0, &[])?;
+        }
         c.map_window(id)?;
-        self.wins.insert(id, Win { role, r, soft: soft.is_some(), buf: None, cursor: None });
+        if role == Role::Ghost {
+            for w in self.wins.iter().filter(|w| w.1.role == Role::Panel) {
+                c.configure_window(*w.0, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
+            }
+        }
+        self.wins.insert(id, Win { role, r, soft: soft.is_some(), buf: None, cursor: None, opacity: 1.0, glass: 0 });
         if matches!(role, Role::Overlay | Role::Menu | Role::Window) {
             self.focus.push(id);
         }
@@ -931,6 +1292,9 @@ impl Backend for X11 {
     fn close(&mut self, id: WinId) {
         let Some(w) = self.wins.remove(&id) else { return };
         let _ = self.conn.destroy_window(id);
+        if w.glass != 0 {
+            let _ = self.conn.destroy_window(w.glass);
+        }
         if let Some(b) = w.buf {
             b.free(&self.conn);
         }
@@ -959,7 +1323,9 @@ impl Backend for X11 {
         }
         w.r = r;
         let aux = ConfigureWindowAux::new().x(r.x).y(r.y).width(r.w.max(1) as u32).height(r.h.max(1) as u32);
-        let _ = self.conn.configure_window(id, &aux);
+        for w in [id, w.glass].into_iter().filter(|w| *w != 0) {
+            let _ = self.conn.configure_window(w, &aux);
+        }
     }
 
     fn paint(&mut self, id: WinId, areas: &[Rect], f: Paint) {
@@ -971,8 +1337,35 @@ impl Backend for X11 {
             let mut c = Canvas::new(buf.px(), r.w as usize, r);
             c.clip = a.intersect(&r);
             f(&mut c);
-            if w.soft {
+            if w.soft && w.role != Role::Ghost {
                 linux::round_corners(buf.px(), r.w, r.h, 10.0 * self.scale, a.intersect(&r).offset(-r.x, -r.y));
+            }
+        }
+        if w.role == Role::Ghost && !w.soft {
+            // Nobody mixes windows here: only what can be seen is there at all, in whole rows
+            // of pixels.
+            let mut there = Vec::new();
+            for (y, row) in buf.px().chunks(r.w.max(1) as usize).enumerate() {
+                let mut x = 0;
+                while let Some(from) = row[x..].iter().position(|p| p >> 24 >= 128).map(|n| n + x) {
+                    x = row[from..].iter().position(|p| p >> 24 < 128).map_or(row.len(), |n| n + from);
+                    there.push(Rectangle { x: from as i16, y: y as i16, width: (x - from) as u16, height: 1 });
+                }
+            }
+            let _ = conn.shape_rectangles(shape::SO::SET, shape::SK::BOUNDING, ClipOrdering::UNSORTED, id, 0, 0, &there);
+            // Almost nothing, instead of nothing, asks for the pointer.
+            let holds = buf.px()[..len].iter().any(|p| p >> 24 == 1);
+            if holds && w.glass == 0 {
+                w.glass = glass(&conn, self.root, id, r).unwrap_or(0);
+                let cur = w.cursor.take();
+                for w in self.wins.iter().filter(|w| w.1.role == Role::Panel) {
+                    let _ = conn.configure_window(*w.0, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+                }
+                if let Some(c) = cur {
+                    self.cursor(id, c);
+                }
+            } else if !holds && w.glass != 0 {
+                let _ = conn.destroy_window(std::mem::take(&mut w.glass));
             }
         }
         self.put(id, areas);
@@ -994,7 +1387,10 @@ impl Backend for X11 {
                 x
             }
         };
-        let _ = self.conn.change_window_attributes(id, &ChangeWindowAttributesAux::new().cursor(cur));
+        let glass = w.glass;
+        for w in [id, glass].into_iter().filter(|w| *w != 0) {
+            let _ = self.conn.change_window_attributes(w, &ChangeWindowAttributesAux::new().cursor(cur));
+        }
     }
 
     fn text_input(&mut self, id: WinId, caret: Option<Rect>) {
@@ -1040,7 +1436,28 @@ impl Backend for X11 {
         }
     }
 
+    fn focus(&mut self, id: WinId, on: bool) {
+        let to = if on {
+            // Not seen yet, it would be refused.
+            let _ = self.conn.sync();
+            let had = self.conn.get_input_focus().ok().and_then(|f| f.reply().ok()).map_or(0, |f| f.focus);
+            self.lent = (id, if self.wins.contains_key(&had) { 0 } else { had });
+            id
+        } else if self.lent.0 == id {
+            std::mem::take(&mut self.lent).1
+        } else {
+            return;
+        };
+        // Zero would turn the keyboard off.
+        if to != 0 {
+            let _ = self.conn.set_input_focus(InputFocus::PARENT, to, x11rb::CURRENT_TIME);
+        }
+    }
+
     fn opacity(&mut self, id: WinId, a: f32) {
+        if let Some(w) = self.wins.get_mut(&id) {
+            w.opacity = a;
+        }
         let v = (a as f64 * u32::MAX as f64) as u32;
         let _ = self.conn.change_property32(PropMode::REPLACE, id, self.a._NET_WM_WINDOW_OPACITY, AtomEnum::CARDINAL, &[v]);
     }
@@ -1051,6 +1468,10 @@ impl Backend for X11 {
         } else {
             let _ = self.conn.shape_mask(shape::SO::SET, shape::SK::INPUT, id, 0, 0, x11rb::NONE);
         }
+    }
+
+    fn window(&mut self, id: u64) -> Option<Rect> {
+        self.windows(Some(id as Window)).first().map(|w| w.rect)
     }
 
     fn warp(&mut self, p: Point) {
@@ -1064,6 +1485,10 @@ impl Backend for X11 {
 
     fn copy_text(&mut self, s: &str) -> Result<()> {
         self.clip.own(&self.conn, &self.a, Clip::Text(s.into()))
+    }
+
+    fn copy_file(&mut self, f: &Path) -> Result<()> {
+        self.clip.own(&self.conn, &self.a, linux::file_clip(f))
     }
 
     fn paste_text(&mut self) -> Option<String> {
@@ -1082,11 +1507,11 @@ impl Backend for X11 {
         }
     }
 
-    fn scroll(&mut self, at: Point, steps: i32) -> bool {
+    fn scroll(&mut self, at: Point, steps: i32, sideways: bool) -> bool {
         if self.pointer() != at {
             self.warp(at);
         }
-        let b = if steps > 0 { 5 } else { 4 };
+        let b = if steps > 0 { 5 } else { 4 } + if sideways { 2 } else { 0 };
         for _ in 0..steps.abs() {
             let _ = self.conn.xtest_fake_input(BUTTON_PRESS_EVENT, b, 0, self.root, 0, 0, 0);
             let _ = self.conn.xtest_fake_input(BUTTON_RELEASE_EVENT, b, 0, self.root, 0, 0, 0);
@@ -1106,8 +1531,35 @@ impl Backend for X11 {
         linux::ask_path(p, true)
     }
 
+    fn ask_picture(&mut self) -> Option<PathBuf> {
+        linux::ask_picture()
+    }
+
     fn open_link(&mut self, url: &str) {
         linux::open_link(url);
+    }
+
+    fn open_file(&mut self, f: &Path) {
+        linux::open_link(&f.display().to_string());
+    }
+
+    fn drag_out(&mut self, id: WinId, f: &Path, small: &Image) -> bool {
+        let taken = self.carry(id, f, small);
+        let _ = self.conn.ungrab_pointer(x11rb::CURRENT_TIME);
+        let _ = self.conn.flush();
+        taken.unwrap_or(false)
+    }
+
+    fn share(&mut self, _: WinId, f: &Path) {
+        linux::share(f);
+    }
+
+    fn wallpaper(&mut self) -> Option<PathBuf> {
+        linux::wallpaper()
+    }
+
+    fn file_menu(&mut self, on: bool) -> Result<()> {
+        linux::file_menu(on)
     }
 
     fn hotkeys(&mut self, keys: &[(u32, Hotkey)]) -> Vec<u32> {
@@ -1139,6 +1591,12 @@ impl Backend for X11 {
         self.tray = on.then(super::tray::Tray::new).flatten();
     }
 
+    fn filming(&mut self, clock: Option<&str>, keeps: bool) {
+        if let Some(t) = &mut self.tray {
+            t.filming(clock, keeps);
+        }
+    }
+
     fn autostart(&mut self, on: bool) -> Result<()> {
         linux::autostart(on)
     }
@@ -1151,7 +1609,24 @@ impl Backend for X11 {
         self.hub.waker()
     }
 
+    fn reader(&mut self) -> bool {
+        self.hub.reader().is_some()
+    }
+
+    fn describe(&mut self, all: Vec<super::Spoken>) {
+        if let Some(r) = self.hub.reader() {
+            r.describe(all);
+        }
+    }
+
+    fn announce(&mut self, words: &str) {
+        if let Some(r) = self.hub.reader() {
+            r.announce(words);
+        }
+    }
+
     fn rest(&mut self) {
+        self.hub.rest();
         linux::rest();
     }
 

@@ -32,6 +32,8 @@ pub enum Kind {
     Device,
     Offer,
     Source,
+    /// What a file is carried by while it is dragged.
+    Carry,
     /// Says nothing we listen to.
     Quiet,
 }
@@ -179,68 +181,24 @@ impl Wire {
     }
 
     fn send_part(&self, at: usize) -> Result<usize> {
-        let mut iov = libc::iovec { iov_base: self.out[at..].as_ptr() as *mut _, iov_len: self.out.len() - at };
-        let mut ctl = [0u64; 16];
         let fds: Vec<RawFd> = self.out_fds.iter().map(|f| f.as_raw_fd()).collect();
-        unsafe {
-            let mut m: libc::msghdr = std::mem::zeroed();
-            m.msg_iov = &mut iov;
-            m.msg_iovlen = 1;
-            if !fds.is_empty() {
-                let bytes = size_of_val(&fds[..]) as u32;
-                m.msg_control = ctl.as_mut_ptr().cast();
-                m.msg_controllen = libc::CMSG_SPACE(bytes) as _;
-                let c = libc::CMSG_FIRSTHDR(&m);
-                (*c).cmsg_level = libc::SOL_SOCKET;
-                (*c).cmsg_type = libc::SCM_RIGHTS;
-                (*c).cmsg_len = libc::CMSG_LEN(bytes) as _;
-                std::ptr::copy_nonoverlapping(fds.as_ptr(), libc::CMSG_DATA(c).cast::<RawFd>(), fds.len());
-            }
-            let n = libc::sendmsg(self.sock.as_raw_fd(), &m, libc::MSG_NOSIGNAL);
-            if n <= 0 { Err(std::io::Error::last_os_error().into()) } else { Ok(n as usize) }
-        }
+        send_fds(self.sock.as_raw_fd(), &self.out[at..], &fds)
     }
 
     /// Take what has arrived; waits for something when `wait` is set.
     pub fn read(&mut self, wait: bool) -> Result<()> {
         let mut data = [0u8; 16 * 1024];
-        let mut ctl = [0u64; 32];
         loop {
-            let mut iov = libc::iovec { iov_base: data.as_mut_ptr().cast(), iov_len: data.len() };
-            let n = unsafe {
-                let mut m: libc::msghdr = std::mem::zeroed();
-                m.msg_iov = &mut iov;
-                m.msg_iovlen = 1;
-                m.msg_control = ctl.as_mut_ptr().cast();
-                m.msg_controllen = size_of_val(&ctl) as _;
-                let flags = libc::MSG_CMSG_CLOEXEC | if wait && self.buf.is_empty() { 0 } else { libc::MSG_DONTWAIT };
-                let n = libc::recvmsg(self.sock.as_raw_fd(), &mut m, flags);
-                let mut c = libc::CMSG_FIRSTHDR(&m);
-                while n > 0 && !c.is_null() {
-                    if (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_RIGHTS {
-                        let count = ((*c).cmsg_len as usize - libc::CMSG_LEN(0) as usize) / size_of::<RawFd>();
-                        let p = libc::CMSG_DATA(c).cast::<RawFd>();
-                        for i in 0..count {
-                            self.fds.push_back(OwnedFd::from_raw_fd(p.add(i).read_unaligned()));
-                        }
-                    }
-                    c = libc::CMSG_NXTHDR(&m, c);
-                }
-                n
+            let flags = if wait && self.buf.is_empty() { 0 } else { libc::MSG_DONTWAIT };
+            let n = match read_fds(self.sock.as_raw_fd(), &mut data, flags, &mut self.fds) {
+                Ok(0) => return Err("the desktop closed the connection".into()),
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e.into()),
             };
-            if n == 0 {
-                return Err("the desktop closed the connection".into());
-            }
-            if n < 0 {
-                let e = std::io::Error::last_os_error();
-                return match e.kind() {
-                    std::io::ErrorKind::WouldBlock => Ok(()),
-                    std::io::ErrorKind::Interrupted => continue,
-                    _ => Err(e.into()),
-                };
-            }
-            self.buf.extend(&data[..n as usize]);
-            if (n as usize) < data.len() {
+            self.buf.extend(&data[..n]);
+            if n < data.len() {
                 return Ok(());
             }
         }
@@ -260,6 +218,58 @@ impl Wire {
 
     pub fn take_fd(&mut self) -> Option<OwnedFd> {
         self.fds.pop_front()
+    }
+}
+
+/// Read from a socket, with the open files that travel along.
+pub fn read_fds(sock: RawFd, data: &mut [u8], flags: i32, fds: &mut VecDeque<OwnedFd>) -> std::io::Result<usize> {
+    let mut ctl = [0u64; 32];
+    let mut iov = libc::iovec { iov_base: data.as_mut_ptr().cast(), iov_len: data.len() };
+    unsafe {
+        let mut m: libc::msghdr = std::mem::zeroed();
+        m.msg_iov = &mut iov;
+        m.msg_iovlen = 1;
+        m.msg_control = ctl.as_mut_ptr().cast();
+        m.msg_controllen = size_of_val(&ctl) as _;
+        let n = libc::recvmsg(sock, &mut m, libc::MSG_CMSG_CLOEXEC | flags);
+        if n < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut c = libc::CMSG_FIRSTHDR(&m);
+        while n > 0 && !c.is_null() {
+            if (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_RIGHTS {
+                let count = ((*c).cmsg_len as usize - libc::CMSG_LEN(0) as usize) / size_of::<RawFd>();
+                let p = libc::CMSG_DATA(c).cast::<RawFd>();
+                for i in 0..count {
+                    fds.push_back(OwnedFd::from_raw_fd(p.add(i).read_unaligned()));
+                }
+            }
+            c = libc::CMSG_NXTHDR(&m, c);
+        }
+        Ok(n as usize)
+    }
+}
+
+/// Write to a socket, open files travelling along. Returns how much went.
+pub fn send_fds(sock: RawFd, data: &[u8], fds: &[RawFd]) -> Result<usize> {
+    let mut iov = libc::iovec { iov_base: data.as_ptr() as *mut _, iov_len: data.len() };
+    let mut ctl = [0u64; 16];
+    unsafe {
+        let mut m: libc::msghdr = std::mem::zeroed();
+        m.msg_iov = &mut iov;
+        m.msg_iovlen = 1;
+        if !fds.is_empty() {
+            let bytes = size_of_val(fds) as u32;
+            m.msg_control = ctl.as_mut_ptr().cast();
+            m.msg_controllen = libc::CMSG_SPACE(bytes) as _;
+            let c = libc::CMSG_FIRSTHDR(&m);
+            (*c).cmsg_level = libc::SOL_SOCKET;
+            (*c).cmsg_type = libc::SCM_RIGHTS;
+            (*c).cmsg_len = libc::CMSG_LEN(bytes) as _;
+            std::ptr::copy_nonoverlapping(fds.as_ptr(), libc::CMSG_DATA(c).cast::<RawFd>(), fds.len());
+        }
+        let n = libc::sendmsg(sock, &m, libc::MSG_NOSIGNAL);
+        if n <= 0 { Err(std::io::Error::last_os_error().into()) } else { Ok(n as usize) }
     }
 }
 

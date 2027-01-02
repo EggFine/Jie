@@ -12,6 +12,7 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("-h" | "--help" | "help") => return print!("{}", cli::HELP),
         Some("-V" | "--version") => return println!("jie {}", env!("CARGO_PKG_VERSION")),
+        Some("--apart") => return app::apart::serve(&args[1..]),
         #[cfg(target_os = "linux")]
         Some("--serve-clipboard") => return platform::linux::serve_clipboard(),
         _ => {}

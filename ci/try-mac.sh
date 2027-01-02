@@ -1,10 +1,6 @@
 #!/bin/bash
 # Uses Jie on a real Mac the way a person would, and prints the pictures into the log.
-J="$PWD/Jie.app/Contents/MacOS/jie"
-pic() { sips -s format jpeg -s formatOptions 70 -Z 1280 "$1" --out /tmp/p.jpg >/dev/null && base64 -i /tmp/p.jpg | tr -d '\n' | fold -w 4000 | sed "s/^/PIC $2 /"; echo; }
-look() { screencapture -x /tmp/l.png && pic /tmp/l.png "$1"; }
-drag() { cliclick -w 60 dd:$1 dm:$2 dm:$3 du:$3; sleep 1; }
-export JIE_TRACE=1 JIE_EVENTS=1
+. "$(dirname "$0")/hands.sh"
 sw_vers; system_profiler SPDisplaysDataType | grep -i resolution
 { printf '\xef\xbb\xbf'; for i in $(seq 120); do
   if (( i % 10 == 5 )); then echo "第 $i 行，截图软件要小、要快，价格 $(( i * 7919 % 9973 )) 元"; else echo "Line $i of a long note, value $(( i * 7919 % 9973 ))"; fi

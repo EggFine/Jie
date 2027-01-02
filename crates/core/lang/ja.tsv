@@ -1,0 +1,582 @@
+摄像头小窗：拖动换位置，滚轮改大小，双击变方，右键左右翻转	Camera: drag to move, wheel to resize, double-click for a square, right-click to flip	カメラ：ドラッグで移動、ホイールで大きさ、ダブルクリックで四角、右クリックで左右反転
+摄像头停了	The camera stopped	カメラが止まりました
+已复制	Copied	コピーしました
+再点一次就删掉，找不回来	Press once more to delete it for good	もう一度押すと完全に削除します
+删掉了	Deleted	削除しました
+复制好了，到聊天里粘贴就行	Copied; paste it into a chat	コピーしました。チャットに貼り付けてください
+复制失败：	Copy failed:	コピーできません：
+已保存	Saved	保存しました
+选大一点的区域再录	Choose a larger area first	もう少し広い範囲を選んでください
+按 {0}，或点托盘图标，就录完	Press {0} or the tray icon to finish	{0} かトレイのアイコンで終わります
+点一下托盘图标就录完	Click the tray icon to finish	トレイのアイコンをクリックすると終わります
+暂停了	paused	一時停止中
+磁盘快满了，录到这里就停了，已经存好	The disk is nearly full: the recording stopped here and is saved	ディスクがもうすぐいっぱいなので、ここで止めて保存しました
+，这次不录它	: recording without it	。今回はなしで録画します
+录制意外停了，录到的部分已经存好	The recording stopped by itself; what there was is saved	録画が途中で止まりました。そこまでは保存してあります
+录制意外停了	The recording stopped by itself	録画が途中で止まりました
+一直留着最近 {0} 秒，按 {1} 存下来	The last {0} seconds are kept; {1} saves them	直前の {0} 秒を残しています。{1} で保存します
+一直留着最近 {0} 秒，从托盘菜单存下来	The last {0} seconds are kept; the tray menu saves them	直前の {0} 秒を残しています。トレイのメニューから保存します
+不再留着了，内存里的也丢掉了	No longer kept, and what was is gone	残すのをやめ、メモリーの分も消しました
+ 秒后截图	 seconds to go	 秒後に撮ります
+截不了屏：	Cannot capture:	撮れません：
+拖动框选，单击选中高亮的区块，按 F1 看全部用法	Drag to choose, click to take the highlighted block, F1 shows everything	ドラッグで範囲、クリックで光っている部分を選択。F1 で使い方
+正在识别…	Reading…	読み取り中…
+正在找…	Looking…	探しています…
+记住了，以后都这样译	Remembered for every translation	覚えました。次からもこう訳します
+文字已复制	Text copied	文字をコピーしました
+剪贴板里没有图片	The clipboard holds no picture	クリップボードに画像がありません
+问不到壁纸在哪，选一张图片吧	The wallpaper cannot be found; choose a picture instead	壁紙の場所が分かりません。画像を選んでください
+保存失败：	Could not save:	保存できません：
+ 张已保存	 pictures saved	 枚を保存しました
+整个屏幕已复制	Screen copied	画面全体をコピーしました
+已经复制了，也可以在图上只选一段	Copied. You can also choose a part on the picture	コピー済み。画像の上で一部だけ選ぶこともできます
+没认出文字	No text found	文字が見つかりません
+贴图失败：	Could not pin:	固定できません：
+剪贴板里没有图片或文字	The clipboard holds no picture or text	クリップボードに画像も文字もありません
+要再点它，从托盘菜单里恢复	Use the tray menu to click it again	またクリックするには、トレイのメニューから戻します
+要再点它，运行 jie solid	Run jie solid to click it again	またクリックするには jie solid を実行します
+复制	Copy	コピー
+保存	Save	保存
+标注	Draw on it	書き込む
+识别文字和二维码	Read text and QR codes	文字と QR コードを読み取る
+原文和译文切换	Original or translation	原文と訳文を切り替え
+翻译	Translate	翻訳
+右转 90 度	Turn right	右に 90 度回転
+左右翻转	Mirror	左右反転
+恢复原大小，现在	Actual size, now	元の大きさに戻す、今は
+鼠标穿透	Let clicks through	クリックを下に通す
+关闭	Close	閉じる
+截图	Screenshot	スクリーンショット
+{0} 秒后截图	Screenshot in {0} seconds	{0} 秒後に撮る
+整个屏幕	Whole screen	画面全体
+长截图	Scrolling capture	スクロール撮影
+识别文字	Read text	文字を読み取る
+录完	Finish recording	録画を終える
+录屏	Record	画面を録画
+存下刚过去的一段	Save what just happened	直前の場面を保存
+不再留着刚过去的	Stop keeping the last while	直前の場面を残すのをやめる
+随时能存刚过去的一段	Keep the last while	直前の場面を残しておく
+历史	History	履歴
+打开图片	Open a picture	画像を開く
+贴剪贴板	Pin the clipboard	クリップボードを固定
+让贴图能点	Make pins clickable	固定した画像をクリック可能に
+关掉所有贴图	Close all pins	固定をすべて閉じる
+设置	Settings	設定
+退出	Quit	終了
+选大一点的区域再长截图	Choose a larger area first	もう少し広い範囲を選んでください
+这个桌面不让软件盯着屏幕，没法长截图	This desktop does not let programs watch the screen	このデスクトップでは画面を見続けられないため、スクロール撮影はできません
+磁盘满了，腾点地方再试	The disk is full; make some room first	ディスクがいっぱいです。空きを作ってからどうぞ
+磁盘只剩 {0}，腾点地方再录	Only {0} are free on the disk; make some room first	ディスクの残りは {0} です。空きを作ってからどうぞ
+这里没有要翻译的文字	Nothing here to translate	翻訳する文字がありません
+这个软件的画面不会发出去翻译，在设置里可以改	Pictures of this program are never sent; the settings list them	このアプリの画面は翻訳に送りません。設定で変えられます
+要翻译，先在设置里选一个模型	Choose a model in the settings to translate	翻訳するには、設定でモデルを選んでください
+有几句没译出来，按“重新翻译”再试一次	Some texts are missing; translate again to try them once more	訳せなかった文があります。「もう一度翻訳」を押してください
+这台电脑上没找到 {0}，先装好它，再在终端里运行一次 {1} 登录	{0} is not on this computer; install it and run {1} once to sign in	{0} が見つかりません。インストールし、ターミナルで {1} を一度実行してログインしてください
+{0} 还没登录，在终端里运行一次 {1} 就能登录	{0} is not signed in; run {1} once in a terminal	{0} にログインしていません。ターミナルで {1} を一度実行してください
+还没填 {0} 的密钥，在翻译设置里填	Enter a key for {0} in the settings	{0} のキーがありません。翻訳の設定で入力してください
+{0} 不认这个密钥，看看有没有填错	{0} does not take this key	{0} がこのキーを受け付けません。入力を確かめてください
+{0} 的余额或额度用完了	The balance at {0} is used up	{0} の残高か利用枠がなくなりました
+{0} 现在很忙，过一会儿再试	{0} is busy; try again in a moment	{0} が混み合っています。少し待ってからどうぞ
+{0} 没有叫“{2}”的模型，在翻译设置里换一个	{0} has no model called {2}	{0} に「{2}」というモデルはありません。翻訳の設定で変えてください
+文字太多了，这个模型装不下，框小一点再试	Too much text for this model; choose a smaller area	文字が多すぎてこのモデルに入りません。範囲を狭くしてください
+连不上 {0}，看看网络	{0} cannot be reached	{0} につながりません。ネットワークを確かめてください
+{0} 的回答看不懂，再试一次或换个模型	The answer of {0} made no sense; try again or another model	{0} の答えを読み取れません。もう一度試すか、モデルを変えてください
+{0} 说：{3}	{0} says: {3}	{0} からの返事：{3}
+还没下载“{a}”到“{b}”的翻译：系统设置 > 通用 > 语言与地区 > 翻译语言	{a} to {b} is not on this Mac yet: System Settings > General > Language & Region > Translation Languages	「{a}」から「{b}」はまだ入っていません：システム設定 > 一般 > 言語と地域 > 翻訳言語
+macOS 不会把“{a}”译成“{b}”，换个服务试试	macOS does not translate {a} into {b}; try another service	macOS は「{a}」を「{b}」に訳せません。ほかのサービスをどうぞ
+macOS 26 起才有自带的翻译，换个服务试试	This needs macOS 26; try another service	内蔵の翻訳は macOS 26 からです。ほかのサービスをどうぞ
+macOS 的翻译出错了，再试一次	The translator of macOS failed; try again	macOS の翻訳に失敗しました。もう一度どうぞ
+通了：	It works: 	つながりました：
+正在问…	Asking…	問い合わせ中…
+先选好服务和模型	Choose a service and a model first	先にサービスとモデルを選んでください
+，密钥只记到 Jie 退出为止	; the key is remembered until Jie quits	。キーは Jie を終了するまで覚えています
+正在翻译…	Translating…	翻訳中…
+今天	Today	今日
+昨天	Yesterday	昨日
+{0} 月 {1} 日		{0} 月 {1} 日
+{0} 年 {1} 月 {2} 日		{0} 年 {1} 月 {2} 日
+历史是关着的，可以在设置里打开	The history is off; turn it on in the settings	履歴はオフです。設定でオンにできます
+复制失败	Copy failed	コピーできません
+要先装 PipeWire 才能在这个桌面上录屏	Install PipeWire to record on this desktop	このデスクトップで録画するには PipeWire が必要です
+桌面没有送来画面	The desktop sends no picture	デスクトップから画面が届きません
+要录的地方在另一块屏幕上，再录一次，选那一块	The area is on another screen: record again and choose that one	範囲は別の画面にあります。もう一度、その画面を選んで録画してください
+桌面送来的画面大小不对	The desktop sends another size	デスクトップから届いた画面の大きさが違います
+桌面停了录屏	The desktop stopped the recording	デスクトップが録画を止めました
+要翻译先装 libcurl	Install libcurl to translate	翻訳には libcurl が必要です
+桌面没能让 Jie 看屏幕	The desktop failed to show Jie the screen	デスクトップが Jie に画面を見せられませんでした
+你没让 Jie 看屏幕	Jie was not allowed to see the screen	Jie に画面を見ることが許可されませんでした
+这个桌面不让软件看着屏幕	This desktop does not let programs watch the screen	このデスクトップでは画面を見続けられません
+把剪贴板贴在屏幕上	Pin the clipboard	クリップボードを画面に固定
+直接截整个屏幕	Whole screen at once	画面全体をすぐに撮る
+只选窗口	Pick a window	ウィンドウを選ぶ
+再截一次上次的区域	The last area again	前回と同じ範囲
+打开历史	Open the history	履歴を開く
+Wayland 上要先让你看得见键盘：运行 sudo usermod -aG input $USER，再重新登录	On Wayland, run sudo usermod -aG input $USER and log in again to show clicks and keys	Wayland でクリックとキーを表示するには、sudo usermod -aG input $USER を実行してログインし直します
+要先装 ffmpeg	Install ffmpeg first	ffmpeg が必要です
+用 Jie 取字	Copy text with Jie	Jie で文字をコピー
+打开这种图片要先装 gdk-pixbuf，PNG 不用	Install gdk-pixbuf to open such pictures; PNG works without it	この画像を開くには gdk-pixbuf が必要です。PNG はそのまま開けます
+打不开这个文件	This file cannot be opened	このファイルは開けません
+选择文件夹	Choose a folder	フォルダーを選ぶ
+保存截图	Save screenshot	スクリーンショットを保存
+识别文字要先装 tesseract，二维码不用装	Install tesseract to read text; QR codes work without it	文字の読み取りには tesseract が必要です。QR コードはそのまま読めます
+Linux 上还剪不了这种视频	Such a film cannot be cut on Linux yet	この動画は Linux ではまだ編集できません
+声音要先装 libpulse	Install libpulse for sound	音声には libpulse が必要です
+找不到麦克风	No microphone found	マイクが見つかりません
+听不到电脑的声音	The sound of the computer cannot be heard	パソコンの音を取り込めません
+先在“系统设置、隐私与安全性、录屏”里允许 Jie，再重新打开它	allow Jie in System Settings, Privacy & Security, Screen Recording, then open it again	「システム設定、プライバシーとセキュリティ、画面収録」で Jie を許可し、開き直してください
+剪贴板不让写	the clipboard refused it	クリップボードに書き込めません
+截 Jie，单击截图	Jie, click for a screenshot	Jie、クリックで撮影
+正在录屏，单击录完	Recording, click to finish	録画中、クリックで終了
+这个系统写不了这种格式	this system does not write that format	このシステムではこの形式を書き出せません
+录屏要 macOS 12.3 以上	Recording needs macOS 12.3 or later	録画には macOS 12.3 以降が必要です
+先在系统设置里允许 Jie 录屏	Allow Jie to record the screen in System Settings first	先にシステム設定で Jie の画面収録を許可してください
+这台 Mac 没有这种视频的编码器	This Mac has no encoder for such films	この Mac にはこの動画のエンコーダーがありません
+这台 Mac 打不开这种视频	This Mac cannot open such films	この Mac ではこの動画を開けません
+录电脑的声音要 macOS 13 以上	Recording what the Mac plays needs macOS 13 or later	Mac の音の録音には macOS 13 以降が必要です
+用不了麦克风，看看系统设置里有没有允许	The microphone cannot be used; see whether System Settings allows it	マイクが使えません。システム設定で許可を確かめてください
+找不到能用的摄像头	No camera that can be used	使えるカメラが見つかりません
+先在系统设置的“隐私与安全性 › 摄像头”里允许 Jie	Allow Jie in System Settings, Privacy & Security, Camera first	先にシステム設定の「プライバシーとセキュリティ › カメラ」で Jie を許可してください
+打不开摄像头，也许别的软件正在用	The camera does not open; perhaps another program is using it	カメラを開けません。ほかのアプリが使っているかもしれません
+摄像头没有送来画面	The camera sends no picture	カメラから映像が届きません
+要认中文，还得装 tesseract 的中文包（{0}）		日本語を読むには tesseract の日本語データ（{0}）も必要です
+系统里没有中文识别，可在 Windows 设置的“语言”里添加		日本語の文字認識がありません。Windows の設定の「言語」で追加できます
+过几秒再截	Screenshot in a few seconds	数秒後に撮る
+截 Jie	Jie	Jie
+正在录屏	Recording	録画中
+，单击录完	, click to finish	、クリックで終了
+单击截图	Click for a screenshot	クリックで撮影
+摄像头正被别的软件用着	Another program is using the camera	カメラはほかのアプリが使っています
+这台电脑没有保管密码的服务	Nothing on this computer keeps passwords	このパソコンにはパスワードを保管するサービスがありません
+密码柜没有打开	The keyring stayed locked	キーリングが開きませんでした
+钥匙串没有答应	The keychain refused	キーチェーンに断られました
+图片	Pictures	画像
+系统里没有装文字识别，可在 Windows 设置的“语言”里添加	Windows has no text recognition for your languages; add one in Settings, Language	文字認識が入っていません。Windows の設定の「言語」で追加できます
+系统里没有装这种格式的编码器	Windows has no codec installed for this format	この形式のコーデックが入っていません
+这台电脑没有这种视频的编码器	This computer has no encoder for such films	このパソコンにはこの動画のエンコーダーがありません
+这台电脑打不开这种视频	This computer cannot open such films	このパソコンではこの動画を開けません
+用不了麦克风，看看系统设置里有没有允许	The microphone cannot be used; see whether Windows allows it	マイクが使えません。Windows の設定で許可を確かめてください
+Windows 没让 Jie 用摄像头：在设置的“隐私和安全性”里打开	Windows keeps the camera from Jie: allow it in Settings, Privacy & security	Windows がカメラを止めています。設定の「プライバシーとセキュリティ」で許可してください
+截图	Screenshots	スクリーンショット
+录屏	Recordings	録画
+桌面	Desktop	デスクトップ
+透明 HEVC	Clear HEVC	透明 HEVC
+只要声音 M4A	Sound M4A	音声 M4A
+哪里都能放	Plays everywhere	どこでも再生できます
+画面动得多时比 MP4 小，旧电脑和网页可能放不了	Smaller than MP4 where much moves; old computers and web pages may not play it	動きが多いと MP4 より小さくなりますが、古いパソコンやウェブでは再生できないことがあります
+给剪辑软件用，画质最好，背景可以透明，文件很大	For editing programs: best picture, can be see-through, very large	編集ソフト向け。最高画質で背景を透明にできますが、とても大きくなります
+背景可以透明，比 MOV 小得多，苹果的设备和浏览器能放	Can be see-through, much smaller than MOV, for Apple's devices and browser	背景を透明にでき、MOV よりずっと小さく、Apple の機器とブラウザーで再生できます
+到处都能贴的动图，颜色少，没有声音	Goes everywhere, few colours, no sound	どこにでも貼れる動く画像。色は少なめ、音はなし
+动图，清楚又小，背景可以透明，没有声音	Moving picture, sharp and small, can be see-through, no sound	きれいで小さい動く画像。背景を透明にでき、音はなし
+动图，一点不损失，背景可以透明，没有声音	Moving picture without any loss, can be see-through, no sound	劣化のない動く画像。背景を透明にでき、音はなし
+只存声音	Only the sound	音だけ
+只存声音，不压缩	Only the sound, not squeezed	音だけ、圧縮なし
+速度	Speed	速さ
+电脑声音	Computer	パソコンの音
+麦克风	Microphone	マイク
+声音	Sound	音
+画面	Picture	画面
+裁好了	Done	決定
+裁一部分	Keep a part	切り抜く
+恢复整个画面	Whole picture	全体に戻す
+原样	As it is	そのまま
+圆角和阴影	Round corners	角丸と影
+加底色	On a backdrop	背景をつける
+原大小	Full size	元の大きさ
+存成	Make	書き出す
+10 MB 以内	Under 10 MB	10 MB 以内
+25 MB 以内	Under 25 MB	25 MB 以内
+删掉这段录像	Delete this recording	この録画を削除
+重录一次	Record it again	録り直す
+复制，到聊天里直接粘贴	Copy, to paste it into a chat	コピーしてチャットに貼り付け
+按住它，拖到别的软件里	Hold it and drag it into another program	ほかのアプリへドラッグ
+分享	Share	共有
+打开所在的文件夹	Show it in its folder	フォルダーで表示
+停下	Stop	停止
+存一份新的	Save a new one	新しく保存
+就这样	Keep it	このまま使う
+拖动边和角	Pull the sides and corners	辺と角をドラッグ
+共	of	全体
+正在做	Making it	作成中
+，大约 	, about 	、およそ 
+太大就自动缩小画面、降一点画质	Gets smaller and a little less sharp until it fits	収まるまで画面と画質を少しずつ下げます
+拖动，剪掉头尾	Pull to cut off the beginning or the end	ドラッグして前後を切り落とす
+和截图的美化用同一套设置	With the same settings as for screenshots	スクリーンショットの仕上げと同じ設定です
+撤销	Undo	元に戻す
+重做	Redo	やり直す
+识别文字、二维码和条码	Read text, QR codes and bar codes	文字、QR コード、バーコードを読み取る
+原地翻译	Translate in place	その場で翻訳
+贴在屏幕上	Pin to screen	画面に固定
+圆角、阴影和背景	Corners, shadow and backdrop	角丸、影、背景
+退出	Cancel	やめる
+复制并完成	Copy and finish	コピーして完了
+粗细	Size	太さ
+滚轮微调	wheel adjusts	ホイールで調整
+空心	Outline	枠だけ
+实心	Filled	塗りつぶし
+箭头，拖中间的点能弄弯	Arrow; its middle handle bends it	矢印。中央の点で曲げられます
+弯箭头	Curved arrow	曲がった矢印
+直线	Line	直線
+自动贴齐一行文字	Straightens along a row of text	文字の行にそろえる
+普通	Plain	標準
+描边	Outlined	縁取り
+底色	On colour	地色つき
+自动找出邮箱、电话、卡号、证件号和密钥，全部盖住	Find addresses, phone, card and ID numbers and keys, and cover them all	メール、電話、カード、証明書の番号やキーを探してすべて隠す
+框选	Box	範囲
+涂抹	Brush	なぞる
+马赛克，还原不了	Mosaic, cannot be undone by others	モザイク。元に戻せません
+模糊，还原不了	Blur, cannot be undone by others	ぼかし。元に戻せません
+纯色盖住	Solid cover	塗りつぶして隠す
+从屏幕上取色	Pick from screen	画面から色を取る
+删除	Delete	削除
+原图，什么都不加	As it is	元の画像のまま
+圆角和阴影，四周透明	Round corners and a shadow, nothing behind	角丸と影、まわりは透明
+放在背景上	On a backdrop	背景にのせる
+留白	Room	余白
+跟图片的颜色走	Goes with the picture	画像の色に合わせる
+桌面壁纸	The desktop's picture	デスクトップの壁紙
+自己的图片，再点一下换一张	A picture of yours; press again for another	自分の画像。もう一度押すと変えられます
+比例	Shape	縦横比
+输入宽×高，按 Enter	Type width × height, Enter	幅×高さを入力して Enter
+滚轮上下移动，按住 Shift 左右移动	The wheel moves up and down, with Shift left and right	ホイールで上下、Shift を押しながらで左右
+滚轮上下移动画面	The wheel moves the picture	ホイールで画像を上下に動かす
+再按一次 Esc 就放弃这张图	Esc once more gives this picture up	もう一度 Esc でこの画像を捨てます
+按 Esc 放弃这张图	Esc gives this picture up	Esc でこの画像を捨てます
+量尺：线到两边的边缘为止，也可以拖着量。再按 M 收起	Ruler: lines end at the next edge, or drag to measure. M again puts it away	ものさし：線は両側の端まで伸びます。ドラッグでも測れます。もう一度 M でしまいます
+框住要识别的文字	Choose the text to read	読み取る文字を囲んでください
+框住要翻译的区域	Choose the part to translate	翻訳する範囲を囲んでください
+框住要滚动的区域	Choose the part that scrolls	スクロールする範囲を囲んでください
+框住要录的区域	Choose the part to record	録画する範囲を囲んでください
+只选窗口	Windows only	ウィンドウだけ
+窗口和里面的区块都能选	Windows and what's inside	ウィンドウとその中の部分
+原图	As it is	元の画像
+圆角和阴影	Round corners and shadow	角丸と影
+背景	Backdrop	背景
+没找到邮箱、电话、卡号这类内容，自己也看一眼	Found no addresses, numbers or keys; look for yourself as well	メール、電話、カード番号などは見つかりません。ご自分でも確かめてください
+盖住了 {0} 处，发出去之前自己再看一遍	Covered {0}. Look it over before you share it	{0} か所を隠しました。共有する前に見直してください
+C 复制	C copies	C でコピー
+拖动	Drag	ドラッグ
+框选任意区域	Choose any area	好きな範囲を選ぶ
+单击	Click	クリック
+选中高亮的窗口或区块	Take the highlighted window or block	光っているウィンドウや部分を選ぶ
+滚轮	Wheel	ホイール
+换成更大或更小的区块	Larger or smaller block	もっと大きい、または小さい部分
+只选窗口，或连区块一起选	Windows only, or blocks too	ウィンドウだけ、または部分も
+方向键	Arrows	矢印キー
+逐个像素移动	Move pixel by pixel	1 ピクセルずつ動かす
+空格	Space	スペース
+拖动时按住，整块一起移	Held while dragging, moves the area	ドラッグ中に押すと範囲ごと移動
+拖动时按住，从中间拉开	Held while dragging, from the centre	ドラッグ中に押すと中心から広がる
+复制光标处的颜色，Shift 换写法	Copy the colour; Shift changes its format	色をコピー、Shift で書式を変更
+量尺，量两条边之间有多远	Ruler, from edge to edge	ものさし、端から端まで測る
+选完直接识别文字，T 是翻译	Read the next area; T translates it	選んですぐ文字を読む、T は翻訳
+选完直接长截图，V 是录屏	Scroll the next area; V records it	選んですぐスクロール、V は録画
+用上一次的区域	Use the last area again	前回と同じ範囲
+选标注工具，Tab 走到每个按钮	Pick a tool; Tab goes to every button	ツールを選ぶ、Tab で各ボタンへ
+移动画面，加 Ctrl 调粗细	Move the picture, with Ctrl line size	画像を動かす、Ctrl で太さ
+调粗细和字号	Line and text size	線の太さと文字の大きさ
+按住 Shift	Hold Shift	Shift を押す
+画正方形、正圆和直线	Squares, circles, straight lines	正方形、円、まっすぐな線
+把剪贴板里的图接在下面	Add the copied picture below	コピーした画像を下につなぐ
+Shift 拖动	Shift + drag	Shift + ドラッグ
+在外面再选一块，合成一张	Another area outside, joined into one	外側をもう一か所、1 枚にまとめる
+撤销，Delete 删掉选中的标注	Undo; Delete removes the drawing	元に戻す、Delete で書き込みを削除
+自动盖住邮箱、电话、卡号和密钥	Cover addresses, numbers and keys	メール、番号、キーを隠す
+换圆角、阴影和背景	Corners, shadow and backdrop	角丸、影、背景を変える
+输入尺寸	Type the size	大きさを入力
+识别文字，在图上拖选	Read the text, choose it in the picture	文字を読み取り、画像の上で選ぶ
+翻译，再按一次或按住 Alt 看原文	Translate; Alt shows the original	翻訳、Alt を押すと原文
+Enter 或双击	Enter, double click	Enter、ダブルクリック
+保存，P 或中键贴在屏幕上	Save; P or middle click pins it	保存、P か中クリックで固定
+退一步，没东西可退就退出	One step back, then leave	一つ戻る、なければ終わる
+怎么用	How it works	使い方
+按 F1 或点一下关闭	F1 or a click closes this	F1 かクリックで閉じる
+整理成段落，表格能贴进表格软件	In paragraphs; tables fit a spreadsheet	段落にまとめます。表は表計算ソフトに貼れます
+每行照图上的样子	Line by line, as in the picture	画像のとおりの行で
+打开网址	Open the link	リンクを開く
+复制选中	Copy this	選択をコピー
+复制全部	Copy all	すべてコピー
+还有 {0} 行	{0} more lines	あと {0} 行
+原文	Original	原文
+也可以按住 Alt 看一眼	Or hold Alt for a look	Alt を押している間も見られます
+译文	Translation	訳文
+点一句可以复制或修改	Click a text to copy or change it	文をクリックするとコピーや修正ができます
+对照	Both	並べる
+原文和译文并排，复制、保存也是两张并排	Side by side, also in what you copy or save	原文と訳文を並べます。コピーや保存も並んだままです
+换一种语言	Another language	ほかの言語
+复制全部译文	Copy all of the translation	訳文をすべてコピー
+重新翻译	Translate again	もう一度翻訳
+翻译设置	Settings for translations	翻訳の設定
+复制译文	Copy	訳文をコピー
+复制原文	Copy original	原文をコピー
+修改	Change	直す
+用原文	Use original	原文を使う
+用译文	Use translation	訳文を使う
+以后都这样译	Always so	次からもこう訳す
+矩形	Box	四角
+椭圆	Ellipse	楕円
+箭头和直线	Arrow or line	矢印と直線
+画笔	Pen	ペン
+荧光笔	Highlighter	蛍光ペン
+文字	Text	文字
+序号	Numbers	番号
+打码	Hide	隠す
+聚光	Spotlight	スポットライト
+放大镜，框住要放大的地方	Magnifier, draw a box around a detail	虫めがね。大きくしたい所を囲みます
+电脑的声音	Sound of the computer	パソコンの音
+摄像头小窗	Camera	カメラ
+点击时画圈	Rings at clicks	クリックに輪を表示
+显示按键	Show keys	押したキーを表示
+录进鼠标	Mouse pointer	マウスポインター
+帧每秒，点一下换	pictures a second	フレーム毎秒、クリックで変更
+开始	Begin	開始
+不录了	Close	やめる
+扔掉这一段	Throw it away	この録画を捨てる
+继续录	Go on	再開
+暂停	Pause	一時停止
+从头重录	Begin anew	最初から録り直す
+在画面上画	Draw on the screen	画面に書き込む
+箭头	Arrow	矢印
+方框	Rectangle	四角
+换颜色	Another colour	色を変える
+撤销一笔	Undo	一つ戻す
+全擦掉	Wipe it all	すべて消す
+录完了	Finish	終了
+：	: 	：
+开	on	オン
+关	off	オフ
+马上开始	About to begin	まもなく開始
+正在存…	Saving…	保存中…
+开始录	Record	録画
+完成	Finish	完了
+按软件、标题、图里的字找	Find by program, title or words	アプリ、タイトル、画像の文字で探す
+接着画	Draw on it	続きを書き込む
+贴在屏幕上	Pin to the screen	画面に固定
+删掉	Delete	削除
+打开，剪一剪	Open and cut it	開いて編集
+从历史里拿掉，录像文件还在	Take it out of the history; the file stays	履歴から外す。動画ファイルは残ります
+全部	All	すべて
+还没有图。截一张，它就会出现在这里	Nothing yet. Take a screenshot and it shows up here	まだ何もありません。撮るとここに並びます
+没找到	Nothing found	見つかりません
+跟图片走	As the picture	画像に合わせる
+滚太快了，往回滚一点	Too fast, scroll back a little	速すぎます。少し戻してください
+自动滚动中，	Scrolling, 	自動スクロール中、
+已截	Captured	撮影済み
+自己滚，或点自动	Scroll or use Auto	自分で回すか「自動」を押す
+在画面里滚动即可	Just scroll it	画面の中でスクロールします
+停	Stop	停止
+自动	Auto	自動
+横着滚	Across	横へ
+完成	Done	完了
+快捷键	Shortcuts	キー操作
+截图	Capture	撮影
+美化	Looks	仕上げ
+录屏	Recording	録画
+翻译	Translation	翻訳
+保存	Saving	保存
+通用	General	一般
+不写就没有	None	なければ空のまま
+软件名，用逗号隔开	Program names, with commas	アプリ名、コンマ区切り
+给它起个名字	A name for it	名前をつける
+跟随系统	System	システム
+⌘⇧3、4、5 都归 Jie，退出时还给系统	⌘⇧3, 4 and 5 go to Jie, and back to the system when it quits	⌘⇧3、4、5 を Jie が使い、終了時にシステムへ戻します
+这个桌面要在它自己的设置里绑	This desktop binds keys in its own settings	このデスクトップでは、デスクトップ側の設定で割り当てます
+按一下就截图，不再打开系统自带的	Takes a screenshot with Jie instead of the system's tool	押すとシステムの機能ではなく Jie で撮ります
+接管系统的截图键	Take over the system's keys	システムの撮影キーを使う
+接管 Print Screen 键	Take over Print Screen	Print Screen キーを使う
+ 秒	 s	 秒
+不要	Off	なし
+一分钟	1 min	1 分
+延时截图等多久	Delayed capture waits	遅らせて撮るときの待ち時間
+从托盘菜单里开始	Start it from the tray menu	トレイのメニューから始めます
+截图时藏起桌面图标	Hide desktop icons while capturing	撮影中はデスクトップのアイコンを隠す
+不拍到贴图和 Jie 自己的窗口	Leave pins and Jie's own windows out	固定した画像と Jie の窓を写さない
+截完在角落留一张小图	Show the finished picture in the corner	撮った画像を隅に小さく残す
+能拖进别的软件，点一下接着画	Drag it into other programs, click to draw on it	ほかのアプリへドラッグでき、クリックで書き込めます
+左下角	Left	左下
+右下角	Right	右下
+小图放在	Which corner	小さい画像の場所
+圆角和阴影	Corners, shadow	角丸と影
+再加背景	With backdrop	背景もつける
+成图	Finished pictures	できあがり
+圆角	Corners	角丸
+阴影	Shadow	影
+留白	Margin	余白
+底下写一行字	A line below	下に入れる一行
+存成预设	Keep as a preset	プリセットに保存
+预设	Presets	プリセット
+每秒几帧	Pictures a second	1 秒のフレーム数
+开始前倒数	Count down before it begins	始める前のカウントダウン
+随时能存下刚过去的	Always able to save the last	直前の場面をいつでも保存
+从你第一次按那个快捷键算起，只放在内存里	From the first press of its shortcut on, in memory only	そのショートカットを最初に押したときから。メモリーにだけ置きます
+点击的地方画圈	Rings at clicks	クリックした所に輪を表示
+显示按了什么键	Show the keys I press	押したキーを表示
+打密码时不显示	Never while a password is typed	パスワードの入力中は表示しません
+录进鼠标	Mouse pointer in the picture	マウスポインターも録画
+录成 HEVC	Record as HEVC	HEVC で録画
+画面动得多时更小，旧电脑和网页可能放不了	Smaller where much moves; old computers and web pages may not play it	動きが多いと小さくなりますが、古いパソコンやウェブでは再生できないことがあります
+浏览器	Browser	ブラウザー
+窗口标题	Window title	ウィンドウのタイトル
+原样保存，一个像素不差	Exact, pixel for pixel	1 ピクセルも変えずに保存
+原样保存，比 PNG 小两成	Exact, about a fifth smaller than PNG	そのまま保存、PNG より約 2 割小さい
+更小，略有损失	Smaller, slightly lossy	より小さく、わずかに劣化
+原样保存，给排版和印刷软件用	Exact, for print software	そのまま保存、印刷ソフト向け
+一张图一页，原样保存	One page per picture, exact	1 枚 1 ページ、そのまま保存
+保存到	Save to	保存先
+打开	Open	開く
+更改	Change	変更
+文件名	File name	ファイル名
+点一下加进文件名	Add to the name	追加
+图片格式	Format	画像の形式
+按看到的大小存	Save at the size seen	見た目の大きさで保存
+高清屏上的图会大一倍，这样就不会	Pictures from a fine screen come out twice as large otherwise	高精細な画面では 2 倍の大きさになるのを防ぎます
+留住 HDR 屏幕上特别亮的地方	Keep what an HDR screen shows brighter than white	HDR 画面の白より明るい部分を残す
+存成 JPG 时有效，普通屏幕上看着跟平常一样	In JPG files; on other screens they look as usual	JPG で保存したときだけ。普通の画面ではいつもどおりに見えます
+存成 JPG 或 HEIC 时有效，普通屏幕上看着跟平常一样	In JPG and HEIC files; on other screens they look as usual	JPG と HEIC で保存したときだけ。普通の画面ではいつもどおりに見えます
+复制的同时也存一份	Also save what I copy	コピーしたものも保存
+一直	Always	ずっと
+ 天	 days	 日
+不限	Any	制限なし
+留着截过的图	Keep what I captured	撮った画像を残す
+只在这台电脑上；打过码的地方，原图也抹掉	On this computer only; what you covered is gone here too	このパソコンの中だけ。隠した所は元の画像からも消えます
+留多久	For how long	残す期間
+最多占多大	At most	最大の容量
+满了从最旧的删起	The oldest go first	いっぱいになると古いものから消します
+能按图里的字找	Find pictures by the words in them	画像の中の文字で探せるようにする
+每张图会在后台认一遍字	Reads each picture in the background	裏で 1 枚ずつ文字を読み取ります
+这些软件不留	Never keep these programs	残さないアプリ
+还没有图	Nothing yet	まだありません
+ 张，	 pictures, 	 枚、
+确定全部删掉	Really delete all	本当にすべて削除
+清空	Delete all	すべて削除
+现在有	In it now	いまの量
+访达里的右键菜单	In Finder's menu	Finder の右クリックメニュー
+右键图片，“服务”里有“用 Jie 取字”；脚本可以打开 jie://shot	Services: Copy text with Jie. Scripts can open jie://shot	画像を右クリックすると「サービス」に「Jie で文字をコピー」。スクリプトからは jie://shot
+加进系统的菜单	In the system's menus	システムのメニューに加える
+右键图片能取字，“打开方式”里有 Jie，网页和脚本能用 jie://shot	Copy text from picture files, Open with, and jie://shot for scripts	画像の右クリックで文字をコピー、「プログラムから開く」、スクリプト用の jie://shot
+语言	Language	言語
+外观	Appearance	外観
+浅色	Light	ライト
+深色	Dark	ダーク
+开机自动启动	Start with the computer	起動時に自動で開始
+第一次打开时的引导	The greeting from the first start	最初の案内
+再看一次	Show	もう一度見る
+录屏，再按一次录完	Record; again to finish	録画、もう一度押すと終了
+翻译一块区域	Translate an area	範囲を翻訳
+这个快捷键被别的软件占了，换一个	Taken by another program, choose another	ほかのアプリが使っています。別のキーにしてください
+要在桌面的快捷键设置里绑定命令	Bind this command in your desktop's settings:	デスクトップのショートカット設定でこのコマンドを割り当て：
+按下快捷键…	Press keys…	キーを押してください…
+未设置	None	なし
+允许	Allow	許可
+截一张试试	Take one now	撮ってみる
+去设置	Settings	設定へ
+加上 Ctrl 或 Alt，不然打字时会误触	Add Ctrl or Alt, or typing would trigger it	Ctrl か Alt も一緒に。入力中に動いてしまいます
+截	Jie	Jie
+，只在你要翻译时联网，不收集任何东西	, goes online only to translate, collects nothing	、翻訳のときだけ通信し、何も集めません
+，不联网，不收集任何东西	, never goes online, collects nothing	、通信せず、何も集めません
+截，装好了	Jie is ready	Jie の準備ができました
+三件事，看完就会用	Three things, and you know it all	三つだけ読めば使えます
+它住在屏幕顶上的菜单栏里	It lives in the menu bar at the top	画面の上のメニューバーにいます
+它住在右下角的托盘里，可能收在小箭头后面	It lives in the tray at the bottom right, maybe behind the arrow	右下のトレイにいます。小さな矢印の中かもしれません
+它住在托盘里；桌面没有托盘就用命令 jie	It lives in the tray; without one, run jie	トレイにいます。トレイがなければ jie を実行します
+按这个键，随时截图	Press this anywhere	このキーでいつでも撮影
+点右边可以换成别的	Click it to choose another	右側をクリックすると変えられます
+拖动框一块，或单击一个窗口	Drag over an area, or click a window	ドラッグで囲むか、ウィンドウをクリック
+双击或按回车就复制好了，按 F1 看全部用法	Double click or Enter copies it, F1 shows everything	ダブルクリックか Enter でコピー。F1 で使い方
+单击图标截图，右键有更多	Click the icon to capture, right click for more	アイコンをクリックで撮影、右クリックでほかの機能
+让 Jie 看屏幕	Let Jie see the screen	Jie に画面を見せる
+系统要你点一次允许，不然只能截到壁纸	macOS asks once; without it only the wallpaper is captured	一度だけ許可が必要です。ないと壁紙しか写りません
+不填就用它自己的	Empty for its own	空なら自動
+粘贴在这里	Paste it here	ここに貼り付け
+pull request=合并请求，Aurora	Aurora, build=compilation	Aurora、build=ビルド
+输入几个字来找	Type to find	入力して探す
+接口	Interface	インターフェース
+地址	Address	アドレス
+有中转时才改	Only for a relay	中継を使うときだけ変えます
+随意程度	Temperature	ゆらぎ
+0 最死板，2 最放飞	0 is strict, 2 is wild	0 は堅く、2 は自由に
+回答最长多少 token	Longest answer, in tokens	答えの最大トークン数
+附加参数	More parameters	追加のパラメーター
+JSON，会合进每次请求	JSON that goes into every request	毎回の問い合わせに加える JSON
+固定译法	Glossary	用語集
+只写原词就保持不变	A word alone stays as it is	語だけを書くとそのまま残します
+这些软件的画面不发	Never send these programs	画面を送らないアプリ
+密码管理器本来就不发	Password managers never are	パスワード管理アプリはもともと送りません
+返回	Back	戻る
+文字会交给下面的程序，由它去问；邮箱、电话、卡号、密码遮住再给	Text goes to the program below, without addresses, numbers and passwords	文字を下のプログラムに渡します。メール、電話、カード番号、パスワードは隠します
+问的是本机的模型，什么都不发出去	Asks a model on this computer; nothing leaves it	このパソコンのモデルに聞くので、外には何も送りません
+文字会发给下面的服务；邮箱、电话、卡号、密码遮住再发	Text goes to the service below, without addresses, numbers and passwords	文字を下のサービスに送ります。メール、電話、カード番号、パスワードは隠します
+没开之前什么都不发出去，只有简体和繁体能互换	Nothing leaves before this is on; only the two kinds of Chinese turn into each other	オンにするまで何も送りません。中国語の簡体字と繁体字の変換だけ使えます
+用大模型翻译	Translate with a model	AI モデルで翻訳
+译成	Into	訳す言語
+原文已经是这种语言时，译成	If it is in that already, into	原文がその言語のときは
+别的服务	Another service	ほかのサービス
+选一个	Choose one	選んでください
+服务	Service	サービス
+兼容 OpenAI 或 Claude 接口的都行	Anything that speaks like OpenAI or Claude	OpenAI か Claude と同じ形式なら使えます
+地区	Region	地域
+跟申请密钥的网站一致	Where the key comes from	キーを取ったサイトに合わせます
+macOS 26 起能用；语言在“系统设置 > 通用 > 语言与地区 > 翻译语言”里下载	From macOS 26 on; fetch languages in System Settings > General > Language & Region	macOS 26 から。言語は「システム設定 > 一般 > 言語と地域 > 翻訳言語」で入れます
+谷歌不一定许别的软件这样用它，账号有被停的可能	Google may not allow other programs to use it like this, and may suspend the account	Google が他のアプリからの利用を認めず、アカウントを止める可能性があります
+用你自己登录的账号和额度，要等几秒	With your own account and allowance; takes some seconds	ログイン中のアカウントと利用枠を使います。数秒かかります
+能用	Ready	使えます
+装好了	Installed	インストール済み
+用不了	Not available	使えません
+没找到	Not found	見つかりません
+系统自带，不联网	Part of the system, offline	システム内蔵、通信なし
+这台电脑上的程序	On this computer	このパソコンのプログラム
+存在系统自带的密码柜里	Kept in the system's own keyring	システムのキーリングに保管中
+会存进系统自带的密码柜，不写进文件	Goes into the keyring, never into a file	システムのキーリングに保管します
+密钥	Key	キー
+它自己的	Its own	自動
+模型	Model	モデル
+不想	Off	なし
+少	Low	少なめ
+中	Medium	ふつう
+多	High	多め
+想多久再译	Thinking	考える時間
+想得少就快	Less is faster	少ないほど速くなります
+更懂语境，也更慢更贵；隐私内容同样遮住	It sees what a word is for; slower and dearer, private things are covered	文脈がよく伝わりますが、遅く高くなります。個人情報は同じように隠します
+把截图也给它看	Let it see the picture	画像も見せる
+试一下	Try it	試す
+更多设置	More	詳しい設定
+这还不是完整的 JSON	This is not JSON yet	まだ正しい JSON ではありません
+系统自带，不联网	Part of the system	システム内蔵
+电脑里的程序	A program of yours	パソコンのプログラム
+电脑里没有	Not installed	未インストール
+在本机，不联网	On this computer	このパソコンの中
+能看图	sees	画像可
+列表里没有，按 Enter 就用这个名字	Not in the list; Enter takes the name as it is	一覧にありません。Enter でこの名前を使います
+正在问有哪些模型…	Asking which models there are…	モデルの一覧を問い合わせ中…
+朝霞	Dawn	朝焼け
+浅海	Shallows	浅瀬
+夜色	Night	夜
+晨雾	Mist	朝もや
+山石	Slate	岩
+新叶	Leaf	若葉
+日期	Date	日付
+时间	Time	時刻
+软件	Program	アプリ
+标题	Title	タイトル
+大小	Size	大きさ
+分文件夹	Folder	フォルダー
+国际	International	海外
+中国	China	中国
+红	Red	赤
+橙	Orange	オレンジ
+黄	Yellow	黄
+绿	Green	緑
+蓝	Blue	青
+紫	Purple	紫
+黑	Black	黒
+白	White	白
+播放	Play	再生
+时间轴	Timeline	タイムライン
+左右方向键挪动，I 剪掉前面，O 剪掉后面	Arrows move it; I cuts what lies before, O what lies after	左右キーで移動、I で前を、O で後ろを切り落とします
+宽和高	Width and height	幅と高さ
+菜单	Menu	メニュー
+剪辑	Trim a recording	録画の編集
+截好的图	The screenshot	撮った画像
+贴在屏幕上的图	Pinned picture	固定した画像
+按下	Press	押す
+，	, 	、
+选中的区域	The chosen area	選んだ範囲

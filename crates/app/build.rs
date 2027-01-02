@@ -14,6 +14,12 @@ fn main() {
     std::fs::write(&res, resources()).unwrap();
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins={}", res.display());
+        // Windows brings these in with the program, and what they need in turn. While it only
+        // waits none of them has anything to do, so they come when they are first called.
+        for lib in ["comdlg32", "winhttp", "propsys", "version", "oleaut32"] {
+            println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{lib}.dll");
+        }
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
         return;
     }
     let obj = out.join("jie.o");

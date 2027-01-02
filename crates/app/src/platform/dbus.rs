@@ -5,10 +5,10 @@ use jie_core::codec::decode_png;
 use jie_core::config::Hotkey;
 use jie_core::image::Image;
 use jie_core::input::Key;
-use jie_core::ui::tr;
+use jie_core::ui::{Taste, tr};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixStream};
 use std::time::{Duration, Instant};
@@ -277,6 +277,8 @@ pub struct Message {
     pub to: String,
     pub from: String,
     pub body: Vec<Value>,
+    /// Nothing is to be started for this.
+    pub quiet: bool,
 }
 
 impl Message {
@@ -297,10 +299,14 @@ impl Message {
         if self.answers != 0 {
             field(5, Uint(self.answers));
         }
+        let files = sig.matches('h').count() as u32;
         if !sig.is_empty() {
             field(8, Sig(sig));
         }
-        let mut out = vec![b'l', self.kind, 0, 1];
+        if files > 0 {
+            field(9, Uint(files));
+        }
+        let mut out = vec![b'l', self.kind, (self.quiet as u8) << 1, 1];
         out.extend((body.len() as u32).to_le_bytes());
         out.extend(self.serial.to_le_bytes());
         write(&mut out, &Array("(yv)".into(), fields));
@@ -346,6 +352,8 @@ pub struct Bus {
     serial: u32,
     pub name: String,
     pub waiting: VecDeque<Message>,
+    /// Open files that came along.
+    fds: VecDeque<OwnedFd>,
 }
 
 impl Bus {
@@ -353,6 +361,11 @@ impl Bus {
         let list = std::env::var("DBUS_SESSION_BUS_ADDRESS")
             .or_else(|_| std::env::var("XDG_RUNTIME_DIR").map(|d| format!("unix:path={d}/bus")))
             .map_err(|_| "no session bus")?;
+        Bus::at(&list)
+    }
+
+    /// The bus with this address.
+    pub fn at(list: &str) -> Result<Bus> {
         let sock = list
             .split(';')
             .filter_map(|a| a.strip_prefix("unix:"))
@@ -364,7 +377,7 @@ impl Bus {
             })
             .ok_or("no session bus")?;
         sock.set_read_timeout(Some(Duration::from_secs(5)))?;
-        let mut b = Bus { sock, buf: Vec::new(), serial: 0, name: String::new(), waiting: VecDeque::new() };
+        let mut b = Bus { sock, buf: Vec::new(), serial: 0, name: String::new(), waiting: VecDeque::new(), fds: VecDeque::new() };
         let who: String = unsafe { libc::getuid() }.to_string().bytes().map(|b| format!("{b:02x}")).collect();
         b.sock.write_all(format!("\0AUTH EXTERNAL {who}\r\n").as_bytes())?;
         let mut line = [0u8; 256];
@@ -372,6 +385,9 @@ impl Bus {
         if !line[..n].starts_with(b"OK") {
             return Err("the session bus refused us".into());
         }
+        // Open files may go along.
+        b.sock.write_all(b"NEGOTIATE_UNIX_FD\r\n")?;
+        let _ = b.sock.read(&mut line)?;
         b.sock.write_all(b"BEGIN\r\n")?;
         let hello = b.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", vec![], 5)?;
         b.name = hello.first().and_then(|v| v.str()).unwrap_or_default().into();
@@ -417,6 +433,10 @@ impl Bus {
     /// Ask and wait for the answer; anything else that arrives is kept for later.
     pub fn call(&mut self, to: &str, path: &str, interface: &str, member: &str, body: Vec<Value>, secs: u64) -> Result<Vec<Value>> {
         let m = Message { kind: 1, to: to.into(), path: path.into(), interface: interface.into(), member: member.into(), body, ..Message::default() };
+        self.ask(m, secs)
+    }
+
+    pub fn ask(&mut self, m: Message, secs: u64) -> Result<Vec<Value>> {
         let id = self.send(m)?;
         let end = Instant::now() + Duration::from_secs(secs);
         loop {
@@ -445,7 +465,7 @@ impl Bus {
 
     fn fill(&mut self) -> std::io::Result<()> {
         let mut d = [0u8; 8192];
-        match self.sock.read(&mut d)? {
+        match super::wire::read_fds(self.sock.as_raw_fd(), &mut d, 0, &mut self.fds)? {
             0 => Err(std::io::ErrorKind::UnexpectedEof.into()),
             n => {
                 self.buf.extend(&d[..n]);
@@ -476,36 +496,165 @@ impl Bus {
     }
 }
 
+/// How the desktop is set up to look, if it is there to answer: nothing is started for this.
+pub fn taste() -> Option<Taste> {
+    let (ours, gnome, needs) = ("org.freedesktop.appearance", "org.gnome.desktop.interface", "org.gnome.desktop.a11y.interface");
+    let m = Message {
+        kind: 1,
+        quiet: true,
+        to: PORTAL.into(),
+        path: DESK.into(),
+        interface: "org.freedesktop.portal.Settings".into(),
+        member: "ReadAll".into(),
+        body: vec![Array("s".into(), [ours, gnome, needs].map(text).to_vec())],
+        ..Message::default()
+    };
+    let all = Bus::connect().ok()?.ask(m, 1).ok()?;
+    let get = |of: &str, key: &str| all.first()?.field(of)?.field(key);
+    let num = |key: &str| get(ours, key).and_then(|v| v.int());
+    let is = |of: &str, key: &str| match get(of, key) {
+        Some(Variant(v)) => {
+            if let Bool(b) = **v {
+                Some(b)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let dark = num("color-scheme").map_or_else(|| get(gnome, "color-scheme").and_then(|v| v.str()).is_some_and(|v| v.contains("dark")), |n| n == 1);
+    let strong = num("contrast") == Some(1) || is(needs, "high-contrast") == Some(true);
+    let still = num("reduced-motion") == Some(1) || is(gnome, "enable-animations") == Some(false);
+    Some(Taste { dark, strong, colours: None, still })
+}
+
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const DESK: &str = "/org/freedesktop/portal/desktop";
 
+/// A way to the service that asks the person before a program may do something.
+struct Portal {
+    bus: Bus,
+    asked: u32,
+}
+
+impl Portal {
+    fn new() -> Result<Portal> {
+        let mut bus = Bus::connect()?;
+        let rule = "type='signal',interface='org.freedesktop.portal.Request',member='Response'";
+        bus.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", vec![text(rule)], 5)?;
+        // Newer desktops like to know who is asking; older ones have no such service.
+        let who = vec![text("io.github.eggfine.jie"), table([])];
+        let _ = bus.call(PORTAL, DESK, "org.freedesktop.host.portal.Registry", "Register", who, 2);
+        Ok(Portal { bus, asked: 0 })
+    }
+
+    /// Ask, and wait for what the person answers; the last thing said is a table.
+    fn ask(&mut self, part: &str, what: &str, mut body: Vec<Value>, mut how: Vec<(&'static str, Value)>, secs: u64) -> Result<Value> {
+        self.asked += 1;
+        how.push(("handle_token", text(format!("jie{}", self.asked))));
+        body.push(table(how));
+        let a = self.bus.call(PORTAL, DESK, part, what, body, 30)?;
+        let request = a.first().and_then(|v| v.str()).unwrap_or_default().to_string();
+        let end = Instant::now() + Duration::from_secs(secs);
+        loop {
+            let m = match self.bus.waiting.pop_front() {
+                Some(m) => m,
+                None => self.bus.receive(end)?,
+            };
+            if m.member == "Response" && m.path == request {
+                let mut all = m.body.into_iter();
+                return match all.next().and_then(|v| v.int()) {
+                    Some(0) => Ok(all.next().unwrap_or(Bool(true))),
+                    Some(2) => Err(tr("桌面没能让 Jie 看屏幕", "The desktop failed to show Jie the screen").into()),
+                    _ => Err(tr("你没让 Jie 看屏幕", "Jie was not allowed to see the screen").into()),
+                };
+            }
+        }
+    }
+}
+
+/// A screen that the desktop shows us as a stream.
+pub struct Cast {
+    /// The way to where the pictures come from, and their number there.
+    pub way: OwnedFd,
+    pub node: u32,
+    /// The pointer comes beside the pictures, not in them.
+    pub loose: bool,
+    /// Where the screen lies, in the desktop's own units.
+    pub at: Option<(i32, i32)>,
+    /// Ends the stream when it goes.
+    _portal: Portal,
+}
+
+/// Ask for a screen. The person chooses once: `token` holds what the desktop wants to hear
+/// the next time.
+pub fn cast(pointer: bool, token: &mut String) -> Result<Cast> {
+    const PART: &str = "org.freedesktop.portal.ScreenCast";
+    let mut p = Portal::new()?;
+    let none = || tr("这个桌面不让软件看着屏幕", "This desktop does not let programs watch the screen");
+    let a = p.ask(PART, "CreateSession", vec![], vec![("session_handle_token", text("jie_cast"))], 10).map_err(|_| none())?;
+    let session = a.field("session_handle").and_then(|s| s.str()).ok_or(none())?.to_string();
+    let session = || Path(session.clone());
+    let ask = vec![text(PART), text("AvailableCursorModes")];
+    let modes = p.bus.call(PORTAL, DESK, "org.freedesktop.DBus.Properties", "Get", ask, 5).ok();
+    let loose = modes.and_then(|m| m.first()?.int()).is_some_and(|m| m & 4 != 0);
+    let mode = if loose { 4 } else { 1 + pointer as u32 };
+    let mut how = vec![("types", Uint(1)), ("multiple", Bool(false)), ("cursor_mode", Uint(mode)), ("persist_mode", Uint(2))];
+    if !token.is_empty() {
+        how.push(("restore_token", text(token.clone())));
+    }
+    p.ask(PART, "SelectSources", vec![session()], how, 30)?;
+    let a = p.ask(PART, "Start", vec![session(), text("")], vec![], 180)?;
+    *token = a.field("restore_token").and_then(|t| t.str()).unwrap_or_default().into();
+    let one = a.field("streams").and_then(|s| s.items().first()).ok_or(none())?.items().to_vec();
+    let node = one.first().and_then(|n| n.int()).ok_or(none())? as u32;
+    let at = one.get(1).and_then(|t| t.field("position")).and_then(|p| match p.items() {
+        [x, y] => Some((x.int()?, y.int()?)),
+        _ => None,
+    });
+    p.bus.call(PORTAL, DESK, PART, "OpenPipeWireRemote", vec![session(), table([])], 10)?;
+    let way = p.bus.fds.pop_front().ok_or(none())?;
+    Ok(Cast { way, node, loose, at, _portal: p })
+}
+
 /// Ask the desktop's own service for a picture of everything.
 pub fn screenshot() -> Result<Image> {
-    let mut b = Bus::connect()?;
-    let rule = "type='signal',interface='org.freedesktop.portal.Request',member='Response'";
-    b.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", vec![text(rule)], 5)?;
-    let how = table([("handle_token", text("jie")), ("interactive", Bool(false)), ("modal", Bool(false))]);
-    let a = b.call(PORTAL, DESK, "org.freedesktop.portal.Screenshot", "Screenshot", vec![text(""), how], 30)?;
-    let request = a.first().and_then(|v| v.str()).unwrap_or_default().to_string();
+    let how = vec![("interactive", Bool(false)), ("modal", Bool(false))];
     // The first time the person is asked whether Jie may: leave time to read.
-    let end = Instant::now() + Duration::from_secs(90);
+    let a = Portal::new()?.ask("org.freedesktop.portal.Screenshot", "Screenshot", vec![text("")], how, 90)?;
+    let uri = a.field("uri").and_then(|u| u.str()).ok_or("no picture came back")?;
+    let path = unescape(uri.strip_prefix("file://").ok_or("no picture came back")?);
+    let img = decode_png(&std::fs::read(&path)?);
+    // Made for this one request; some desktops leave it in the pictures folder.
+    let _ = std::fs::remove_file(&path);
+    img
+}
+
+/// Let the desktop ask which program should open a file.
+pub fn open_with(f: &std::path::Path) -> Result<()> {
+    let mut b = Bus::connect()?;
+    let file = std::fs::File::open(f)?;
+    let m = Message {
+        kind: 1,
+        to: PORTAL.into(),
+        path: DESK.into(),
+        interface: "org.freedesktop.portal.OpenURI".into(),
+        member: "OpenFile".into(),
+        body: vec![text(""), Other('h', [0; 8]), table([("ask", Bool(true))])],
+        ..Message::default()
+    };
+    b.serial += 1;
+    let bytes = Message { serial: b.serial, ..m }.encode();
+    super::wire::send_fds(b.fd(), &bytes, &[file.as_raw_fd()])?;
+    let id = b.serial;
+    let end = Instant::now() + Duration::from_secs(5);
     loop {
-        let m = match b.waiting.pop_front() {
-            Some(m) => m,
-            None => b.receive(end)?,
-        };
-        if m.member != "Response" || m.path != request {
-            continue;
+        let m = b.receive(end)?;
+        match m.kind {
+            2 if m.answers == id => return Ok(()),
+            3 if m.answers == id => return Err("the desktop cannot ask".into()),
+            _ => {}
         }
-        if m.body.first().and_then(|v| v.int()) != Some(0) {
-            return Err("the desktop did not allow a screenshot".into());
-        }
-        let uri = m.body.get(1).and_then(|t| t.field("uri")).and_then(|u| u.str()).ok_or("no picture came back")?;
-        let path = unescape(uri.strip_prefix("file://").ok_or("no picture came back")?);
-        let img = decode_png(&std::fs::read(&path)?);
-        // Made for this one request; some desktops leave it in the pictures folder.
-        let _ = std::fs::remove_file(&path);
-        return img;
     }
 }
 
@@ -529,30 +678,12 @@ const KEYS: &str = "org.freedesktop.portal.GlobalShortcuts";
 
 impl Shortcuts {
     pub fn bind(keys: &[(u32, Hotkey)]) -> Result<Shortcuts> {
-        let mut b = Bus::connect()?;
-        for rule in [
-            "type='signal',interface='org.freedesktop.portal.Request',member='Response'",
-            "type='signal',interface='org.freedesktop.portal.GlobalShortcuts',member='Activated'",
-        ] {
-            b.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", vec![text(rule)], 5)?;
-        }
-        // Newer desktops like to know who is asking; older ones have no such service.
-        let who = vec![text("io.github.eggfine.jie"), table([])];
-        let _ = b.call(PORTAL, DESK, "org.freedesktop.host.portal.Registry", "Register", who, 2);
-        let how = table([("handle_token", text("jie_s")), ("session_handle_token", text("jie"))]);
-        let request = b.call(PORTAL, DESK, KEYS, "CreateSession", vec![how], 5)?;
-        let request = request.first().and_then(|v| v.str()).unwrap_or_default().to_string();
-        let end = Instant::now() + Duration::from_secs(5);
-        let session = loop {
-            let m = match b.waiting.pop_front() {
-                Some(m) => m,
-                None => b.receive(end)?,
-            };
-            if m.member == "Response" && m.path == request {
-                let s = m.body.get(1).and_then(|t| t.field("session_handle")).and_then(|s| s.str());
-                break s.ok_or("the desktop offers no shortcuts")?.to_string();
-            }
-        };
+        let mut p = Portal::new()?;
+        let rule = "type='signal',interface='org.freedesktop.portal.GlobalShortcuts',member='Activated'";
+        p.bus.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", vec![text(rule)], 5)?;
+        let a = p.ask(KEYS, "CreateSession", vec![], vec![("session_handle_token", text("jie"))], 5)?;
+        let session = a.field("session_handle").and_then(|s| s.str()).ok_or("the desktop offers no shortcuts")?.to_string();
+        let mut b = p.bus;
         let rows = keys.iter().map(|(id, h)| {
             let what = table([("description", text(describe(*id))), ("preferred_trigger", text(trigger(h)))]);
             Struct(vec![text(id.to_string()), what])
@@ -581,17 +712,20 @@ impl Shortcuts {
 }
 
 fn describe(id: u32) -> &'static str {
-    use jie_core::config::{JOBS, Job};
-    match JOBS.get(id as usize) {
-        Some(Job::PinClipboard) => tr("贴剪贴板", "Pin the clipboard"),
-        Some(Job::Scroll) => tr("长截图", "Scrolling capture"),
-        Some(Job::Ocr) => tr("识别文字", "Read text"),
-        Some(Job::Screen) => tr("截整个屏幕", "Whole screen"),
-        _ => tr("截图", "Screenshot"),
+    match id {
+        0 => tr("截图", "Screenshot"),
+        1 => tr("把剪贴板贴在屏幕上", "Pin the clipboard"),
+        2 => tr("长截图", "Scrolling capture"),
+        3 => tr("识别文字", "Read text"),
+        4 => tr("直接截整个屏幕", "Whole screen at once"),
+        5 => tr("只选窗口", "Pick a window"),
+        6 => tr("再截一次上次的区域", "The last area again"),
+        8 => tr("录屏", "Record"),
+        9 => tr("存下刚过去的一段", "Save what just happened"),
+        _ => tr("打开历史", "Open the history"),
     }
 }
 
-/// `CTRL+SHIFT+1`, the way the desktops' common specification writes shortcuts.
 fn trigger(h: &Hotkey) -> String {
     let mut s = String::new();
     for (on, name) in [(h.mods.ctrl, "CTRL+"), (h.mods.shift, "SHIFT+"), (h.mods.alt, "ALT+"), (h.meta, "LOGO+")] {
@@ -608,7 +742,7 @@ fn trigger(h: &Hotkey) -> String {
     }
 }
 
-fn unescape(s: &str) -> String {
+pub fn unescape(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;

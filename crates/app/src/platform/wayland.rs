@@ -1,11 +1,12 @@
 //! Wayland. Windows are layer surfaces where the desktop has them (Sway, Hyprland, KDE and
 //! most others) and ordinary full-screen windows where it does not (GNOME).
 
+use super::beside::Beside;
 use super::dbus::Shortcuts;
 use super::linux::{self, Clip, Hub};
 use super::wire::{Arg, Ev, Kind, Shared, Wire};
 use super::xkb::Keyboard;
-use super::{Backend, Capture, Event, Paint, Result, Role, WinId};
+use super::{Backend, Capture, Event, Paint, Result, Role, Skip, WinId};
 use crate::app::{App, Ask};
 use Arg::{F, Fd, I, S, U};
 use jie_core::canvas::Canvas;
@@ -14,7 +15,7 @@ use jie_core::config::{Hotkey, JOBS};
 use jie_core::editor::Shot;
 use jie_core::geom::{Point, Rect, pt, rect};
 use jie_core::image::Image;
-use jie_core::input::{Button, Cursor, Input};
+use jie_core::input::{Button, Cursor, Input, Key};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
@@ -88,6 +89,8 @@ struct Globals {
     /// Clipboard access without focus, when the desktop has it, else the ordinary kind.
     data: u32,
     data_free: bool,
+    /// The ordinary kind, which also carries files.
+    dnd: u32,
     xdg_out: u32,
     warper: u32,
 }
@@ -127,7 +130,7 @@ struct Wl {
     focus: u32,
     click: (Instant, Point, u8, Button),
     held: u32,
-    /// A pin being moved: the pointer's own movement counts, not where it is on the pin.
+    /// A window being moved: the pointer's own movement counts, not where it is on the window.
     pull: Option<(f64, f64)>,
     wheel: f64,
     notched: bool,
@@ -141,11 +144,56 @@ struct Wl {
     offers: HashMap<u32, Vec<String>>,
     clip: Option<(u32, Arc<Clip>)>,
     grab: Grab,
+    /// A file on its way to another program: its address, whether it was let go, and how
+    /// it ended.
+    carry: (String, bool, Option<bool>),
+    /// Of the last press of a button.
+    pressed: u32,
     /// Windows to take away at the end of the turn, when others need their focus until then.
     dying: Vec<WinId>,
     synced: Option<u32>,
+    /// For small windows, where the desktop would place ours.
+    beside: Option<Beside>,
     tray: Option<super::tray::Tray>,
     shortcuts: Option<Shortcuts>,
+    /// Memory that a capture was copied into, with what it is like.
+    #[allow(clippy::type_complexity)]
+    spare: Option<((i32, i32, i32, u32), Shared, u32)>,
+    watching: bool,
+}
+
+/// Looks at one area of the screen again and again.
+pub struct Watch {
+    x: Wl,
+    r: Rect,
+    pointer: bool,
+}
+
+pub fn watch(r: Rect, pointer: bool) -> Result<Box<dyn linux::film::Camera>> {
+    let mut x = Wl::new(Hub::new(false))?;
+    let none = x.g.screencopy == 0 && (x.g.copier == 0 || x.g.sources == 0);
+    if none || (cfg!(debug_assertions) && std::env::var_os("JIE_CAST").is_some()) {
+        let outs: Vec<_> = x.outs.iter().map(|o| ((o.at.x, o.at.y), o.px)).collect();
+        return Ok(Box::new(super::cast::watch(r, pointer, &outs)?));
+    }
+    x.watching = true;
+    Ok(Box::new(Watch { x, r, pointer }))
+}
+
+impl linux::film::Camera for Watch {
+    fn shoot(&mut self, into: &mut Vec<u32>) -> Result<()> {
+        self.x.pump(false)?;
+        let n = self.x.out_at(self.r.center());
+        let p = self.x.outs[n].px;
+        let img = self.x.shoot(n, self.pointer)?;
+        *into = if self.r == p { img.px } else { img.crop(self.r.offset(-p.x, -p.y)).px };
+        Ok(())
+    }
+
+    fn follow(&mut self, x: i32, y: i32) {
+        let p = self.x.outs[self.x.out_at(self.r.center())].px;
+        (self.r.x, self.r.y) = (x.clamp(p.x, (p.right() - self.r.w).max(p.x)), y.clamp(p.y, (p.bottom() - self.r.h).max(p.y)));
+    }
 }
 
 pub fn run(mut app: App, ask: Ask, listen: bool) -> Result<()> {
@@ -161,8 +209,10 @@ pub fn run(mut app: App, ask: Ask, listen: bool) -> Result<()> {
             break;
         }
         x.pump(false)?;
+        x.read_beside(&app);
         if x.hub.queue.is_empty() {
-            let fds = [x.w.fd(), x.tray.as_ref().map_or(-1, |t| t.fd()), x.shortcuts.as_ref().map_or(-1, |s| s.fd())];
+            let beside = x.beside.as_ref().map_or(-1, |b| b.fd());
+            let fds = [x.w.fd(), x.tray.as_ref().map_or(-1, |t| t.fd()), x.shortcuts.as_ref().map_or(-1, |s| s.fd()), beside];
             x.w.flush()?;
             let ready = x.hub.wait(&fds);
             if ready[0] {
@@ -205,6 +255,13 @@ pub fn run(mut app: App, ask: Ask, listen: bool) -> Result<()> {
     Ok(())
 }
 
+/// The keyboard as the desktop has it, letters and all.
+pub fn keyboard() -> Result<Keyboard> {
+    let mut x = Wl::new(Hub::quiet())?;
+    x.sync()?;
+    Ok(std::mem::replace(&mut x.keys, Keyboard::new()))
+}
+
 /// Hold the clipboard until somebody else copies something.
 pub fn serve(clip: Clip, ready: impl FnOnce()) -> Result<()> {
     let mut x = Wl::new(Hub::new(false))?;
@@ -218,6 +275,30 @@ pub fn serve(clip: Clip, ready: impl FnOnce()) -> Result<()> {
 }
 
 impl Wl {
+    fn read_beside(&mut self, app: &App) {
+        if let Some(b) = &mut self.beside {
+            match b.read(app) {
+                Ok(all) => self.hub.queue.extend(all),
+                Err(_) => self.beside = None,
+            }
+        }
+    }
+
+    /// The way to X, if this window is better off there.
+    fn better_beside(&mut self, role: Role) -> Option<&mut Beside> {
+        if self.g.layers.0 != 0 || !matches!(role, Role::Panel | Role::Mark | Role::Ghost | Role::Corner) {
+            return None;
+        }
+        if self.beside.is_none() && std::env::var_os("DISPLAY").is_some() {
+            self.beside = Beside::new(self.outs.iter().map(|o| o.px).collect()).ok();
+        }
+        self.beside.as_mut()
+    }
+
+    fn beside_has(&mut self, id: WinId) -> Option<&mut Beside> {
+        self.beside.as_mut().filter(|b| b.has(id))
+    }
+
     fn new(hub: Hub) -> Result<Wl> {
         let mut x = Wl {
             w: Wire::connect()?,
@@ -253,10 +334,15 @@ impl Wl {
             offers: HashMap::new(),
             clip: None,
             grab: Grab::default(),
+            carry: Default::default(),
+            pressed: 0,
             dying: Vec::new(),
             synced: None,
+            beside: None,
             tray: None,
             shortcuts: None,
+            spare: None,
+            watching: false,
         };
         let registry = x.w.object(Kind::Registry);
         x.w.send(1, 1, [U(registry)]);
@@ -426,6 +512,17 @@ impl Wl {
             }
             (Kind::Seat, 0) => {
                 let has = e.u();
+                // One that was unplugged is dead for good, even when another one comes.
+                if has & 1 == 0 && self.pointer != 0 {
+                    if self.shape != 0 {
+                        self.w.send(std::mem::take(&mut self.shape), 0, []);
+                    }
+                    self.w.send(std::mem::take(&mut self.pointer), 1, []);
+                }
+                if has & 2 == 0 && self.keyboard != 0 {
+                    self.w.send(std::mem::take(&mut self.keyboard), 0, []);
+                    (self.focus, self.repeat.2) = (0, 0);
+                }
                 if has & 1 != 0 && self.pointer == 0 {
                     self.pointer = self.w.object(Kind::Pointer);
                     self.w.send(self.seat, 0, [U(self.pointer)]);
@@ -542,9 +639,18 @@ impl Wl {
                     v.push(m);
                 }
             }
+            (Kind::Carry, 1) => {
+                let Some(fd) = self.w.take_fd() else { return Ok(()) };
+                let _ = std::fs::File::from(fd).write_all(self.carry.0.as_bytes());
+            }
+            // Some send this one after the other.
+            (Kind::Carry, 2) => self.carry.2 = self.carry.2.or(Some(false)),
+            (Kind::Carry, 3) => self.carry.1 = true,
+            (Kind::Carry, 4) => self.carry.2 = Some(true),
             (Kind::Source, op) => {
                 let (send, gone) = if self.g.data_free { (0, 1) } else { (1, 2) };
                 if op == send {
+                    let gnome = e.s().is_some_and(|k| k.contains("gnome"));
                     let Some(fd) = self.w.take_fd() else { return Ok(()) };
                     if let Some((id, clip)) = &self.clip
                         && *id == e.id
@@ -552,11 +658,11 @@ impl Wl {
                         let clip = clip.clone();
                         // The reader may be slow: never wait for it here.
                         std::thread::spawn(move || {
-                            let d: &[u8] = match &*clip {
-                                Clip::Png(d) => d,
-                                Clip::Text(t) => t.as_bytes(),
-                            };
-                            let _ = std::fs::File::from(fd).write_all(d);
+                            let _ = std::fs::File::from(fd).write_all(&match &*clip {
+                                Clip::Png(d) => std::borrow::Cow::Borrowed(d.as_slice()),
+                                Clip::Text(t) => t.as_bytes().into(),
+                                Clip::File(u) => linux::file_words(u, gnome).into(),
+                            });
                         });
                     }
                 } else if op == gone {
@@ -597,7 +703,12 @@ impl Wl {
                 let id = bind(w, Kind::Output, 2);
                 self.outs.push(Output { id, name, scale: 1, k: 1.0, ..Output::default() });
             }
-            "wl_data_device_manager" if g.data == 0 => g.data = bind(w, Kind::Quiet, 3),
+            "wl_data_device_manager" => {
+                g.dnd = bind(w, Kind::Quiet, 3);
+                if !g.data_free {
+                    g.data = g.dnd;
+                }
+            }
             _ if plain => {}
             "zwlr_layer_shell_v1" => g.layers = (bind(w, Kind::Quiet, 4), version.min(4)),
             "zwlr_screencopy_manager_v1" => g.screencopy = bind(w, Kind::Quiet, 1),
@@ -635,7 +746,7 @@ impl Wl {
             1 => {
                 e.u();
                 e.u();
-                if self.wins.get(&self.over).is_some_and(|w| w.role == Role::Pin) && self.pull.is_none() {
+                if self.wins.get(&self.over).is_some_and(|w| matches!(w.role, Role::Pin | Role::Corner)) && self.pull.is_none() {
                     self.hub.queue.push_back(Event::Leave(self.over));
                 }
             }
@@ -662,13 +773,11 @@ impl Wl {
                     return self.hub.queue.push_back(Event::Input(self.over, Input::Up { at, button, mods }));
                 }
                 self.held += 1;
+                self.pressed = self.serial;
                 let (t, p, n, b) = self.click;
                 let near = (p.x - at.x).abs() <= 4 && (p.y - at.y).abs() <= 4;
                 let clicks = if b == button && near && t.elapsed() < Duration::from_millis(400) { n + 1 } else { 1 };
                 self.click = (Instant::now(), at, clicks, button);
-                if button == Button::Left && self.g.relative != 0 && self.wins.get(&self.over).is_some_and(|w| w.role == Role::Pin) {
-                    self.pull = Some((at.x as f64, at.y as f64));
-                }
                 self.hub.queue.push_back(Event::Input(self.over, Input::Down { at, button, clicks, mods }));
             }
             4 => {
@@ -734,8 +843,14 @@ impl Wl {
                         self.hub.after(self.repeat.1.max(1) as u32, T_REPEAT);
                     }
                     self.press(code);
-                } else if self.repeat.2 == code {
-                    self.repeat.2 = 0;
+                } else {
+                    if self.repeat.2 == code {
+                        self.repeat.2 = 0;
+                    }
+                    let key = self.keys.key(code);
+                    if self.typing.is_none() && self.focus != 0 && matches!(key, Key::Space | Key::Alt) {
+                        self.hub.queue.push_back(Event::Input(self.focus, Input::Lift(key)));
+                    }
                 }
             }
             4 => {
@@ -890,10 +1005,14 @@ impl Wl {
             let keys = match role {
                 Role::Overlay | Role::Menu => 1,
                 Role::Pin | Role::Window => 2,
-                Role::Panel | Role::Mark => 0,
+                Role::Panel | Role::Mark | Role::Corner | Role::Ghost => 0,
             };
             let whole = role == Role::Overlay && r == self.outs[out].px;
-            return Ok((self.layer(surface, out, (!whole).then_some(r), keys), 0));
+            let id = self.layer(surface, out, (!whole).then_some(r), keys);
+            if role == Role::Ghost && self.g.layers.1 >= 2 && self.wins.values().any(|w| w.role == Role::Panel && w.r.intersects(&r)) {
+                self.w.send(id, 8, [U(2)]);
+            }
+            return Ok((id, 0));
         }
         if self.g.wm == 0 {
             return Err("this desktop cannot open windows".into());
@@ -1063,18 +1182,18 @@ impl Wl {
 
     // ---- pictures -----------------------------------------------------------------------------------
 
-    fn shoot(&mut self, n: usize) -> Result<Image> {
+    fn shoot(&mut self, n: usize, pointer: bool) -> Result<Image> {
         let o = self.outs[n].clone();
         self.grab = Grab { format: 0xFFFF_FFFF, ..Grab::default() };
         let mut extra = Vec::new();
         if self.g.screencopy != 0 {
             self.grab.id = self.w.object(Kind::Frame);
-            self.w.send(self.g.screencopy, 0, [U(self.grab.id), I(0), U(o.id)]);
+            self.w.send(self.g.screencopy, 0, [U(self.grab.id), I(pointer as i32), U(o.id)]);
         } else if self.g.copier != 0 && self.g.sources != 0 {
             let src = self.w.object(Kind::Quiet);
             self.w.send(self.g.sources, 0, [U(src), U(o.id)]);
             let session = self.w.object(Kind::CopySession);
-            self.w.send(self.g.copier, 0, [U(session), U(src), U(0)]);
+            self.w.send(self.g.copier, 0, [U(session), U(src), U(pointer as u32)]);
             extra = vec![(session, 1), (src, 0)];
         } else {
             return Err("no way to see the screen".into());
@@ -1087,11 +1206,22 @@ impl Wl {
             return Err("the desktop refused to show the screen".into());
         }
         let bytes = (stride * h) as usize;
-        let (mem, fd) = Shared::new(bytes)?;
-        let (pool, buf) = (self.w.object(Kind::Quiet), self.w.object(Kind::Quiet));
-        self.w.send(self.g.shm, 0, [U(pool), Fd(fd), I(bytes as i32)]);
-        self.w.send(pool, 0, [U(buf), I(0), I(w), I(h), I(stride), U(self.grab.format)]);
-        self.w.send(pool, 1, []);
+        let like = (w, h, stride, self.grab.format);
+        // Who watches the screen uses the same piece of memory again.
+        let (mem, buf) = match self.spare.take() {
+            Some((old, mem, buf)) if old == like => (mem, buf),
+            other => {
+                if let Some((_, _, buf)) = other {
+                    self.w.end(buf, 0);
+                }
+                let (mem, fd) = Shared::new(bytes)?;
+                let (pool, buf) = (self.w.object(Kind::Quiet), self.w.object(Kind::Quiet));
+                self.w.send(self.g.shm, 0, [U(pool), Fd(fd), I(bytes as i32)]);
+                self.w.send(pool, 0, [U(buf), I(0), I(w), I(h), I(stride), U(self.grab.format)]);
+                self.w.send(pool, 1, []);
+                (mem, buf)
+            }
+        };
         if extra.is_empty() {
             self.w.send(self.grab.id, 0, [U(buf)]);
             extra.push((self.grab.id, 1));
@@ -1109,8 +1239,8 @@ impl Wl {
         for (id, op) in extra {
             self.w.end(id, op);
         }
-        self.w.end(buf, 0);
         if self.grab.done != Some(true) {
+            self.w.end(buf, 0);
             return Err("the desktop could not copy the screen".into());
         }
         let convert = reader(self.grab.format).ok_or("the screen uses a colour format Jie does not know")?;
@@ -1121,6 +1251,11 @@ impl Wl {
             for (d, s) in img.row_mut(y).iter_mut().zip(line) {
                 *d = convert(*s);
             }
+        }
+        if self.watching {
+            self.spare = Some((like, mem, buf));
+        } else {
+            self.w.end(buf, 0);
         }
         Ok(upright(img, self.grab.turn.unwrap_or(o.turn)))
     }
@@ -1140,6 +1275,72 @@ impl Wl {
         Ok(self.outs.iter().map(part).collect())
     }
 
+    /// What is on the screens now.
+    fn look(&mut self) -> Result<Capture> {
+        let direct = self.g.screencopy != 0 || self.g.copier != 0;
+        let imgs = if direct { (0..self.outs.len()).map(|n| self.shoot(n, false)).collect::<Result<Vec<_>>>()? } else { self.ask_portal()? };
+        let shots = imgs.into_iter().zip(&self.outs).map(|(i, o)| {
+            let i = if (i.w, i.h) == (o.px.w, o.px.h) { i } else { i.resized(o.px.w, o.px.h) };
+            Shot::new(i, pt(o.px.x, o.px.y), o.k as f32)
+        });
+        // Wayland tells nobody where windows are. Blocks are found by looking at the picture.
+        Ok(Capture { shots: shots.collect(), wins: Vec::new(), pointer: self.at })
+    }
+
+    /// Carry a file with the pointer, which is pressed on the window `from`.
+    fn carry(&mut self, from: WinId, f: &Path, small: &Image) -> Result<bool> {
+        if self.g.dnd == 0 || self.seat == 0 {
+            return Err("this desktop cannot carry files".into());
+        }
+        let device = if self.g.data_free {
+            let d = self.w.object(Kind::Quiet);
+            self.w.send(self.g.dnd, 1, [U(d), U(self.seat)]);
+            d
+        } else {
+            self.device
+        };
+        self.carry = (format!("file://{}\r\n", linux::escape(&f.display().to_string())), false, None);
+        let source = self.w.object(Kind::Carry);
+        self.w.send(self.g.dnd, 0, [U(source)]);
+        self.w.send_with(source, 0, [S("text/uri-list")]);
+        // Copying is all it may do.
+        self.w.send(source, 2, [U(1)]);
+        let k = self.wins.get(&from).map_or(1.0, |w| self.outs[w.out.min(self.outs.len() - 1)].k);
+        let fit = (96.0 * k as f32 / small.w.max(small.h) as f32).min(1.0);
+        let img = small.resized(((small.w as f32 * fit) as i32).max(1), ((small.h as f32 * fit) as i32).max(1));
+        let (icon, view) = self.surface();
+        let buf = self.buffer(img.w, img.h)?;
+        buf.mem.px()[..img.px.len()].copy_from_slice(&img.px);
+        self.w.send(device, 0, [U(source), U(from), U(icon), U(self.pressed)]);
+        if view != 0 {
+            let s = |v: i32| I(((v as f64 / k).round() as i32).max(1));
+            self.w.send(view, 2, [s(img.w), s(img.h)]);
+        }
+        self.w.send(icon, 1, [U(buf.id), I(0), I(0)]);
+        self.w.send(icon, 9, [I(0), I(0), I(img.w), I(img.h)]);
+        self.w.send(icon, 6, []);
+        while self.carry.2.is_none() && !self.carry.1 {
+            self.pump(true)?;
+        }
+        // Let go: now the other program reads, and says when it is done.
+        let end = Instant::now() + Duration::from_secs(4);
+        while self.carry.2.is_none() && Instant::now() < end {
+            self.pump(false)?;
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        self.w.end(source, 1);
+        if view != 0 {
+            self.w.end(view, 0);
+        }
+        self.w.end(icon, 0);
+        self.w.end(buf.id, 0);
+        if self.g.data_free {
+            self.w.end(device, 2);
+        }
+        self.held = 0;
+        Ok(self.carry.2.unwrap_or(true))
+    }
+
     // ---- clipboard ------------------------------------------------------------------------------------
 
     fn own(&mut self, clip: Clip) -> Result<()> {
@@ -1150,6 +1351,7 @@ impl Wl {
         self.w.send(self.g.data, 0, [U(id)]);
         let kinds: &[&str] = match &clip {
             Clip::Png(_) => &["image/png"],
+            Clip::File(_) => &["text/uri-list", "x-special/gnome-copied-files"],
             Clip::Text(_) => &["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"],
         };
         for k in kinds {
@@ -1225,22 +1427,27 @@ fn upright(img: Image, turn: i32) -> Image {
 }
 
 impl Backend for Wl {
-    fn capture(&mut self) -> Result<Capture> {
+    fn capture(&mut self, skip: Skip) -> Result<Capture> {
         self.sync()?;
-        let direct = self.g.screencopy != 0 || self.g.copier != 0;
-        let imgs = if direct { (0..self.outs.len()).map(|n| self.shoot(n)).collect::<Result<Vec<_>>>()? } else { self.ask_portal()? };
-        let shots = imgs.into_iter().zip(&self.outs).map(|(i, o)| {
-            let i = if (i.w, i.h) == (o.px.w, o.px.h) { i } else { i.resized(o.px.w, o.px.h) };
-            Shot::new(i, pt(o.px.x, o.px.y), o.k as f32)
-        });
-        // Wayland tells nobody where windows are. Blocks are found by looking at the picture.
-        Ok(Capture { shots: shots.collect(), wins: Vec::new(), pointer: self.at })
+        let own: Vec<(WinId, f32)> = if skip.own { self.wins.iter().map(|w| (*w.0, w.1.opacity)).collect() } else { Vec::new() };
+        if !own.is_empty() {
+            own.iter().for_each(|w| self.opacity(w.0, 0.0));
+            // Until the desktop has shown it that way.
+            let end = Instant::now() + Duration::from_millis(60);
+            while Instant::now() < end {
+                self.pump(false)?;
+                std::thread::sleep(Duration::from_millis(4));
+            }
+        }
+        let c = self.look();
+        own.iter().for_each(|w| self.opacity(w.0, w.1));
+        c
     }
 
     fn grab(&mut self, r: Rect) -> Result<Image> {
         let n = self.out_at(r.center());
         let p = self.outs[n].px;
-        let img = if self.g.screencopy != 0 || self.g.copier != 0 { self.shoot(n)? } else { self.ask_portal()?.swap_remove(n) };
+        let img = if self.g.screencopy != 0 || self.g.copier != 0 { self.shoot(n, false)? } else { self.ask_portal()?.swap_remove(n) };
         Ok(img.crop(r.offset(-p.x, -p.y)))
     }
 
@@ -1254,6 +1461,12 @@ impl Backend for Wl {
     }
 
     fn open(&mut self, role: Role, r: Rect) -> Result<WinId> {
+        if let Some(b) = self.better_beside(role) {
+            return b.open(role, r);
+        }
+        if self.g.layers.0 == 0 && matches!(role, Role::Mark | Role::Ghost) {
+            return Err("this desktop has no place for it".into());
+        }
         let out = self.out_at(r.center());
         if role == Role::Overlay {
             self.sink_pins(true);
@@ -1261,7 +1474,7 @@ impl Backend for Wl {
         let (id, viewport) = self.surface();
         let parent = self.wins.iter().find(|w| w.1.role == Role::Pin && w.1.r.contains(pt(r.x, r.y))).map_or(0, |w| *w.0);
         let (shell, top) = self.attach(role, r, out, id)?;
-        if role == Role::Mark {
+        if matches!(role, Role::Mark | Role::Ghost) {
             self.no_input(id);
         }
         let w = Win {
@@ -1291,6 +1504,9 @@ impl Backend for Wl {
     }
 
     fn close(&mut self, id: WinId) {
+        if let Some(b) = self.beside_has(id) {
+            return b.close(id);
+        }
         if self.typing.is_some_and(|t| t.0 == id) {
             self.text_input(id, None);
         }
@@ -1298,6 +1514,14 @@ impl Backend for Wl {
     }
 
     fn place(&mut self, id: WinId, r: Rect) {
+        if let Some(b) = self.beside_has(id) {
+            return b.place(id, r);
+        }
+        // While a button is held some desktops say where the pointer is from where the window
+        // was, others from where it is: from now on only how far it goes counts.
+        if self.held > 0 && self.over == id && self.g.relative != 0 && self.pull.is_none() {
+            self.pull = Some((self.at.x as f64, self.at.y as f64));
+        }
         let out = self.out_at(r.center());
         let Some(w) = self.wins.get_mut(&id) else { return };
         let resized = (w.r.w, w.r.h) != (r.w, r.h);
@@ -1341,6 +1565,9 @@ impl Backend for Wl {
     }
 
     fn paint(&mut self, id: WinId, areas: &[Rect], f: Paint) {
+        if let Some(b) = self.beside_has(id) {
+            return b.paint(id, areas, f);
+        }
         let Some(w) = self.wins.get_mut(&id) else { return };
         let rad = 10.0 * self.outs[w.out.min(self.outs.len() - 1)].k as f32;
         let (bw, bh) = (w.r.w.max(1), w.r.h.max(1));
@@ -1354,7 +1581,7 @@ impl Backend for Wl {
             c.clip = a;
             f(&mut c);
             let a = a.offset(-w.r.x, -w.r.y);
-            if matches!(w.role, Role::Menu | Role::Panel | Role::Window) {
+            if matches!(w.role, Role::Menu | Role::Panel | Role::Window | Role::Corner) {
                 linux::round_corners(&mut w.px, bw, bh, rad, a);
             }
             w.fresh.push(a);
@@ -1366,6 +1593,9 @@ impl Backend for Wl {
     }
 
     fn cursor(&mut self, id: WinId, c: Cursor) {
+        if let Some(b) = self.beside_has(id) {
+            return b.cursor(id, c);
+        }
         let new = self.wins.get_mut(&id).is_some_and(|w| std::mem::replace(&mut w.cursor, c) != c);
         if new && id == self.over {
             self.shape(c);
@@ -1380,7 +1610,20 @@ impl Backend for Wl {
         }
     }
 
+    fn focus(&mut self, id: WinId, on: bool) {
+        if let Some(b) = self.beside_has(id) {
+            return b.focus(id, on);
+        }
+        if let Some(shell) = self.wins.get(&id).map(|w| w.shell).filter(|_| self.g.layers.0 != 0) {
+            self.w.send(shell, 4, [U(on as u32)]);
+            self.w.send(id, 6, []);
+        }
+    }
+
     fn opacity(&mut self, id: WinId, a: f32) {
+        if let Some(b) = self.beside_has(id) {
+            return b.opacity(id, a);
+        }
         if let Some(w) = self.wins.get_mut(&id) {
             w.opacity = a;
             let all = rect(0, 0, w.r.w, w.r.h);
@@ -1391,6 +1634,9 @@ impl Backend for Wl {
     }
 
     fn click_through(&mut self, id: WinId, on: bool) {
+        if let Some(b) = self.beside_has(id) {
+            return b.click_through(id, on);
+        }
         if on {
             self.no_input(id);
         } else {
@@ -1434,6 +1680,10 @@ impl Backend for Wl {
         self.own(Clip::Text(s.into()))
     }
 
+    fn copy_file(&mut self, f: &Path) -> Result<()> {
+        self.own(linux::file_clip(f))
+    }
+
     fn paste_text(&mut self) -> Option<String> {
         match self.clip.as_ref().map(|c| &*c.1) {
             Some(Clip::Text(t)) => Some(t.clone()),
@@ -1450,14 +1700,14 @@ impl Backend for Wl {
         }
     }
 
-    fn scroll(&mut self, at: Point, steps: i32) -> bool {
+    fn scroll(&mut self, at: Point, steps: i32, sideways: bool) -> bool {
         if self.vpointer == 0 {
             return false;
         }
         self.warp(at);
         let (v, t) = (self.vpointer, self.now());
         self.w.send(v, 5, [U(0)]);
-        self.w.send(v, 7, [U(t), U(0), F(15.0 * steps as f64), I(steps)]);
+        self.w.send(v, 7, [U(t), U(sideways as u32), F(15.0 * steps as f64), I(steps)]);
         self.w.send(v, 4, []);
         self.w.flush().is_ok()
     }
@@ -1476,8 +1726,36 @@ impl Backend for Wl {
         linux::ask_path(p, true)
     }
 
+    fn ask_picture(&mut self) -> Option<PathBuf> {
+        let _ = self.turn_end();
+        linux::ask_picture()
+    }
+
     fn open_link(&mut self, url: &str) {
         linux::open_link(url);
+    }
+
+    fn open_file(&mut self, f: &Path) {
+        linux::open_link(&f.display().to_string());
+    }
+
+    fn drag_out(&mut self, id: WinId, f: &Path, small: &Image) -> bool {
+        if let Some(b) = self.beside_has(id) {
+            return b.drag_out(id, f, small);
+        }
+        self.carry(id, f, small).unwrap_or(false)
+    }
+
+    fn share(&mut self, _: WinId, f: &Path) {
+        linux::share(f);
+    }
+
+    fn wallpaper(&mut self) -> Option<PathBuf> {
+        linux::wallpaper()
+    }
+
+    fn file_menu(&mut self, on: bool) -> Result<()> {
+        linux::file_menu(on)
     }
 
     fn hotkeys(&mut self, keys: &[(u32, Hotkey)]) -> Vec<u32> {
@@ -1506,6 +1784,12 @@ impl Backend for Wl {
         self.tray = on.then(super::tray::Tray::new).flatten();
     }
 
+    fn filming(&mut self, clock: Option<&str>, keeps: bool) {
+        if let Some(t) = &mut self.tray {
+            t.filming(clock, keeps);
+        }
+    }
+
     fn autostart(&mut self, on: bool) -> Result<()> {
         linux::autostart(on)
     }
@@ -1518,7 +1802,25 @@ impl Backend for Wl {
         self.hub.waker()
     }
 
+    fn reader(&mut self) -> bool {
+        self.hub.reader().is_some()
+    }
+
+    fn describe(&mut self, all: Vec<super::Spoken>) {
+        if let Some(r) = self.hub.reader() {
+            r.describe(all);
+        }
+    }
+
+    fn announce(&mut self, words: &str) {
+        if let Some(r) = self.hub.reader() {
+            r.announce(words);
+        }
+    }
+
     fn rest(&mut self) {
+        self.hub.rest();
+        self.beside.take_if(|b| b.is_empty());
         linux::rest();
     }
 

@@ -1,16 +1,23 @@
 name: try on real machines
 on:
   push:
-    branches: [real-machines]
+    branches: [real-machines, batch-1, batch-2, batch-3, batch-4]
 concurrency:
-  group: try
+  group: try-${{ github.ref_name }}
   cancel-in-progress: true
 permissions:
   contents: read
 jobs:
-  mac:
-    runs-on: macos-latest
-    timeout-minutes: 6
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: swiftc -o mark ci/mark.swift && ./mark && . ci/hands.sh && pic /tmp/mark.png mark
+      - uses: actions/cache@v4
+        with:
+          path: target
+          key: win-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: win-${{ hashFiles('Cargo.lock') }}
+      - run: cargo build --release --config profile.release.debug-assertions=true
+      - run: powershell -ExecutionPolicy Bypass -File ci/try-windows.ps1
+        if: always() && github.ref_name == 'real-machines'

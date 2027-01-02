@@ -1,0 +1,9 @@
+# Stands in for the crate of this name that the reader of QR codes asks for. That one brings
+# two multiplication tables of 64 KB each; a code is read just as fast without them.
+[package]
+name = "g2p"
+version = "1.2.3"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false

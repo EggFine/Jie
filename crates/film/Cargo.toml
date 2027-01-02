@@ -1,0 +1,10 @@
+[package]
+name = "jie-film"
+description = "Moving pictures and sound for Jie: files, encoders and editing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+jie-core = { path = "../core" }
