@@ -18,6 +18,8 @@ pub struct Filming {
     about: About,
     /// The window that is recorded, and where the area begins in it.
     window: Option<(u64, Point)>,
+    /// When it was seen moving, while the frame is out of the way for that.
+    moving: Option<Instant>,
     marks: Vec<WinId>,
     bar: Option<(WinId, Rect)>,
     /// Where the bar was pulled to, by its middle, and what is being pulled.
@@ -104,13 +106,13 @@ impl App {
             drawing: None,
             hover: None,
         };
-        let window =
-            window.filter(|w| w.rect == area || (w.rect.grow(1).contains(pt(area.x, area.y)) && w.rect.w - area.w < 2 && w.rect.h - area.h < 2));
+        let window = window.filter(|w| area.intersect(&w.rect.grow(1)) == area);
         let mut f = Filming {
             number: 0,
             area,
             about,
             window: window.map(|w| (w.id, pt(area.x - w.rect.x, area.y - w.rect.y))),
+            moving: None,
             marks: Vec::new(),
             bar: None,
             spot: None,
@@ -803,13 +805,20 @@ impl App {
         let Some((id, off)) = f.window else { return };
         let Some(r) = b.window(id) else { return };
         let to = pt(r.x + off.x, r.y + off.y);
-        if to == pt(f.area.x, f.area.y) {
+        let still = to == pt(f.area.x, f.area.y);
+        if still && f.moving.is_none_or(|m| m.elapsed() < Duration::from_millis(200)) {
             return;
         }
         let d = to - pt(f.area.x, f.area.y);
         f.area = f.area.offset(d.x, d.y);
+        // Where the frame cannot be left out of the picture, it must not lag into it.
+        let away = !still && f.marks.iter().any(|m| !b.leave_out(*m));
+        f.moving = away.then(Instant::now);
         for (m, r) in f.marks.iter().zip(strips(f.area, (3.0 * f.view.scale) as i32)) {
-            b.place(*m, r);
+            b.place(*m, if away { r.offset(-20_000, 0) } else { r });
+        }
+        if still {
+            return;
         }
         if let Some((_, r, ..)) = &mut f.count {
             *r = r.offset(d.x, d.y);
@@ -852,10 +861,11 @@ impl App {
                 self.replay = Some(Replay { number, child, to, about: About::default(), size });
                 self.show_clock(b);
                 let key = self.config.keys[JOBS.iter().position(|j| *j == Job::Replay).unwrap_or(0)].map(|k| k.show());
-                let how = key.unwrap_or_else(|| tr("托盘菜单", "the tray menu").into());
                 let text = if tr("zh", "") == "zh" {
-                    format!("一直留着最近 {secs} 秒，用 {how} 存下来")
+                    let how = key.map_or("从托盘菜单".into(), |k| format!("按 {k} "));
+                    format!("一直留着最近 {secs} 秒，{how}存下来")
                 } else {
+                    let how = key.unwrap_or_else(|| "the tray menu".into());
                     format!("The last {secs} seconds are kept; {how} saves them")
                 };
                 self.tell(b, Icon::Film, &text);

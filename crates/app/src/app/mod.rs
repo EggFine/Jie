@@ -821,7 +821,7 @@ impl App {
                 self.begin_scroll(b, area, about);
             }
             Action::Record => {
-                let (area, about, window) = (s.editor.selection(), about(&s.editor), s.editor.subject().cloned());
+                let (area, about, window) = (s.editor.selection(), about(&s.editor), s.editor.followed().cloned());
                 self.close_session(b);
                 self.begin_film(b, area, about, window);
             }

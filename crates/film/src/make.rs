@@ -17,6 +17,10 @@ use std::path::Path;
 pub trait Kit {
     fn show(&self, t: &Track) -> Result<Box<dyn Show>>;
     fn pack(&self, size: (usize, usize), fps: u32, hevc: bool, rate: Rate) -> Result<Box<dyn Pack>>;
+    /// HEVC with see-through parts.
+    fn clear(&self, _: (usize, usize), _: u32, _: Rate) -> Result<Box<dyn Pack>> {
+        Err("only Macs make such films".into())
+    }
     fn play(&self, t: &Track) -> Result<Box<dyn Play>>;
     fn press(&self) -> Result<Box<dyn Press>>;
 }
@@ -28,6 +32,8 @@ pub enum Kind {
     },
     /// For editing programs, with see-through parts.
     Mov,
+    /// HEVC with see-through parts.
+    Clear,
     Reel(reel::Kind),
     /// Only what is heard.
     Sound,
@@ -347,14 +353,14 @@ pub fn make(film: &mut Film, c: &Cut, kit: &dyn Kit, dress: Dress, to: &Path, te
             _ => Ok(true),
         };
     };
-    let sound = if film.tracks.len() > 1 && matches!(c.kind, Kind::Film { .. }) { 128_000.0 } else { 0.0 };
+    let sound = if film.tracks.len() > 1 && matches!(c.kind, Kind::Film { .. } | Kind::Clear) { 128_000.0 } else { 0.0 };
     let mut room = (most as f32 * 8.0 * 0.95 / secs - sound).max(20_000.0);
     for round in 0..7 {
         match try_out(film, &c, kit, dress, to, tell, picture, (pic, scale), rate, fps)? {
             End::Done => return Ok(true),
             End::Stopped => return Ok(false),
             End::Large(k) => match c.kind {
-                Kind::Film { .. } => {
+                Kind::Film { .. } | Kind::Clear => {
                     // Fewer bits first. Below some number of them a smaller picture looks better.
                     if let Rate::Bits(_) = rate {
                         room *= 0.9 / k;
@@ -473,6 +479,7 @@ fn try_out(
     let clear = frame.as_ref().is_some_and(|f| f.clear);
     let mut into = match c.kind {
         Kind::Film { hevc } => Into::Film(kit.pack(size, fps, hevc, rate)?),
+        Kind::Clear => Into::Film(kit.clear(size, fps, rate)?),
         Kind::Reel(k) => Into::Reel(Box::new(Reel::new(File::create(to)?, k, size.0, size.1, clear)?)),
         _ => Into::Mov(clear),
     };
@@ -527,8 +534,9 @@ fn try_out(
             if let Into::Reel(r) = &into {
                 bytes = r.size();
             }
-            // The first picture is whole, and later ones may be only what changes.
-            if head == 0 {
+            // The first picture is whole, and later ones may be only what changes. A reel waits
+            // for the next one, and has little more than its name until then.
+            if head == 0 && bytes > 100 {
                 head = bytes;
             }
             // No need to go to the end when it will be far too large.
@@ -538,7 +546,7 @@ fn try_out(
             let now = (done * 100.0) as u32;
             if now != told {
                 told = now;
-                let whole = if now < 2 { 0 } else { head + (bytes.saturating_sub(head) as f32 / done.max(0.01)) as u64 };
+                let whole = if now < 2 || head == 0 { 0 } else { head + (bytes.saturating_sub(head) as f32 / done.max(0.01)) as u64 };
                 if !tell(now, whole) {
                     return Ok(End::Stopped);
                 }
@@ -558,7 +566,7 @@ fn try_out(
                 if let Some(t) = t.filter(|_| !samples.is_empty()) {
                     let mut tracks = vec![t];
                     tracks.extend(line.as_ref().and_then(|l| l.press.track()));
-                    writer = Some(Writer::new(File::create(to)?, tracks, c.kind == Kind::Mov)?);
+                    writer = Some(Writer::new(File::create(to)?, tracks, matches!(c.kind, Kind::Mov | Kind::Clear))?);
                 }
             }
             if let Some(f) = &mut writer {

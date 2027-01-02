@@ -153,8 +153,9 @@ pub fn serve(words: &[&str]) -> Result<()> {
     let mut go = || -> Result<()> {
         // Sound first: it takes longer to begin, and what comes too early is left out.
         let mut sounds = Vec::new();
+        let beeps = cfg!(debug_assertions) && std::env::var_os("JIE_TONE").is_some();
         for (on, name, mic) in [(spec.system, "system", false), (spec.mic, "mic", true)] {
-            if !on {
+            if !on || beeps {
                 continue;
             }
             match film::ear(mic) {
@@ -169,7 +170,7 @@ pub fn serve(words: &[&str]) -> Result<()> {
             sounds.insert(0, ("mix", None, film::press()?));
         }
         #[cfg(debug_assertions)]
-        if std::env::var_os("JIE_TONE").is_some() {
+        if beeps {
             let whole = Box::new(take::Lossless::new());
             sounds = vec![("system", Some(tone()), film::press()?), ("mic", Some(tone()), whole)];
         }

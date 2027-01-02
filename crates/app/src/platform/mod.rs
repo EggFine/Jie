@@ -71,6 +71,10 @@ impl make::Kit for Lent {
     fn pack(&self, size: (usize, usize), fps: u32, hevc: bool, rate: Rate) -> Result<Box<dyn Pack>> {
         film::pack(size, fps, hevc, rate)
     }
+    #[cfg(target_os = "macos")]
+    fn clear(&self, size: (usize, usize), fps: u32, rate: Rate) -> Result<Box<dyn Pack>> {
+        film::clear(size, fps, rate)
+    }
     fn play(&self, _: &Track) -> Result<Box<dyn Play>> {
         film::play()
     }

@@ -28,6 +28,10 @@ pub fn outs() -> Vec<Out> {
     OUTS.into_iter()
         .filter(|o| match o {
             Out::Hevc => film::pack((640, 360), 30, true, jie_film::cut::Rate::Good).is_ok(),
+            #[cfg(target_os = "macos")]
+            Out::Clear => film::clear((640, 360), 30, jie_film::cut::Rate::Good).is_ok(),
+            #[cfg(not(target_os = "macos"))]
+            Out::Clear => false,
             Out::M4a => known,
             _ => true,
         })
@@ -431,6 +435,7 @@ pub fn make(file: &str, to: &str, order: &[&str]) -> Result<()> {
         Out::Mp4 => Kind::Film { hevc: false },
         Out::Hevc => Kind::Film { hevc: true },
         Out::Mov => Kind::Mov,
+        Out::Clear => Kind::Clear,
         Out::Gif => Kind::Reel(reel::Kind::Gif),
         Out::Webp => Kind::Reel(reel::Kind::Webp),
         Out::Apng => Kind::Reel(reel::Kind::Png),

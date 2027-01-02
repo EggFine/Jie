@@ -184,6 +184,14 @@ unsafe extern "C" fn encoded(to: *mut c_void, _: *mut c_void, status: i32, _: u3
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Form {
+    H264,
+    Hevc,
+    /// HEVC with see-through parts.
+    Clear,
+}
+
 struct Coder {
     s: Session,
     ready: Box<Ready>,
@@ -193,7 +201,7 @@ struct Coder {
 }
 
 impl Coder {
-    fn new((w, h): (i32, i32), fps: u32, hevc: bool, live: bool, rate: Rate) -> Result<Coder> {
+    fn new((w, h): (i32, i32), fps: u32, kind: Form, live: bool, rate: Rate) -> Result<Coder> {
         unsafe {
             let create = get!(VIDEO, c"VTCompressionSessionCreate", Create);
             let set = get!(VIDEO, c"VTSessionSetProperty", Set);
@@ -201,7 +209,12 @@ impl Coder {
             let finish = get!(VIDEO, c"VTCompressionSessionCompleteFrames", Finish);
             let ready: Box<Ready> = Box::default();
             let mut s = null_mut();
-            let kind = u32::from_be_bytes(if hevc { *b"hvc1" } else { *b"avc1" });
+            let hevc = kind != Form::H264;
+            let kind = u32::from_be_bytes(match kind {
+                Form::H264 => *b"avc1",
+                Form::Hevc => *b"hvc1",
+                Form::Clear => *b"muxa",
+            });
             let to: *const Ready = &*ready;
             let r = create(null(), w, h, kind, null(), null(), null(), encoded, to.cast_mut().cast(), &mut s);
             if r != 0 || s.is_null() {
@@ -272,14 +285,14 @@ fn unwrap(s: &CMSampleBuffer, hevc: bool) -> Option<(Kept, Option<Vec<u8>>)> {
 /// Pictures on their way into a file.
 struct Out {
     enc: Coder,
-    hevc: bool,
+    kind: Form,
     size: (u32, u32),
     setup: Option<Vec<u8>>,
 }
 
 impl Out {
-    fn new(size: (u32, u32), fps: u32, hevc: bool, live: bool, rate: Rate) -> Result<Out> {
-        Ok(Out { enc: Coder::new((size.0 as i32, size.1 as i32), fps, hevc, live, rate)?, hevc, size, setup: None })
+    fn new(size: (u32, u32), fps: u32, kind: Form, live: bool, rate: Rate) -> Result<Out> {
+        Ok(Out { enc: Coder::new((size.0 as i32, size.1 as i32), fps, kind, live, rate)?, kind, size, setup: None })
     }
 
     fn put(&mut self, pic: &CFType, at: u64, key: bool, out: &mut Vec<Kept>) -> Result<()> {
@@ -290,7 +303,7 @@ impl Out {
 
     fn wrap(&mut self, out: &mut Vec<Kept>) {
         for s in std::mem::take(&mut *self.enc.ready.lock().unwrap()) {
-            let Some((k, setup)) = unwrap(&s.0, self.hevc) else { continue };
+            let Some((k, setup)) = unwrap(&s.0, self.kind != Form::H264) else { continue };
             if self.setup.is_none() {
                 self.setup = setup;
             }
@@ -301,7 +314,8 @@ impl Out {
 
 impl Pack for Out {
     fn pack(&mut self, px: &[u32], at: u64, out: &mut Vec<Kept>) -> Result<()> {
-        let pic = picture(px, self.size.0 as usize, self.size.1 as usize)?;
+        let (w, h) = (self.size.0 as usize, self.size.1 as usize);
+        let pic = if self.kind == Form::Clear { see_through(px, w, h)? } else { picture(px, w, h)? };
         self.put(&pic, at, false, out)
     }
 
@@ -312,13 +326,18 @@ impl Pack for Out {
     }
 
     fn track(&self) -> Option<Track> {
-        let codec = if self.hevc { Codec::Hevc } else { Codec::H264 };
+        let codec = if self.kind == Form::H264 { Codec::H264 } else { Codec::Hevc };
         Some(Track { codec, setup: self.setup.clone()?, rate: TICKS, size: self.size, name: "Picture" })
     }
 }
 
+pub fn clear((w, h): (usize, usize), fps: u32, rate: Rate) -> Result<Box<dyn Pack>> {
+    Ok(Box::new(Out::new((w as u32, h as u32), fps, Form::Clear, false, rate)?))
+}
+
 pub fn pack((w, h): (usize, usize), fps: u32, hevc: bool, rate: Rate) -> Result<Box<dyn Pack>> {
-    Ok(Box::new(Out::new((w as u32, h as u32), fps, hevc, false, rate)?))
+    let kind = if hevc { Form::Hevc } else { Form::H264 };
+    Ok(Box::new(Out::new((w as u32, h as u32), fps, kind, false, rate)?))
 }
 
 // ---- pictures as the system holds them -------------------------------------------------------
@@ -347,17 +366,15 @@ fn planes<T>(pic: &CFType, reading: bool, f: impl FnOnce([(*mut u8, usize); 2]) 
 
 const NV12: [u8; 4] = *b"420v";
 
-/// Turned into the colours of film here: the system would choose by the size which way.
-fn picture(px: &[u32], w: usize, h: usize) -> Result<CFRetained<CFType>> {
+/// Room for a picture in these dots, with the colours of HD television.
+fn blank(w: usize, h: usize, dots: [u8; 4]) -> Result<CFRetained<CFType>> {
     type New = unsafe extern "C" fn(*const c_void, usize, usize, u32, *const c_void, *mut *mut CFType) -> i32;
     type Attach = unsafe extern "C" fn(*const CFType, *const CFString, *const CFString, u32);
-    let mut from = Planes::new(w, h);
-    from.fill(px, w, h);
     let mut p = null_mut();
     unsafe {
         let new = get!(PIXELS, c"CVPixelBufferCreate", New);
         let attach = get!(PIXELS, c"CVBufferSetAttachment", Attach);
-        new(null(), w, h, u32::from_be_bytes(NV12), null(), &mut p);
+        new(null(), w, h, u32::from_be_bytes(dots), null(), &mut p);
         let pic = CFRetained::from_raw(NonNull::new(p).ok_or("no room for a picture")?);
         for (key, what) in [
             (c"kCVImageBufferColorPrimariesKey", c"kCVImageBufferColorPrimaries_ITU_R_709_2"),
@@ -366,6 +383,36 @@ fn picture(px: &[u32], w: usize, h: usize) -> Result<CFRetained<CFType>> {
         ] {
             attach(&*pic, word(PIXELS, key)?, word(PIXELS, what)?, 1);
         }
+        Ok(pic)
+    }
+}
+
+/// As it is, with what can be seen through.
+fn see_through(px: &[u32], w: usize, h: usize) -> Result<CFRetained<CFType>> {
+    type All<T> = unsafe extern "C" fn(*const CFType) -> T;
+    let pic = blank(w, h, *b"BGRA")?;
+    unsafe {
+        let (lock, unlock) = (get!(PIXELS, c"CVPixelBufferLockBaseAddress", Lock), get!(PIXELS, c"CVPixelBufferUnlockBaseAddress", Lock));
+        let base = get!(PIXELS, c"CVPixelBufferGetBaseAddress", All<*mut u8>);
+        let wide = get!(PIXELS, c"CVPixelBufferGetBytesPerRow", All<usize>);
+        if lock(&*pic, 0) != 0 {
+            return Err("a picture out of reach".into());
+        }
+        let (to, wide) = (base(&*pic), wide(&*pic));
+        for (y, row) in px.chunks_exact(w).enumerate() {
+            std::ptr::copy_nonoverlapping(row.as_ptr().cast(), to.add(y * wide), w * 4);
+        }
+        unlock(&*pic, 0);
+    }
+    Ok(pic)
+}
+
+/// Turned into the colours of film here: the system would choose by the size which way.
+fn picture(px: &[u32], w: usize, h: usize) -> Result<CFRetained<CFType>> {
+    let mut from = Planes::new(w, h);
+    from.fill(px, w, h);
+    let pic = blank(w, h, NV12)?;
+    unsafe {
         planes(&pic, false, |[(y, wide), (c, half)]| {
             for (r, row) in from.p[0].chunks_exact(w).enumerate() {
                 std::ptr::copy_nonoverlapping(row.as_ptr(), y.add(r * wide), w);
@@ -534,7 +581,7 @@ pub fn eye(s: &Spec, r: Rect) -> Result<Box<dyn Eye>> {
         let from = (d.px.x as f64, d.px.y as f64, d.scale);
         c.setSourceRect(part(r.x, r.y, r, from));
         let seen: Arc<(Mutex<Seen>, Condvar)> = Arc::default();
-        let out = Out::new((r.w as u32, r.h as u32), s.fps, s.hevc, true, Rate::Good)?;
+        let out = Out::new((r.w as u32, r.h as u32), s.fps, if s.hevc { Form::Hevc } else { Form::H264 }, true, Rate::Good)?;
         let stream = stream(&filter, c, seen.clone(), None)?;
         return Ok(Box::new(Watch { seen, stream, now: None, out, from }));
     }

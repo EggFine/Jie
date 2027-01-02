@@ -17,6 +17,8 @@ pub enum Out {
     Mp4,
     Hevc,
     Mov,
+    /// Like HEVC, and see-through: only Macs make it.
+    Clear,
     Gif,
     Webp,
     Apng,
@@ -24,13 +26,13 @@ pub enum Out {
     Wav,
 }
 
-pub const OUTS: [Out; 8] = [Out::Mp4, Out::Hevc, Out::Mov, Out::Gif, Out::Webp, Out::Apng, Out::M4a, Out::Wav];
+pub const OUTS: [Out; 9] = [Out::Mp4, Out::Hevc, Out::Mov, Out::Clear, Out::Gif, Out::Webp, Out::Apng, Out::M4a, Out::Wav];
 
 impl Out {
     pub fn ext(self) -> &'static str {
         match self {
             Out::Mp4 | Out::Hevc => "mp4",
-            Out::Mov => "mov",
+            Out::Mov | Out::Clear => "mov",
             Out::Gif => "gif",
             Out::Webp => "webp",
             Out::Apng => "png",
@@ -43,6 +45,7 @@ impl Out {
         match self {
             Out::Hevc => "hevc",
             Out::Apng => "apng",
+            Out::Clear => "clear",
             o => o.ext(),
         }
     }
@@ -56,6 +59,7 @@ impl Out {
             Out::Mp4 => "MP4",
             Out::Hevc => "HEVC",
             Out::Mov => "MOV",
+            Out::Clear => tr("透明 HEVC", "Clear HEVC"),
             Out::Gif => "GIF",
             Out::Webp => "WebP",
             Out::Apng => "APNG",
@@ -71,6 +75,10 @@ impl Out {
                 tr("画面动得多时比 MP4 小，旧电脑和网页可能放不了", "Smaller than MP4 where much moves; old computers and web pages may not play it")
             }
             Out::Mov => tr("给剪辑软件用，画质最好，背景可以透明，文件很大", "For editing programs: best picture, can be see-through, very large"),
+            Out::Clear => tr(
+                "背景可以透明，比 MOV 小得多，苹果的设备和浏览器能放",
+                "Can be see-through, much smaller than MOV, for Apple's devices and browser",
+            ),
             Out::Gif => tr("到处都能贴的动图，颜色少，没有声音", "Goes everywhere, few colours, no sound"),
             Out::Webp => tr("动图，清楚又小，背景可以透明，没有声音", "Moving picture, sharp and small, can be see-through, no sound"),
             Out::Apng => tr("动图，一点不损失，背景可以透明，没有声音", "Moving picture without any loss, can be see-through, no sound"),
