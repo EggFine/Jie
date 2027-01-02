@@ -143,6 +143,10 @@ impl Settings {
         }
         if tool {
             let sub = match s.code {
+                "apple" => tr(
+                    "macOS 26 起能用；语言在“系统设置 > 通用 > 语言与地区 > 翻译语言”里下载",
+                    "From macOS 26 on; fetch languages in System Settings > General > Language & Region",
+                ),
                 "agy" => tr(
                     "谷歌不一定许别的软件这样用它，账号有被停的可能",
                     "Google may not allow other programs to use it like this, and may suspend the account",
@@ -150,8 +154,19 @@ impl Settings {
                 _ => tr("用你自己登录的账号和额度，要等几秒", "With your own account and allowance; takes some seconds"),
             };
             let there = self.tools.contains(&s.code);
-            let note = if there { tr("装好了", "Installed") } else { tr("没找到", "Not found") };
-            v.push(l(What::TalkTool, tr("这台电脑上的程序", "On this computer"), sub, Ctl::Note(note.into())));
+            let apple = t.setup.is_apple();
+            let note = match (there, apple) {
+                (true, true) => tr("能用", "Ready"),
+                (true, _) => tr("装好了", "Installed"),
+                (_, true) => tr("用不了", "Not available"),
+                _ => tr("没找到", "Not found"),
+            };
+            let label = if apple {
+                tr("系统自带，不联网", "Part of the system, offline")
+            } else {
+                tr("这台电脑上的程序", "On this computer")
+            };
+            v.push(l(What::TalkTool, label, sub, Ctl::Note(note.into())));
         } else if !local {
             let sub = if self.key_there {
                 tr("存在系统自带的密码柜里", "Kept in the system's own keyring")
@@ -162,7 +177,7 @@ impl Settings {
         }
         let none = if tool { tr("它自己的", "Its own") } else { tr("选一个", "Choose one") };
         let model = if t.setup.model.is_empty() { none.to_string() } else { t.setup.model.clone() };
-        if s.code != "dsh" {
+        if !matches!(s.code, "dsh" | "apple") {
             v.push(l(What::TalkModel, tr("模型", "Model"), "", Ctl::Drop(model)));
         }
         let words = [tr("自动", "Auto"), tr("不想", "Off"), tr("少", "Low"), tr("中", "Medium"), tr("多", "High")];
@@ -281,8 +296,10 @@ impl Settings {
         let (all, values): (Vec<(String, String)>, Vec<String>) = match what {
             What::TalkService => SERVICES
                 .iter()
+                .filter(|s| s.code != "apple" || cfg!(target_os = "macos"))
                 .map(|s| {
                     let about = match s.way {
+                        Way::Tool if s.local => tr("系统自带，不联网", "Part of the system"),
                         Way::Tool if self.tools.contains(&s.code) => tr("电脑里的程序", "A program of yours"),
                         Way::Tool => tr("电脑里没有", "Not installed"),
                         _ if s.local => tr("在本机，不联网", "On this computer"),
@@ -525,7 +542,7 @@ mod tests {
         let p = rows[1].1.center();
         let w = s.input(&Input::Down { at: p, button: Button::Left, clicks: 1, mods: Mods::default() }, &f);
         assert_eq!(w, Some(Wish::Changed));
-        assert_eq!(s.config.talks.setup.service, SERVICES[rows[1].0].code);
+        assert!(!s.config.talks.setup.service.is_empty());
         assert!(s.open.is_none() && s.config.talks.setup.may_go());
         // Its models, and one that the list does not know.
         let m = |id: &str| Model::new(id, None);

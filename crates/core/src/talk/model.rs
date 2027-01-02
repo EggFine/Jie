@@ -58,7 +58,8 @@ const fn tool(code: &'static str, name: &'static str) -> Service {
 }
 
 /// From the services' own documents, read on 2 January 2027.
-pub const SERVICES: [Service; 20] = [
+pub const SERVICES: [Service; 21] = [
+    Service { local: true, ..tool("apple", "macOS") },
     far("deepseek", "DeepSeek", &[("", "", "https://api.deepseek.com")], Way::Chat, Knob::Thinking),
     far(
         "qwen",
@@ -173,6 +174,9 @@ impl Setup {
     }
 
     pub fn is_local(&self) -> bool {
+        if self.is_apple() {
+            return true;
+        }
         let h = self.host();
         let h = h.strip_prefix('[').map_or(h.split(':').next().unwrap_or(h), |h| h.split(']').next().unwrap_or(h));
         matches!(h, "localhost" | "::1") || h.starts_with("127.")
@@ -195,6 +199,11 @@ impl Setup {
     /// Whether the picture goes along. Of the programs, only one takes some.
     pub fn looks(&self) -> bool {
         self.sees && (!self.is_tool() || self.service == "codex")
+    }
+
+    /// The translator that macOS brings along.
+    pub fn is_apple(&self) -> bool {
+        self.service == "apple"
     }
 
     /// It is a program of this computer that asks, not Jie.

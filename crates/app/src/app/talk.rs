@@ -191,6 +191,7 @@ pub fn reason(f: &Failure, c: &Setup) -> String {
     let who = c.who();
     let zh = tr("zh", "") == "zh";
     match (f.0, zh) {
+        (No::NoTool, _) if c.is_apple() => f.1.clone(),
         (No::NoTool, true) => format!("这台电脑上没找到 {who}，先装好它，再在终端里运行一次 {} 登录", c.command()),
         (No::NoTool, false) => format!("{who} is not on this computer; install it and run {} once to sign in", c.command()),
         (No::Key, true) if c.is_tool() => format!("{who} 还没登录，在终端里运行一次 {} 就能登录", c.command()),
@@ -254,6 +255,10 @@ pub fn ask(to: &mut (impl Write + Send)) -> Result<()> {
         say_no(to, &(No::Down, String::new()))?;
         return Ok(());
     }
+    #[cfg(target_os = "macos")]
+    if c.is_apple() {
+        return of_the_system(&j, to);
+    }
     if c.is_tool() && tools::find(c.command()).is_none() {
         say_no(to, &(No::NoTool, String::new()))?;
         return Ok(());
@@ -300,6 +305,52 @@ pub fn ask(to: &mut (impl Write + Send)) -> Result<()> {
     if let Err(f) = r {
         say_no(*out.lock().unwrap(), &f)?;
     }
+    Ok(())
+}
+
+/// The translator of macOS. It knows nothing of marks: where it loses one, the words between
+/// them are translated on their own.
+#[cfg(target_os = "macos")]
+fn of_the_system(j: &Json, to: &mut (impl Write + Send)) -> Result<()> {
+    use jie_core::talk::{job, tongue};
+    let into = j.text("to").unwrap_or("en");
+    let texts: Vec<(i64, &str)> =
+        j.get("pieces").map_or(Vec::new(), |p| p.list().iter().filter_map(|p| Some((p.get("id")?.int()?, p.text("text")?))).collect());
+    let all = texts.iter().map(|t| t.1).collect::<Vec<_>>().join(" ");
+    let from = tongue::of(&all).filter(|f| *f != into).unwrap_or(if into == "en" { "zh-Hans" } else { "en" });
+    let mut left = Vec::new();
+    let whole: Vec<&str> = texts.iter().map(|t| t.1).collect();
+    let mut code = platform::own_words(from, into, &whole, &mut |n, t| {
+        let Some((id, asked)) = texts.get(n) else { return };
+        if job::is_sound(asked, t, into) {
+            let _ = writeln!(to, "piece {id} {}", s(t).write());
+            let _ = to.flush();
+        } else {
+            left.push((*id, *asked));
+        }
+    });
+    for (id, asked) in left {
+        let cut: Vec<&str> = tongue::between(asked);
+        let words: Vec<&str> = cut.iter().copied().filter(|c| !c.starts_with('⟦') && !c.trim().is_empty()).collect();
+        let mut said = vec![String::new(); words.len()];
+        code = code.max(platform::own_words(from, into, &words, &mut |n, t| said[n] = t.to_string()));
+        let mut said = said.into_iter();
+        let out: String =
+            cut.iter().map(|c| if c.starts_with('⟦') || c.trim().is_empty() { c.to_string() } else { said.next().unwrap_or_default() }).collect();
+        writeln!(to, "piece {id} {}", s(out).write())?;
+    }
+    let name = |c: &str| tongue::name(c);
+    let note = match code {
+        0 => return Ok(()),
+        1 => tr(
+            "还没下载“{a}”到“{b}”的翻译：系统设置 > 通用 > 语言与地区 > 翻译语言",
+            "{a} to {b} is not on this Mac yet: System Settings > General > Language & Region > Translation Languages",
+        ),
+        2 => tr("macOS 不会把“{a}”译成“{b}”，换个服务试试", "macOS does not translate {a} into {b}; try another service"),
+        3 => tr("macOS 26 起才有自带的翻译，换个服务试试", "This needs macOS 26; try another service"),
+        _ => tr("macOS 的翻译出错了，再试一次", "The translator of macOS failed; try again"),
+    };
+    say_no(to, &(No::NoTool, note.replace("{a}", name(from)).replace("{b}", name(into))))?;
     Ok(())
 }
 
@@ -434,8 +485,8 @@ impl App {
     /// Look whether there is a key for the chosen service, and then which models.
     pub(super) fn talk_page(&mut self, b: &mut dyn Backend) {
         let Some(s) = &mut self.settings else { return };
-        s.view.tools =
-            SERVICES.iter().filter(|s| s.way == Way::Tool).map(|t| t.code).filter(|t| tools::find(Setup::named(t).command()).is_some()).collect();
+        let there = |t: &str| if t == "apple" { platform::has_own_words() } else { tools::find(Setup::named(t).command()).is_some() };
+        s.view.tools = SERVICES.iter().filter(|s| s.way == Way::Tool).map(|t| t.code).filter(|t| there(t)).collect();
         let setup = s.view.config.talks.setup.clone();
         let host = setup.host().to_string();
         s.view.key_there = self.keys.contains_key(&host);

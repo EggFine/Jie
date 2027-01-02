@@ -63,6 +63,14 @@ pub use curl::fetch;
 #[cfg(windows)]
 pub use win_net::fetch;
 
+/// The translator that the system brings along.
+#[cfg(target_os = "macos")]
+pub use mac::{has_own_words, own_words};
+#[cfg(not(target_os = "macos"))]
+pub fn has_own_words() -> bool {
+    false
+}
+
 #[cfg(test)]
 mod film_tests;
 

@@ -75,6 +75,7 @@ impl Room {
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
         let at = std::env::temp_dir().join(format!("jie-{}-{n}-{now:x}", std::process::id()));
+        #[allow(unused_mut)]
         let mut d = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut d, 0o700);

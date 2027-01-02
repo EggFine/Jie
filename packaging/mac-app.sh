@@ -8,6 +8,24 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$here/Cargo.toml" | head -1)
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 lipo -create "$@" -output "$app/Contents/MacOS/jie"
 cp "$here/assets/jie.icns" "$here/LICENSE" "$here/NOTICE" "$here/THIRD-PARTY.txt" "$app/Contents/Resources/"
+# The system's own translator speaks only Swift, from macOS 26 on. Without its tools the
+# program says that it is not there.
+words="$app/Contents/Frameworks/words.dylib"
+mkdir -p "$app/Contents/Frameworks"
+parts=""
+for chip in $(lipo -archs "$app/Contents/MacOS/jie"); do
+  if env -u MACOSX_DEPLOYMENT_TARGET xcrun --sdk macosx swiftc -swift-version 5 -Osize -emit-library -module-name words \
+    -target "$chip-apple-macos26.0" "$here/packaging/words.swift" -o "$words.$chip"; then parts="$parts $words.$chip"; fi
+done
+if [ -n "$parts" ]; then
+  lipo -create $parts -output "$words"
+  strip -x "$words"
+  rm $parts
+  codesign --force --sign - "$words"
+else
+  echo "warning: no translator of the system in this one"
+  rmdir "$app/Contents/Frameworks"
+fi
 cat > "$app/Contents/Info.plist" <<X
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

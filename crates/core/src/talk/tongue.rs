@@ -160,6 +160,20 @@ fn is_key(w: &str) -> bool {
         || w.len() <= 3 && w.starts_with('F') && w[1..].parse::<u8>().is_ok()
 }
 
+/// A text cut at its marks, with the marks.
+pub fn between(t: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = t;
+    while let Some(a) = rest.find('⟦') {
+        let b = rest[a..].find('⟧').map_or(rest.len(), |b| a + b + '⟧'.len_utf8());
+        out.extend([&rest[..a], &rest[a..b]]);
+        rest = &rest[b..];
+    }
+    out.push(rest);
+    out.retain(|p| !p.is_empty());
+    out
+}
+
 /// What in a text stays as it is: addresses, paths, names of code, keys, and the words that
 /// the user wants left alone.
 pub fn fixed(t: &str, keep: &[&str]) -> Vec<Range<usize>> {
@@ -244,6 +258,12 @@ pub fn unshield(t: &str, kept: &[String]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_is_cut_at_its_marks() {
+        assert_eq!(between("Ask ⟦1⟧ or ⟦2⟧"), ["Ask ", "⟦1⟧", " or ", "⟦2⟧"]);
+        assert_eq!(between("plain"), ["plain"]);
+    }
 
     #[test]
     fn a_text_tells_its_language() {

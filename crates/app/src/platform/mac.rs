@@ -11,6 +11,7 @@ use jie_core::editor::Shot;
 use jie_core::geom::{Point, Rect, pt, rect};
 use jie_core::image::Image;
 use jie_core::input::{Button, Cursor, Input, Key, Mods, WinInfo};
+use jie_core::talk::json::{self, Json};
 use jie_core::text::{Fonts, System};
 use jie_core::ui::tr;
 use objc2::rc::{Retained, autoreleasepool};
@@ -23,7 +24,7 @@ use objc2_foundation::*;
 use objc2_screen_capture_kit::{SCContentFilter, SCDisplay, SCScreenshotManager, SCShareableContent, SCStreamConfiguration, SCWindow};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::ffi::c_void;
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -99,6 +100,42 @@ fn shape(word: &str, px: f32) -> Option<(Mask, f32)> {
         drop(c);
         Some((m, wide as f32))
     })
+}
+
+// ---- the translator of the system ---------------------------------------------------------
+
+type Words =
+    unsafe extern "C" fn(*const c_char, *const c_char, *const c_char, *mut c_void, unsafe extern "C" fn(*mut c_void, i32, *const c_char)) -> i32;
+
+/// The library that stands for it lies beside the program. Older systems can't open it.
+fn words() -> Option<Words> {
+    let at = std::env::current_exe().ok()?.canonicalize().ok()?.parent()?.parent()?.join("Frameworks/words.dylib");
+    let at = CString::new(at.to_str()?).ok()?;
+    unsafe {
+        let h = libc::dlopen(at.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+        let f = if h.is_null() { return None } else { libc::dlsym(h, c"jie_words".as_ptr()) };
+        (!f.is_null()).then(|| std::mem::transmute::<*mut c_void, Words>(f))
+    }
+}
+
+/// Without opening it: that would bring all of it into the program that waits.
+pub fn has_own_words() -> bool {
+    let there = || Some(std::env::current_exe().ok()?.canonicalize().ok()?.parent()?.parent()?.join("Frameworks/words.dylib").is_file());
+    NSProcessInfo::processInfo().operatingSystemVersion().majorVersion >= 26 && there() == Some(true)
+}
+
+/// Translate texts of one language. 0 is well, 1 the languages have to be fetched first,
+/// 2 it doesn't know them, 3 this system has none, 4 something else.
+pub fn own_words(from: &str, to: &str, texts: &[&str], take: &mut dyn FnMut(usize, &str)) -> i32 {
+    unsafe extern "C" fn tell(whom: *mut c_void, n: i32, t: *const c_char) {
+        let (take, t) = unsafe { (&mut *whom.cast::<&mut dyn FnMut(usize, &str)>(), CStr::from_ptr(t).to_string_lossy()) };
+        if n < 0 { eprintln!("jie: {t}") } else { take(n as usize, &t) }
+    }
+    let Some(f) = words() else { return 3 };
+    let list = Json::List(texts.iter().map(|t| json::s(*t)).collect()).write();
+    let (Ok(a), Ok(b), Ok(c)) = (CString::new(from), CString::new(to), CString::new(list)) else { return 4 };
+    let mut take = take;
+    unsafe { f(a.as_ptr(), b.as_ptr(), c.as_ptr(), (&raw mut take).cast(), tell) }
 }
 
 // ---- screens -----------------------------------------------------------------------
