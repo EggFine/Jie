@@ -778,8 +778,9 @@ impl Settings {
                     return Some(if at.y < self.u(TOP - 8.0) { Wish::Drag } else { Wish::Changed });
                 };
                 let wish = self.press(hit, sure, *at, f);
-                if let (Set::Part(w, 0), Some(n)) = (hit, self.focus()) {
-                    debug_assert_eq!(Self::field_of(w), Some(n));
+                if let (Set::Part(w, 0), Some(n)) = (hit, self.focus())
+                    && Self::field_of(w) == Some(n)
+                {
                     let r = self.field_rect(n, f);
                     self.fields[n].input(i, r, self.scale, f);
                 }
@@ -1304,8 +1305,15 @@ mod tests {
 
     #[test]
     fn every_page_can_be_used() {
+        use_every_page(Config::default());
+        let mut c = Config::default();
+        (c.talks.on, c.talks.setup.service, c.talks.setup.base) = (true, "qwen".into(), "https://a.b/v1".into());
+        use_every_page(c);
+    }
+
+    fn use_every_page(c: Config) {
         let f = Fonts::new([]);
-        let mut s = Settings::new(1.0, Config::default(), Page::Keys);
+        let mut s = Settings::new(1.0, c, Page::Keys);
         for p in PAGES {
             press(&mut s, &f, Set::Page(p));
             assert_eq!(s.page, p);

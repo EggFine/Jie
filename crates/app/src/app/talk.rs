@@ -53,8 +53,18 @@ impl Hold {
     }
 }
 
+/// What a translation is made with.
+struct Means {
+    talks: Talks,
+    /// A key that has no place in the system.
+    key: Option<String>,
+    effort: usize,
+    hold: Hold,
+}
+
 /// Everything from the picture to the last answer.
-fn work(img: Image, at: Rect, talks: &Talks, app: &str, key: Option<String>, effort: usize, hold: &Hold, tell: &dyn Fn(TalkNews)) -> Option<String> {
+fn work(img: Image, at: Rect, app: &str, m: &Means, tell: &dyn Fn(TalkNews)) -> Option<String> {
+    let (talks, hold) = (&m.talks, &m.hold);
     let said = apart::read(&img);
     if hold.is_over() {
         return None;
@@ -98,7 +108,7 @@ fn work(img: Image, at: Rect, talks: &Talks, app: &str, key: Option<String>, eff
     if !ask || why.is_some() {
         return why;
     }
-    asked(&job, talks, key, effort, picture, hold, tell)
+    asked(&job, m, picture, tell)
 }
 
 /// What is private is not in the picture that leaves, and it is no larger than it must be.
@@ -114,25 +124,18 @@ fn covered(img: &Image, places: &[Rect]) -> Image {
     if k < 1.0 { out.resized((out.w as f32 * k) as i32, (out.h as f32 * k) as i32) } else { out }
 }
 
-fn asked(
-    job: &Job,
-    talks: &Talks,
-    key: Option<String>,
-    effort: usize,
-    picture: Option<Image>,
-    hold: &Hold,
-    tell: &dyn Fn(TalkNews),
-) -> Option<String> {
+fn asked(job: &Job, m: &Means, picture: Option<Image>, tell: &dyn Fn(TalkNews)) -> Option<String> {
+    let (talks, hold) = (&m.talks, &m.hold);
     let piece = |p: &Piece| obj([("id", n(p.id)), ("text", s(&p.text)), ("kind", s(p.kind)), ("room", n(p.room))]);
     let mut o = obj([
         ("to", s(job.to)),
         ("pieces", Json::List(job.pieces.iter().map(piece).collect())),
         ("words", Json::List(talks.words.iter().map(|w| Json::List(vec![s(&w.0), s(&w.1)])).collect())),
-        ("effort", n(effort)),
+        ("effort", n(m.effort)),
         ("sees", Json::Bool(picture.is_some())),
     ]);
     o.merge(talks.setup.to_json());
-    if let Some(k) = &key {
+    if let Some(k) = &m.key {
         o.set("key", s(k));
     }
     o.set("sees", Json::Bool(picture.is_some()));
@@ -187,7 +190,7 @@ fn asked(
 pub fn reason(f: &Failure, c: &Setup) -> String {
     let who = c.who();
     let zh = tr("zh", "") == "zh";
-    let text = match (f.0, zh) {
+    match (f.0, zh) {
         (No::Key, true) if f.1.is_empty() => format!("还没填 {who} 的密钥，在翻译设置里填"),
         (No::Key, false) if f.1.is_empty() => format!("Enter a key for {who} in the settings"),
         (No::Key, true) => format!("{who} 不认这个密钥，看看有没有填错"),
@@ -206,8 +209,7 @@ pub fn reason(f: &Failure, c: &Setup) -> String {
         (_, false) if f.1.is_empty() => format!("The answer of {who} made no sense; try again or another model"),
         (_, true) => format!("{who} 说：{}", f.1),
         (_, false) => format!("{who} says: {}", f.1),
-    };
-    text
+    }
 }
 
 // ---- in the process that asks ------------------------------------------------------------
@@ -546,13 +548,14 @@ impl App {
         }
         let key = self.keys.get(talks.setup.host()).cloned();
         let effort = self.efforts.get(&talks.setup.model).copied().unwrap_or(0);
-        let (tx, wake, hold) = (self.found.0.clone(), b.waker(), self.talking.1.clone());
+        let (tx, wake) = (self.found.0.clone(), b.waker());
+        let m = Means { talks, key, effort, hold: self.talking.1.clone() };
         self.spawn(move || {
             let tell = |n: TalkNews| {
                 let _ = tx.send(Found::Talk(whom, n));
                 wake();
             };
-            let end = work(img, at, &talks, &app, key, effort, &hold, &tell);
+            let end = work(img, at, &app, &m, &tell);
             tell(TalkNews::End(end));
         });
     }

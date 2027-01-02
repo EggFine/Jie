@@ -175,7 +175,7 @@ impl Set {
                 c.mask(&dilate(&m, (self.px / 9.0).max(1.5)), 0, 0, with_alpha(back, 120));
             }
             // Thicker letters without a second font, as thick as the old ones were.
-            let d = (self.px * 0.2 * (b.heavy - 1.06).max(0.0)).min(self.px * 0.05);
+            let d = (self.px * 0.3 * (b.heavy - 1.14).max(0.0)).min(self.px * 0.05);
             if d > 0.2 {
                 f.draw(c, l, x - d / 2.0, y, self.px, b.ink);
                 f.draw(c, l, x + d / 2.0, y, self.px, b.ink);

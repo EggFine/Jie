@@ -22,6 +22,7 @@ struct Curl {
     free: unsafe extern "C" fn(List),
 }
 
+#[allow(clippy::missing_transmute_annotations)]
 fn lib() -> Option<&'static Curl> {
     static LIB: OnceLock<Option<Curl>> = OnceLock::new();
     LIB.get_or_init(|| unsafe {

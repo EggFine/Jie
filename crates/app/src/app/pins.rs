@@ -178,9 +178,9 @@ impl App {
             }
             Do::PinTalk => self.pin_translate(b, n),
             Do::PinTurn | Do::PinFlip => {
-                let turned = |i: &Image| if what == Do::PinTurn { i.rotate_cw() } else { i.flip_h() };
-                p.img = turned(&p.img);
-                p.other = p.other.as_ref().map(turned);
+                let turn = |i: &mut Image| *i = if what == Do::PinTurn { i.rotate_cw() } else { i.flip_h() };
+                turn(&mut p.img);
+                p.other.as_mut().map(turn);
                 p.told = None;
                 let c = p.r.center();
                 let z = p.zoom;

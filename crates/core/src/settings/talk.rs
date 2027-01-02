@@ -27,6 +27,8 @@ pub(super) struct Open {
     scroll: usize,
 }
 
+type Lies = (Rect, Option<Rect>, Vec<(usize, Rect)>);
+
 /// Rows of a list that are seen at once.
 const SEEN: usize = 9;
 const ITEM: f32 = 32.0;
@@ -82,7 +84,7 @@ impl Settings {
             }
             v.extend([
                 l(What::TalkWarmth, tr("随意程度", "Temperature"), tr("0 最死板，2 最放飞", "0 is strict, 2 is wild"), Ctl::Field(WARMTH as u8)),
-                l(What::TalkMost, tr("回答最多几个 token", "Longest answer, in tokens"), "", Ctl::Field(MOST as u8)),
+                l(What::TalkMost, tr("回答最长多少 token", "Longest answer, in tokens"), "", Ctl::Field(MOST as u8)),
                 l(
                     What::TalkExtra,
                     tr("附加参数", "More parameters"),
@@ -293,7 +295,7 @@ impl Settings {
     }
 
     /// Where the list lies, its box for words, and its rows.
-    pub(super) fn list(&self) -> Option<(Rect, Option<Rect>, Vec<(usize, Rect)>)> {
+    pub(super) fn list(&self) -> Option<Lies> {
         let o = self.open.as_ref()?;
         let i = self.lines().iter().position(|l| l.what == o.what)?;
         let row = self.row(i);
@@ -302,8 +304,11 @@ impl Settings {
         let n = found.len().clamp(1, SEEN);
         let (w, pad) = (self.u(300.0), self.u(6.0));
         let top = if filters { self.u(42.0) } else { 0 };
-        let h = n as i32 * self.u(ITEM) + pad * 2 + top;
-        let y = if row.bottom() + h <= self.u(TALL - 8.0) { row.bottom() - self.u(6.0) } else { (row.y + self.u(6.0) - h).max(self.u(8.0)) };
+        let high = |n: usize| n as i32 * self.u(ITEM) + pad * 2 + top;
+        let h = high(n);
+        // Above or below goes by all of it, so that it stays there while words narrow it down.
+        let fits = row.bottom() + high(o.all.len().clamp(1, SEEN)) <= self.u(TALL - 8.0);
+        let y = if fits { row.bottom() - self.u(6.0) } else { (row.y + self.u(6.0) - h).max(self.u(8.0)) };
         let r = rect(row.right() - w, y, w, h);
         let field = filters.then(|| rect(r.x + pad + self.u(4.0), r.y + pad + self.u(2.0), r.w - 2 * pad - self.u(8.0), self.u(32.0)));
         let one = |(k, i): (usize, usize)| (i, rect(r.x + pad, r.y + pad + top + k as i32 * self.u(ITEM), r.w - 2 * pad, self.u(ITEM)));
