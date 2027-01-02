@@ -1,6 +1,7 @@
 pub mod annot;
 pub mod bars;
 pub mod canvas;
+pub mod clear;
 pub mod codec;
 pub mod config;
 pub mod cutter;

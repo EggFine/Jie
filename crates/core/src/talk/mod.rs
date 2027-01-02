@@ -2,5 +2,7 @@
 
 pub mod hans;
 pub mod json;
+pub mod lay;
 pub mod model;
+pub mod place;
 pub mod tongue;

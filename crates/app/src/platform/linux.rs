@@ -341,7 +341,7 @@ pub fn reads_chinese() -> bool {
 
 /// Linux has no recognition of its own: use Tesseract when it is there.
 pub fn read_text(img: &Image, k: i32) -> Result<Vec<Row>> {
-    let png = encode_png(&img.resized(img.w * k, img.h * k), Effort::Instant)?;
+    let png = encode_png(&jie_core::clear::clear(img).resized(img.w * k, img.h * k), Effort::Instant)?;
     let missing = || -> Box<dyn std::error::Error + Send + Sync> {
         tr("识别文字要先装 tesseract，二维码不用装", "Install tesseract to read text; QR codes work without it").into()
     };
@@ -379,7 +379,8 @@ fn parse_tsv(tsv: &str, k: i32) -> Vec<Row> {
         let key = (n(2), n(3), n(4));
         let word = Row::word(rect(n(6) / k, n(7) / k, n(8) / k, n(9) / k), c[11]);
         match lines.last_mut() {
-            Some((k0, row)) if *k0 == key => row.join(word),
+            // It takes what stands side by side for one row, however far apart.
+            Some((k0, row)) if *k0 == key && word.r.x - row.r.right() < row.r.h.max(word.r.h) * 3 / 2 => row.join(word),
             _ => lines.push((key, word)),
         }
     }

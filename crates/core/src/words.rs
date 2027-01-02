@@ -169,7 +169,7 @@ pub fn in_rows(mut pieces: Vec<Row>) -> Vec<Row> {
                         *b = p;
                     }
                 }
-                Some(b) if p.r.x - b.r.right() < p.r.h.max(b.r.h) * 5 / 4 => b.join(p),
+                Some(b) if p.r.x - b.r.right() < p.r.h.max(b.r.h) * 3 / 2 => b.join(p),
                 _ => out.push(p),
             }
         }
@@ -382,7 +382,12 @@ impl Page {
             // Columns of running text stand below each other too, but their rows are long.
             let mut lens: Vec<i32> = lines[i..best].iter().flatten().map(|&c| self.rows[c].r.w / self.rows[c].r.h.max(1)).collect();
             order(&mut lens, |l| *l as i64);
-            if best - i >= 2 && lens[lens.len() / 2] <= if cols.len() > 2 { 14 } else { 9 } {
+            // And a sentence that goes on below itself is no cell.
+            let text = |m: &(i32, i32)| {
+                let rows: Vec<&Row> = lines[i..best].iter().flatten().map(|&c| &self.rows[c]).filter(|r| r.r.x < m.1 && r.r.right() > m.0).collect();
+                rows.len() > 1 && flow(&rows).len() * 2 <= rows.len() + 1 && flow(&rows).len() < rows.len()
+            };
+            if best - i >= 2 && lens[lens.len() / 2] <= if cols.len() > 2 { 14 } else { 9 } && !cols.iter().any(text) {
                 out.push((i, best));
             }
             i = best.max(i + 1);
@@ -408,7 +413,7 @@ impl Page {
                 // Steps in code go further than the row above reaches.
                 let all = b.iter().fold(Rect::EMPTY, |a, &i| a.union(&self.rows[i].r));
                 let over = all.right().min(r.right()) - all.x.max(r.x);
-                gap < h && gap > -h && over > 0 && (l.h - r.h).abs() * 3 <= l.h.max(r.h)
+                gap * 4 < h * 5 && gap > -h && over > 0 && (l.h - r.h).abs() * 3 <= l.h.max(r.h)
             };
             match open.iter_mut().filter(fits).min_by_key(|b| (self.rows[*b.last().unwrap()].r.x - r.x).abs()) {
                 Some(b) => b.push(i),
@@ -449,6 +454,30 @@ impl Page {
             }
             long = b.len() > 1;
             out.push_str(&text);
+        }
+        out
+    }
+
+    /// What belongs together as one text: the rows, whether they are code, and how it reads
+    /// without the line breaks of the page.
+    pub fn pieces(&self) -> Vec<(Vec<usize>, bool, String)> {
+        let mut out = Vec::new();
+        for b in self.blocks() {
+            if b.iter().any(|l| l.len() > 1) {
+                out.extend(b.into_iter().flatten().map(|i| (vec![i], false, self.rows[i].text.clone())));
+                continue;
+            }
+            let all: Vec<usize> = b.into_iter().flatten().collect();
+            let rows: Vec<&Row> = all.iter().map(|i| &self.rows[*i]).collect();
+            if is_code(&rows) {
+                out.extend(all.iter().map(|i| (vec![*i], true, self.rows[*i].text.clone())));
+                continue;
+            }
+            let mut at = 0;
+            for (n, text) in flow(&rows) {
+                out.push((all[at..at + n].to_vec(), false, text));
+                at += n;
+            }
         }
         out
     }
@@ -500,7 +529,8 @@ fn is_item(t: &str) -> bool {
         || (1..=2).contains(&digits) && t[digits..].starts_with(['.', ')', '、', '）'])
 }
 
-fn prose(rows: &[&Row]) -> String {
+/// Which rows belong to one sentence or paragraph: how many, and the text of each.
+fn flow(rows: &[&Row]) -> Vec<(usize, String)> {
     let area = rows.iter().fold(Rect::EMPTY, |a, r| a.union(&r.r));
     // A row that had room for the next word ended on purpose.
     let full = |l: &Row, r: &Row| {
@@ -511,22 +541,30 @@ fn prose(rows: &[&Row]) -> String {
     let n = rows.windows(2).filter(|w| full(w[0], w[1])).count();
     // The longest entry of a menu is no paragraph.
     let flows = area.w >= area.h / rows.len().max(1) as i32 * 8 && n * 2 >= rows.len() && !is_series(rows);
-    let mut out = String::new();
+    let mut out: Vec<(usize, String)> = Vec::new();
     for (i, r) in rows.iter().enumerate() {
-        if let Some(l) = i.checked_sub(1).map(|i| rows[i]) {
-            let full = flows && full(l, r);
+        let goes_on = i.checked_sub(1).map(|i| rows[i]).is_some_and(|l| {
             let moved = (r.r.x - l.r.x).abs() > l.r.h * 3;
-            if !full || is_item(&r.text) || moved {
-                out.push('\n');
-            } else if out.ends_with('-') && r.text.starts_with(char::is_lowercase) && out[..out.len() - 1].ends_with(char::is_lowercase) {
-                out.pop();
-            } else if !(out.ends_with(wide) && r.text.starts_with(wide)) {
-                out.push(' ');
+            flows && full(l, r) && !is_item(&r.text) && !moved
+        });
+        match out.last_mut() {
+            Some((n, t)) if goes_on => {
+                if t.ends_with('-') && r.text.starts_with(char::is_lowercase) && t[..t.len() - 1].ends_with(char::is_lowercase) {
+                    t.pop();
+                } else if !(t.ends_with(wide) && r.text.starts_with(wide)) {
+                    t.push(' ');
+                }
+                t.push_str(&r.text);
+                *n += 1;
             }
+            _ => out.push((1, r.text.clone())),
         }
-        out.push_str(&r.text);
     }
     out
+}
+
+fn prose(rows: &[&Row]) -> String {
+    flow(rows).into_iter().map(|f| f.1).collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]

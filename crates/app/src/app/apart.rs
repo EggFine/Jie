@@ -252,3 +252,50 @@ mod tests {
         assert!(take(&mut &d[..20]).is_err());
     }
 }
+
+#[cfg(test)]
+mod look {
+    /// JIE_LOOK=picture.png JIE_WORDS=words.tsv: writes picture.png.out.png with every text
+    /// replaced, to be looked at.
+    #[test]
+    fn at_a_translated_picture() {
+        let Ok(file) = std::env::var("JIE_LOOK") else { return };
+        use jie_core::talk::{lay, place, tongue};
+        let img = jie_core::codec::decode_png(&std::fs::read(&file).unwrap()).unwrap();
+        let words = std::fs::read_to_string(std::env::var("JIE_WORDS").unwrap_or_default()).unwrap_or_default();
+        let fonts = crate::platform::fonts();
+        let t = std::time::Instant::now();
+        let said = super::here(&img);
+        eprintln!("read {:?}", t.elapsed());
+        let page = jie_core::words::Page::new(said.rows);
+        let t = std::time::Instant::now();
+        let (blocks, bare) = place::study(&img, &page, &fonts);
+        eprintln!("study {:?}", t.elapsed());
+        let find = |t: &str| words.lines().filter_map(|l| l.split_once('\t')).find(|l| l.0 == t).map(|l| l.1.to_string());
+        let texts: Vec<Option<String>> =
+            blocks.iter().map(|b| if tongue::has_words(&b.text, &[]) && !b.code { find(&b.text) } else { None }).collect();
+        for (b, t) in blocks.iter().zip(&texts) {
+            eprintln!(
+                "{:?} {:06x} {}px{} base {} pitch {:.1} {:?} room {:?}{}{} | {} => {:?}",
+                b.area(),
+                b.ink & 0xFFFFFF,
+                b.px,
+                if b.bold { " bold" } else { "" },
+                b.base,
+                b.pitch,
+                b.side,
+                b.room,
+                if b.rough { " rough" } else { "" },
+                if b.code { " code" } else { "" },
+                b.text,
+                t
+            );
+        }
+        let t = std::time::Instant::now();
+        let some: Vec<Option<&str>> = texts.iter().map(|t| t.as_deref()).collect();
+        let (out, _) = lay::paint(&fonts, &img, &bare, &blocks, &some);
+        eprintln!("paint {:?}", t.elapsed());
+        std::fs::write(format!("{file}.out.png"), jie_core::codec::encode_png(&out, jie_core::codec::Effort::Instant).unwrap()).unwrap();
+        std::fs::write(format!("{file}.bare.png"), jie_core::codec::encode_png(&bare, jie_core::codec::Effort::Instant).unwrap()).unwrap();
+    }
+}
