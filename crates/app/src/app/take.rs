@@ -133,7 +133,13 @@ pub fn watch_hands() -> Result<()> {
     use jie_core::film::press_name;
     use jie_core::input::{Key, Mods};
     use std::time::{Duration, Instant};
-    let mut eyes = film::hands()?;
+    let mut eyes = match film::hands() {
+        Ok(h) => h,
+        Err(e) => {
+            println!("blind {e}");
+            return Ok(());
+        }
+    };
     // Ends with whoever listens.
     std::thread::spawn(|| {
         let mut l = String::new();
@@ -147,12 +153,13 @@ pub fn watch_hands() -> Result<()> {
         std::thread::sleep(Duration::from_millis(12));
         let now = eyes.look();
         let (was, is) = (old.main || old.other, now.main || now.other);
+        let at = now.at.map_or(String::new(), |p| format!(" {} {}", p.x, p.y));
         if is && !was {
-            writeln!(out, "down {} {} {}", now.at.x, now.at.y, now.other as u8)?;
+            writeln!(out, "{} {at}", if now.other { "down-other" } else { "down" })?;
         } else if was && !is {
-            writeln!(out, "up {} {}", now.at.x, now.at.y)?;
+            writeln!(out, "up {at}")?;
         } else if is && now.at != old.at {
-            writeln!(out, "at-hand {} {}", now.at.x, now.at.y)?;
+            writeln!(out, "at-hand {at}")?;
         }
         for k in now.keys.iter().filter(|k| !old.keys.contains(k)) {
             let plain = !now.mods.ctrl && !now.mods.alt && !now.meta;

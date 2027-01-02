@@ -957,7 +957,7 @@ impl Hands for Looker {
         let button = |b| CGEventSource::button_state(now, b);
         let flags = CGEventSource::flags_state(now);
         let mut h = Held {
-            at: super::to_px(&self.places, super::mouse()),
+            at: Some(super::to_px(&self.places, super::mouse())),
             main: button(CGMouseButton::Left),
             other: button(CGMouseButton::Right) || button(CGMouseButton::Center),
             mods: Mods {

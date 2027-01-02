@@ -7,13 +7,15 @@ use jie_core::film::{Bubble, Glass, SIDES};
 use std::io::{BufRead, Write};
 use std::process::{Child, ChildStdin};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 // ---- the process ---------------------------------------------------------------------------
 
 /// A picture of our own, to try things out where there is no camera.
-struct Nobody(Instant);
+#[cfg(debug_assertions)]
+struct Nobody(std::time::Instant);
 
+#[cfg(debug_assertions)]
 impl Lens for Nobody {
     fn look(&mut self) -> Result<Image> {
         std::thread::sleep(Duration::from_millis(33));
@@ -47,7 +49,11 @@ pub fn serve(words: &[&str]) -> Result<()> {
         }
         std::process::exit(0);
     });
-    let mut lens: Box<dyn Lens> = if std::env::var_os("JIE_TONE").is_some() { Box::new(Nobody(Instant::now())) } else { film::lens()? };
+    #[cfg(debug_assertions)]
+    let nobody = std::env::var_os("JIE_TONE").map(|_| Box::new(Nobody(std::time::Instant::now())) as Box<dyn Lens>);
+    #[cfg(not(debug_assertions))]
+    let nobody: Option<Box<dyn Lens>> = None;
+    let mut lens = nobody.map_or_else(film::lens, Ok)?;
     let (mut made, mut glass) = ((0, false, 0.0), Glass::new(16, false, 1.0));
     let mut out = std::io::stdout().lock();
     loop {

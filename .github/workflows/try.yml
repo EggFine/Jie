@@ -26,6 +26,8 @@ jobs:
         env: { JIE_OUT: "${{ github.workspace }}" }
       - run: powershell -ExecutionPolicy Bypass -File ci/film-windows.ps1
         if: always() && github.ref_name == 'batch-2'
+      - run: powershell -ExecutionPolicy Bypass -File ci/record-windows.ps1
+        if: always() && github.ref_name == 'batch-2'
       - run: powershell -ExecutionPolicy Bypass -File ci/try-windows.ps1
         if: always() && github.ref_name == 'real-machines'
   mac:
@@ -48,6 +50,8 @@ jobs:
         if: always() && github.ref_name == 'batch-2'
         env: { JIE_OUT: "${{ github.workspace }}" }
       - run: ci/film-mac.sh
+        if: always() && github.ref_name == 'batch-2'
+      - run: ci/record-mac.sh
         if: always() && github.ref_name == 'batch-2'
       - run: ci/try-mac.sh
         if: always() && github.ref_name == 'real-machines'

@@ -31,6 +31,8 @@ pub struct Filming {
     ring: Option<Ring>,
     keys: Option<(WinId, Instant)>,
     board: Option<(WinId, Sketch)>,
+    /// Where the pointer was last.
+    hand: Option<Point>,
     pub camera: Option<Camera>,
 }
 
@@ -109,6 +111,7 @@ impl App {
             ring: None,
             keys: None,
             board: None,
+            hand: None,
             camera: None,
         };
         for r in strips(area, (3.0 * scale) as i32) {
@@ -499,22 +502,34 @@ impl App {
                     self.tell(b, Icon::Close, tr("录制意外停了", "The recording stopped by itself"));
                 }
             }
-            "down" => {
-                if let (Some(x), Some(y), Some(o)) = (n.next(), n.next(), n.next())
-                    && f.view.film.clicks
+            "down" | "down-other" | "up" | "at-hand" => {
+                if let (Some(x), Some(y)) = (n.next(), n.next()) {
+                    f.hand = Some(pt(x, y));
+                }
+                let down = what.starts_with("down");
+                if let Some(p) = f.hand
+                    && (!down || f.view.film.clicks)
                 {
-                    self.ring_at(b, pt(x, y), Some(o == 1));
+                    self.ring_at(b, p, down.then_some(what == "down-other"));
+                }
+                if what == "up"
+                    && let Some(r) = self.filming.as_mut().and_then(|f| f.ring.as_mut())
+                {
+                    r.gone = Some(Instant::now());
                 }
             }
-            "up" | "at-hand" => {
+            "hand" => {
                 if let (Some(x), Some(y)) = (n.next(), n.next()) {
-                    self.ring_at(b, pt(x, y), None);
-                    if what == "up"
-                        && let Some(r) = self.filming.as_mut().and_then(|f| f.ring.as_mut())
-                    {
-                        r.gone = Some(Instant::now());
+                    f.hand = Some(pt(x, y));
+                    if f.ring.as_ref().is_some_and(|r| r.gone.is_none()) {
+                        self.ring_at(b, pt(x, y), None);
                     }
                 }
+            }
+            // Clicks are shown where they can be; keys somebody has asked for.
+            "blind" if f.view.film.keys => {
+                let text = rest.to_string();
+                self.tell(b, Icon::Close, &text);
             }
             "key" if f.view.film.keys => {
                 let text = rest.to_string();

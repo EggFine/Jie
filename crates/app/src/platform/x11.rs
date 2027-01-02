@@ -322,7 +322,7 @@ impl super::Hands for Looker {
         let mut h = super::Held::default();
         if let Some(p) = p.ok().and_then(|c| c.reply().ok()) {
             let on = |m: KeyButMask| u16::from(p.mask) & u16::from(m) != 0;
-            h.at = pt(p.root_x as i32, p.root_y as i32);
+            h.at = Some(pt(p.root_x as i32, p.root_y as i32));
             (h.main, h.other) = (on(KeyButMask::BUTTON1), on(KeyButMask::BUTTON2) || on(KeyButMask::BUTTON3));
             h.mods = X11::mods(p.mask);
             h.meta = on(KeyButMask::MOD4);

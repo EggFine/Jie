@@ -22,6 +22,8 @@ mod cast;
 #[cfg(target_os = "linux")]
 mod dbus;
 #[cfg(target_os = "linux")]
+mod evdev;
+#[cfg(target_os = "linux")]
 mod ffmpeg;
 #[cfg(target_os = "linux")]
 pub mod linux;
@@ -130,7 +132,8 @@ pub struct Spec {
 /// Mouse and keyboard as they are right now, in whatever program.
 #[derive(Default, Debug)]
 pub struct Held {
-    pub at: Point,
+    /// None where only the desktop knows; whoever records may hear it from there.
+    pub at: Option<Point>,
     /// The main button, and any other.
     pub main: bool,
     pub other: bool,

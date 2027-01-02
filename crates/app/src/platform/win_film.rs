@@ -1000,7 +1000,7 @@ impl Hands for Looker {
         let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
         let (main, other) = if swapped { (VK_RBUTTON, VK_LBUTTON) } else { (VK_LBUTTON, VK_RBUTTON) };
         let mut h = Held {
-            at: super::cursor_pos(),
+            at: Some(super::cursor_pos()),
             main: down(main),
             other: down(other) || down(VK_MBUTTON),
             mods: Mods { ctrl: down(VK_CONTROL), shift: down(VK_SHIFT), alt: down(VK_MENU) },

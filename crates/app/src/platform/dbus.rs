@@ -535,6 +535,8 @@ pub struct Cast {
     /// The way to where the pictures come from, and their number there.
     pub way: OwnedFd,
     pub node: u32,
+    /// The pointer comes beside the pictures, not in them.
+    pub loose: bool,
     /// Where the screen lies, in the desktop's own units.
     pub at: Option<(i32, i32)>,
     /// Ends the stream when it goes.
@@ -550,7 +552,11 @@ pub fn cast(pointer: bool, token: &mut String) -> Result<Cast> {
     let a = p.ask(PART, "CreateSession", vec![], vec![("session_handle_token", text("jie_cast"))], 10).map_err(|_| none())?;
     let session = a.field("session_handle").and_then(|s| s.str()).ok_or(none())?.to_string();
     let session = || Path(session.clone());
-    let mut how = vec![("types", Uint(1)), ("multiple", Bool(false)), ("cursor_mode", Uint(if pointer { 2 } else { 1 })), ("persist_mode", Uint(2))];
+    let ask = vec![text(PART), text("AvailableCursorModes")];
+    let modes = p.bus.call(PORTAL, DESK, "org.freedesktop.DBus.Properties", "Get", ask, 5).ok();
+    let loose = modes.and_then(|m| m.first()?.int()).is_some_and(|m| m & 4 != 0);
+    let mode = if loose { 4 } else { 1 + pointer as u32 };
+    let mut how = vec![("types", Uint(1)), ("multiple", Bool(false)), ("cursor_mode", Uint(mode)), ("persist_mode", Uint(2))];
     if !token.is_empty() {
         how.push(("restore_token", text(token.clone())));
     }
@@ -565,7 +571,7 @@ pub fn cast(pointer: bool, token: &mut String) -> Result<Cast> {
     });
     p.bus.call(PORTAL, DESK, PART, "OpenPipeWireRemote", vec![session(), table([])], 10)?;
     let way = p.bus.fds.pop_front().ok_or(none())?;
-    Ok(Cast { way, node, at, _portal: p })
+    Ok(Cast { way, node, loose, at, _portal: p })
 }
 
 /// Ask the desktop's own service for a picture of everything.

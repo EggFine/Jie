@@ -12,3 +12,8 @@ for look in "200 0 1 1" "300 1 0 2"; do
 done
 echo "== while another program has it"
 (sleep 6) | "$J" --apart zh lens 200 0 1 1 > /dev/null & sleep 1; sleep 3 | timeout 10 "$J" --apart zh lens 200 0 1 1 | head -c 200; echo; wait
+echo "== clicks and keys, as the kernel sees them"
+sudo modprobe uinput; ls /dev/input | tr '\n' ' '; echo
+WAYLAND_DISPLAY=nobody timeout 3 "$J" --apart zh hands < /dev/null
+sudo python3 -I "$(dirname "$0")/press-linux.py" & sleep 1
+(sleep 5) | sudo WAYLAND_DISPLAY=nobody XDG_RUNTIME_DIR=/tmp timeout 9 "$J" --apart en hands; wait

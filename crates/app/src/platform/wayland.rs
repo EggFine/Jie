@@ -172,7 +172,7 @@ pub struct Watch {
 pub fn watch(r: Rect, pointer: bool) -> Result<Box<dyn linux::film::Camera>> {
     let mut x = Wl::new(Hub::new(false))?;
     let none = x.g.screencopy == 0 && (x.g.copier == 0 || x.g.sources == 0);
-    if none || std::env::var_os("JIE_CAST").is_some() {
+    if none || (cfg!(debug_assertions) && std::env::var_os("JIE_CAST").is_some()) {
         let outs: Vec<_> = x.outs.iter().map(|o| ((o.at.x, o.at.y), o.px)).collect();
         return Ok(Box::new(super::cast::watch(r, pointer, &outs)?));
     }
@@ -253,6 +253,13 @@ pub fn run(mut app: App, ask: Ask, listen: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The keyboard as the desktop has it, letters and all.
+pub fn keyboard() -> Result<Keyboard> {
+    let mut x = Wl::new(Hub::quiet())?;
+    x.sync()?;
+    Ok(std::mem::replace(&mut x.keys, Keyboard::new()))
 }
 
 /// Hold the clipboard until somebody else copies something.

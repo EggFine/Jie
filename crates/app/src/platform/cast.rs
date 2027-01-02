@@ -5,7 +5,9 @@ use crate::platform::Result;
 use crate::platform::dbus::{self, Cast};
 use crate::platform::linux::film::Camera;
 use crate::store;
-use jie_core::geom::Rect;
+use jie_core::canvas::Canvas;
+use jie_core::geom::{Point, Rect, pt};
+use jie_core::image::Image;
 use jie_core::ui::tr;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
@@ -73,6 +75,7 @@ unsafe fn value(pod: *const u32, key: u32) -> Option<(u32, u32)> {
 
 const FORMAT: u32 = 0x40003;
 const BUFFERS: u32 = 0x40004;
+const META: u32 = 0x40005;
 
 /// Plain pixels in memory, in an order that is understood here.
 fn wanted() -> Pod {
@@ -106,10 +109,17 @@ struct Handed {
 }
 
 #[repr(C)]
+struct Meta {
+    kind: u32,
+    size: u32,
+    data: *const u8,
+}
+
+#[repr(C)]
 struct Buffer {
     metas: u32,
     datas: u32,
-    meta: Ptr,
+    meta: *const Meta,
     data: *const Data,
 }
 
@@ -148,7 +158,17 @@ struct Seen {
     area: Rect,
     px: Vec<u32>,
     fresh: bool,
+    hand: Hand,
     lost: Option<String>,
+}
+
+/// The pointer, where it comes beside the pictures.
+#[derive(Default)]
+struct Hand {
+    at: Option<Point>,
+    /// The point of it that points.
+    tip: Point,
+    look: Option<Image>,
 }
 
 type Shared = Arc<(Mutex<Seen>, Condvar)>;
@@ -181,7 +201,10 @@ unsafe extern "C" fn param(me: Ptr, id: u32, pod: *const u32) {
         me.kind = (w as i32, h as i32, matches!(kind, 7 | 11));
         // In memory that can be read: nothing that lives on the graphics card.
         let p = Pod::new(BUFFERS, 5).with(6, INT, 4, &[1 << 1 | 1 << 2]);
-        (me.lib.update)(me.stream, &p.0.as_ptr(), 1);
+        // And the pointer, with room for a large one.
+        let room = |side: u32| 48 + side * side * 4;
+        let q = Pod::new(META, 6).with(1, ID, 0, &[5]).with(2, INT, 1, &[room(64), room(1), room(1024)]);
+        (me.lib.update)(me.stream, [p.0.as_ptr(), q.0.as_ptr()].as_ptr(), 2);
     }
 }
 
@@ -195,6 +218,8 @@ unsafe extern "C" fn process(me: Ptr) {
                 break;
             }
             if !last.is_null() {
+                // A new look of the pointer is told only once.
+                me.point(&*(*last).buffer);
                 (me.lib.give)(me.stream, last);
             }
             last = b;
@@ -202,12 +227,48 @@ unsafe extern "C" fn process(me: Ptr) {
         if last.is_null() {
             return;
         }
+        me.point(&*(*last).buffer);
         me.keep(&*(*last).buffer);
         (me.lib.give)(me.stream, last);
     }
 }
 
 impl Me {
+    unsafe fn point(&mut self, b: &Buffer) {
+        unsafe {
+            let all = if b.meta.is_null() { &[][..] } else { std::slice::from_raw_parts(b.meta, b.metas as usize) };
+            let Some(m) = all.iter().find(|m| m.kind == 5 && m.size >= 28 && !m.data.is_null()) else { return };
+            let n = |i: usize| m.data.cast::<i32>().add(i).read_unaligned();
+            let mut s = self.seen.0.lock().unwrap();
+            if n(0) == 0 {
+                return s.hand.at = None;
+            }
+            (s.hand.at, s.hand.tip) = (Some(pt(n(2), n(3))), pt(n(4), n(5)));
+            let at = n(6) as usize;
+            if at < 28 || at + 20 > m.size as usize {
+                return;
+            }
+            let k = |i: usize| n(at / 4 + i);
+            let (kind, w, h, stride, from) = (k(0), k(1), k(2), k(3) as usize, at + k(4) as usize);
+            if w < 1 || h < 1 || w > 1024 || h > 1024 || stride < w as usize * 4 || from + stride * h as usize > m.size as usize {
+                // Hidden, as while somebody types.
+                return s.hand.look = None;
+            }
+            let mut px = Vec::with_capacity((w * h) as usize);
+            for y in 0..h as usize {
+                let row = std::slice::from_raw_parts(m.data.add(from + y * stride), w as usize * 4);
+                let order = |c: &[u8; 4]| match kind {
+                    11 => [c[2], c[1], c[0], c[3]],
+                    13 => [c[3], c[2], c[1], c[0]],
+                    14 => [c[1], c[2], c[3], c[0]],
+                    _ => *c,
+                };
+                px.extend(row.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(order(c))));
+            }
+            s.hand.look = Some(Image { w, h, px });
+        }
+    }
+
     unsafe fn keep(&mut self, b: &Buffer) {
         let (w, h, red_first) = self.kind;
         if b.datas == 0 || b.data.is_null() {
@@ -317,6 +378,9 @@ pub struct Watch {
     /// Where that screen lies among all.
     out: Rect,
     px: Vec<u32>,
+    /// Draw the pointer, which comes by itself.
+    pointer: bool,
+    told: Option<Point>,
     _cast: Cast,
 }
 
@@ -359,7 +423,7 @@ pub fn watch(r: Rect, pointer: bool, outs: &[((i32, i32), Rect)]) -> Result<Watc
     (s.area, s.px) = (area, Vec::new());
     s.fresh = false;
     drop(s);
-    Ok(Watch { seen, area, out, px, _cast: cast })
+    Ok(Watch { seen, area, out, px, pointer: pointer && cast.loose, told: None, _cast: cast })
 }
 
 impl Camera for Watch {
@@ -373,6 +437,17 @@ impl Camera for Watch {
             s.fresh = false;
         }
         into.clone_from(&self.px);
+        if let Some(at) = s.hand.at {
+            if self.told != Some(at) {
+                self.told = Some(at);
+                // Whoever draws rings at clicks can learn it from nobody else here.
+                println!("hand {} {}", at.x + self.out.x, at.y + self.out.y);
+            }
+            if let (true, Some(look)) = (self.pointer, &s.hand.look) {
+                let r = Rect { x: 0, y: 0, ..self.area };
+                Canvas::new(into, r.w as usize, r).blend(look, at - s.hand.tip - pt(self.area.x, self.area.y), 255);
+            }
+        }
         Ok(())
     }
 
