@@ -20,6 +20,7 @@ pub mod secrets;
 pub mod settings;
 pub mod shelf;
 pub mod stitch;
+pub mod talk;
 pub mod text;
 pub mod ui;
 pub mod webp;
