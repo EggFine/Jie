@@ -16,7 +16,7 @@ mod tools;
 mod walk;
 mod windows;
 
-use crate::platform::{Backend, Event, Result, Role, Skip, WinId};
+use crate::platform::{Backend, Event, Result, Role, Skip, Spoken, WinId};
 use crate::store::{self, About};
 use apart::Said;
 use camera::{Camera, LensNews};
@@ -259,6 +259,8 @@ pub struct App {
     talking: (Option<For>, Hold),
     /// What the Tab key is on.
     walk: Option<walk::Walk>,
+    /// The last thing a screen reader was told beside what is in the windows.
+    said: String,
     /// Keys that this computer has no place to keep, for as long as Jie runs; by host.
     keys: HashMap<String, String>,
     /// How to say how much to think, by model.
@@ -301,6 +303,7 @@ impl App {
             threads: Vec::new(),
             copied: false,
             walk: None,
+            said: String::new(),
             quitting: false,
             talking: Default::default(),
             keys: HashMap::new(),
@@ -367,6 +370,7 @@ impl App {
     /// Call when no more events are waiting: draws everything that changed once.
     pub fn flush(&mut self, b: &mut dyn Backend) {
         self.repaint(b);
+        self.speak(b);
         self.maybe_leave(b);
     }
 
@@ -398,6 +402,8 @@ impl App {
                     self.grant(b, wish);
                 }
             }
+            Event::Reach(w, n, press) => self.reach(b, w, n, press),
+            Event::Slide(w, n, to) => self.slide(b, w, n, to),
             Event::Leave(w) => self.on_leave(b, w),
             Event::Timer(t) => self.on_timer(b, t),
             Event::Hotkey(HK_SCROLL_DONE) => self.end_scroll(b, true),
@@ -1142,6 +1148,9 @@ impl App {
         self.close_toast(b);
         if b.notify(text) {
             return;
+        }
+        if b.reader() {
+            b.announce(text);
         }
         let p = b.pointer();
         let (screen, scale) = b.screen_at(p);

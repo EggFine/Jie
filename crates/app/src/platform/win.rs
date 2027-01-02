@@ -298,6 +298,11 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
 }
 
+/// Put an event in line.
+pub(super) fn push(e: Event) {
+    try_with(|s| s.queue.push_back(e));
+}
+
 /// From inside the window procedure, which can run in the middle of anything.
 fn try_with(f: impl FnOnce(&mut State)) {
     STATE.with(|s| {
@@ -574,6 +579,12 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             input(Input::Preedit(String::new(), 0));
             return LRESULT(0);
         }
+        WM_GETOBJECT => {
+            if let Some(answer) = super::win_uia::asked(h, wp, lp) {
+                return answer;
+            }
+        }
+        WM_DESTROY => super::win_uia::closed(h),
         WM_CLOSE => {
             put(Event::Leave(id));
             return LRESULT(0);
@@ -1558,6 +1569,18 @@ impl Backend for Win {
         Box::new(move || unsafe {
             let _ = PostMessageW(Some(HWND(h as *mut c_void)), WM_WAKE, WPARAM(0), LPARAM(0));
         })
+    }
+
+    fn reader(&mut self) -> bool {
+        super::win_uia::wanted()
+    }
+
+    fn describe(&mut self, all: Vec<super::Spoken>) {
+        super::win_uia::describe(all);
+    }
+
+    fn announce(&mut self, words: &str) {
+        super::win_uia::announce(words);
     }
 
     fn quit(&mut self) {

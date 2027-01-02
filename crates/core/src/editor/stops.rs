@@ -16,10 +16,7 @@ impl View for Editor {
         }
         if !self.sel.is_empty() {
             // What is under the pointer while choosing, and what was chosen afterwards.
-            let of = self.wins.iter().find(|w| w.rect.contains(self.sel.center()));
-            let name = of.map_or(String::new(), |w| if w.title.is_empty() { w.app.clone() } else { w.title.clone() });
-            let name = if name.is_empty() { tr("截图", "Screenshot").into() } else { name };
-            v.push(Stop::new(Is::Text, self.sel, name).value(self.label().0).here(self.choosing));
+            v.push(Stop::new(Is::Text, self.sel, self.subject_name()).value(self.label().0).here(self.choosing));
             if self.shows_tools() {
                 let (text, r) = self.label();
                 v.push(Stop::new(Is::Button, r, tr("宽和高", "Width and height")).value(text));
@@ -60,9 +57,26 @@ impl View for Editor {
 }
 
 impl Editor {
+    /// The window that was pointed at, or what else was chosen.
+    fn subject_name(&self) -> String {
+        let pointed = if self.choosing { !matches!(self.drag, Drag::Region { .. }) } else { self.sel == self.picked };
+        if !pointed {
+            return tr("选中的区域", "The chosen area").into();
+        }
+        let of = self.wins.iter().find(|w| w.rect.contains(self.sel.center()));
+        let name = of.map_or("", |w| if w.title.is_empty() { &w.app } else { &w.title });
+        if name.is_empty() { tr("整个屏幕", "Whole screen").into() } else { name.into() }
+    }
+
     /// Whether the Tab key goes through the buttons now.
     pub fn walks(&self) -> bool {
         self.shows_tools() && self.typing.is_none() && self.sizing.is_none()
+    }
+
+    /// What should be said aloud when it changes: a short message, or the window that a click
+    /// would take.
+    pub fn says(&self) -> Option<String> {
+        self.toast.clone().or_else(|| self.choosing.then(|| self.subject_name()))
     }
 
     /// Draw the ring of the Tab key around this.

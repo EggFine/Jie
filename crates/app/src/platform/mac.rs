@@ -257,7 +257,12 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
 }
 
-fn push(e: Event) {
+/// A place on the desktop as the system counts: in points, from the bottom.
+pub(super) fn on_screen(r: Rect) -> NSRect {
+    with(|s| flip(to_points(&s.displays, r)))
+}
+
+pub(super) fn push(e: Event) {
     STATE.with(|s| {
         if let Ok(mut s) = s.try_borrow_mut() {
             s.queue.push_back(e)
@@ -389,6 +394,21 @@ define_class!(
         #[unsafe(method(isFlipped))]
         fn is_flipped(&self) -> bool {
             true
+        }
+
+        #[unsafe(method_id(accessibilityChildren))]
+        fn children(&self) -> Option<Retained<NSArray>> {
+            Some(super::mac_reader::children(self.ivars().id.get()))
+        }
+
+        #[unsafe(method_id(accessibilityFocusedUIElement))]
+        fn focused_part(&self) -> Option<Retained<AnyObject>> {
+            super::mac_reader::focused(self.ivars().id.get()).map(Into::into)
+        }
+
+        #[unsafe(method_id(accessibilityHitTest:))]
+        fn hit_part(&self, p: NSPoint) -> Option<Retained<AnyObject>> {
+            super::mac_reader::hit(self.ivars().id.get(), p).map(Into::into)
         }
 
         #[unsafe(method(isOpaque))]
@@ -1702,6 +1722,19 @@ impl Backend for Mac {
 
     fn waker(&self) -> Box<dyn Fn() + Send> {
         Box::new(nudge)
+    }
+
+    fn reader(&mut self) -> bool {
+        super::mac_reader::wanted()
+    }
+
+    fn describe(&mut self, all: Vec<super::Spoken>) {
+        super::mac_reader::describe(all, |w| self.view(w).map(|(p, v)| (p, Retained::into_super(v))));
+    }
+
+    fn announce(&mut self, words: &str) {
+        let win: Retained<AnyObject> = self.app.keyWindow().map_or_else(|| self.app.clone().into(), Into::into);
+        super::mac_reader::announce(&win, words);
     }
 
     fn quit(&mut self) {

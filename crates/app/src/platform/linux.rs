@@ -455,6 +455,7 @@ pub fn key_from_syms(now: u32, latin: Option<u32>) -> Key {
 // ---- event loop parts both backends use ------------------------------------------
 
 use super::Event;
+use super::atspi::Reader;
 use crate::app::{App, Ask};
 use std::collections::VecDeque;
 use std::io::Read;
@@ -470,6 +471,8 @@ pub struct Hub {
     pub quit: bool,
     /// Told to end from outside.
     pub ended: bool,
+    /// A screen reader, and whether one was looked for since something was opened.
+    reader: (Option<Reader>, bool),
 }
 
 static BYE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
@@ -486,7 +489,7 @@ impl Hub {
         let mut p = [0; 2];
         unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) };
         let wake = unsafe { (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1])) };
-        Hub { wake, listener: None, timers: Vec::new(), queue: VecDeque::new(), quit: false, ended: false }
+        Hub { wake, listener: None, timers: Vec::new(), queue: VecDeque::new(), quit: false, ended: false, reader: (None, false) }
     }
 
     pub fn new(listen: bool) -> Hub {
@@ -505,6 +508,19 @@ impl Hub {
         });
         hub.listener = listener.flatten();
         hub
+    }
+
+    /// Looks for one the first time it is asked after a rest.
+    pub fn reader(&mut self) -> Option<&mut Reader> {
+        if !std::mem::replace(&mut self.reader.1, true) && self.reader.0.is_none() && Reader::wanted() {
+            self.reader.0 = Reader::new();
+        }
+        self.reader.0.as_mut()
+    }
+
+    /// Nothing is open any more.
+    pub fn rest(&mut self) {
+        self.reader.1 = false;
     }
 
     /// No more commands from here on, and a signal ends the program at once.
@@ -538,6 +554,7 @@ impl Hub {
         let mut p: Vec<libc::pollfd> = fds.iter().map(|&fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
         p.push(libc::pollfd { fd: self.wake.0.as_raw_fd(), events: libc::POLLIN, revents: 0 });
         p.push(libc::pollfd { fd: self.listener.as_ref().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 });
+        p.push(libc::pollfd { fd: self.reader.0.as_ref().map_or(-1, |r| r.fd()), events: libc::POLLIN, revents: 0 });
         unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, ms) };
         let n = fds.len();
         if p[n].revents != 0 {
@@ -547,6 +564,9 @@ impl Hub {
                 (self.quit, self.ended) = (true, true);
             }
             self.queue.push_back(Event::Wake);
+        }
+        if p[n + 2].revents != 0 && !self.reader.0.as_mut().is_some_and(|r| r.read(&mut self.queue)) {
+            self.reader.0 = None;
         }
         if p[n + 1].revents != 0
             && let Some(l) = &self.listener

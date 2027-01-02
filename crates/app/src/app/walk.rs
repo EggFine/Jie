@@ -15,27 +15,35 @@ pub(super) struct Walk {
     spaced: bool,
 }
 
-/// What a window says is in it, where that lies on the desktop, and its scale.
-pub(super) type Seen = (Vec<Stop>, Point, f32);
+/// What a window says is in it, and where that lies.
+pub(super) struct Seen {
+    stops: Vec<Stop>,
+    /// From places in the view to those on the desktop.
+    by: Point,
+    scale: f32,
+    r: Rect,
+    title: &'static str,
+}
 
 impl App {
-    pub(super) fn seen(&self, w: WinId) -> Option<Seen> {
+    fn seen(&self, w: WinId) -> Option<Seen> {
         let f = &*self.fonts;
-        let of = |id: WinId, v: &dyn View, r: Rect, s: f32| (id == w).then(|| (v.stops(f), pt(r.x, r.y), s));
+        let of =
+            |id: WinId, v: &dyn View, r: Rect, scale: f32, title| (id == w).then(|| Seen { stops: v.stops(f), by: pt(r.x, r.y), scale, r, title });
         let one = [
-            self.popup.as_ref().and_then(|p| of(p.win, &p.menu, p.r, p.menu.scale)),
-            self.settings.as_ref().and_then(|s| of(s.id, &s.view, s.r, s.view.scale)),
-            self.cutting.as_ref().and_then(|s| of(s.win.id, &s.win.view, s.win.r, s.win.view.scale)),
-            self.gallery.as_ref().and_then(|s| of(s.id, &s.view, s.r, s.view.scale)),
-            self.corner.as_ref().and_then(|s| of(s.win, &s.card, s.r, s.card.scale)),
-            self.scrolling.as_ref().and_then(|s| of(s.panel, &s.view, s.panel_at, s.view.scale)),
-            self.filming.as_ref().and_then(|s| s.bar.and_then(|(id, r)| of(id, &s.view, r, s.view.scale))),
+            self.popup.as_ref().and_then(|p| of(p.win, &p.menu, p.r, p.menu.scale, tr("菜单", "Menu"))),
+            self.settings.as_ref().and_then(|s| of(s.id, &s.view, s.r, s.view.scale, tr("设置", "Settings"))),
+            self.cutting.as_ref().and_then(|s| of(s.win.id, &s.win.view, s.win.r, s.win.view.scale, tr("剪辑", "Trim a recording"))),
+            self.gallery.as_ref().and_then(|s| of(s.id, &s.view, s.r, s.view.scale, tr("历史", "History"))),
+            self.corner.as_ref().and_then(|s| of(s.win, &s.card, s.r, s.card.scale, tr("截好的图", "The screenshot"))),
+            self.scrolling.as_ref().and_then(|s| of(s.panel, &s.view, s.panel_at, s.view.scale, tr("长截图", "Scrolling capture"))),
+            self.filming.as_ref().and_then(|s| s.bar.and_then(|(id, r)| of(id, &s.view, r, s.view.scale, tr("录屏", "Recording")))),
         ];
         one.into_iter().flatten().next().or_else(|| {
             let s = self.session.as_ref()?;
             let r = s.wins.iter().find(|x| x.0 == w)?.1;
-            let o = s.editor.origin().map_or(pt(0, 0), |o| pt(r.x, r.y) - o);
-            Some((s.editor.stops(f), o, s.editor.scale()))
+            let by = s.editor.origin().map_or(pt(0, 0), |o| pt(r.x, r.y) - o);
+            Some(Seen { stops: s.editor.stops(f), by, scale: s.editor.scale(), r, title: tr("截图", "Screenshot") })
         })
     }
 
@@ -67,7 +75,7 @@ impl App {
             // Typed on: that goes into a field, where the eye is now.
             Input::Text(_) | Input::Preedit(..) if !writes => self.unring(b),
             Input::Key(k, m) if !m.ctrl && !m.alt => {
-                let Some((all, ..)) = self.seen(w) else { return false };
+                let Some(Seen { stops: all, .. }) = self.seen(w) else { return false };
                 match (k, now) {
                     (Key::Tab, now) => {
                         if let Some(r) = Ring::step(now.as_ref(), &all, m.shift) {
@@ -116,15 +124,15 @@ impl App {
 
     /// Click there, as if the pointer were.
     pub(super) fn press(&mut self, b: &mut dyn Backend, w: WinId, at: Point) {
-        let Some((_, o, _)) = self.seen(w) else { return };
-        let (at, mods) = (at + o, Mods::default());
+        let Some(Seen { by, .. }) = self.seen(w) else { return };
+        let (at, mods) = (at + by, Mods::default());
         self.put_in(b, w, Input::Move(at, mods));
         self.put_in(b, w, Input::Down { at, button: Button::Left, clicks: 1, mods });
         self.put_in(b, w, Input::Up { at, button: Button::Left, mods });
     }
 
     fn ring_on(&mut self, b: &mut dyn Backend, w: WinId, ring: Ring) {
-        let Some((_, o, scale)) = self.seen(w) else { return };
+        let Some(Seen { by, scale, .. }) = self.seen(w) else { return };
         if let Some(s) = self.settings.as_mut().filter(|s| s.id == w)
             && let Some(wish) = s.view.leave_field()
         {
@@ -136,7 +144,7 @@ impl App {
         if matches!(stop.kind, Kind::Field | Kind::Picture) && !stop.here {
             self.press(b, w, stop.spot());
         } else {
-            self.put_in(b, w, Input::Move(stop.r.center() + o, Mods::default()));
+            self.put_in(b, w, Input::Move(stop.r.center() + by, Mods::default()));
         }
     }
 
@@ -150,10 +158,10 @@ impl App {
     pub(super) fn see_ring(&mut self, b: &mut dyn Backend) {
         let Some(k) = &self.walk else { return };
         let (win, was) = (k.win, k.at);
-        let Some((all, o, _)) = self.seen(win) else { return self.walk = None };
+        let Some(Seen { stops: all, by: o, .. }) = self.seen(win) else { return self.walk = None };
         let k = self.walk.as_mut().unwrap();
         let now = k.ring.find(&all).map(|n| all[n].clone());
-        k.at = now.as_ref().map(|s| s.r.offset(o.x, o.y));
+        k.at = now.as_ref().map(|s| s.outline().offset(o.x, o.y));
         let at = k.at;
         if let Some(s) = now {
             k.ring.at = s;
@@ -185,6 +193,78 @@ impl App {
             if let Some((r, s)) = at {
                 paint_ring(c, r, s);
             }
+        }
+    }
+
+    // ---- screen readers ------------------------------------------------------------------
+
+    /// Tell a screen reader, if there is one, what is in the windows by now.
+    pub(super) fn speak(&mut self, b: &mut dyn Backend) {
+        if !b.reader() {
+            return;
+        }
+        let mut wins: Vec<WinId> = self.session.iter().flat_map(|s| s.wins.iter().map(|w| w.0)).collect();
+        wins.extend(self.settings.iter().map(|s| s.id).chain(self.gallery.iter().map(|s| s.id)).chain(self.cutting.iter().map(|s| s.win.id)));
+        wins.extend(self.corner.iter().map(|s| s.win).chain(self.scrolling.iter().map(|s| s.panel)));
+        wins.extend(self.filming.iter().filter_map(|f| f.bar_win()).chain(self.popup.iter().map(|p| p.win)));
+        let mut all: Vec<Spoken> = self.pins.iter().map(Self::pin_spoken).collect();
+        for win in wins {
+            let Some(mut s) = self.seen(win) else { continue };
+            let ring = self.walk.as_ref().filter(|k| k.win == win).and_then(|k| k.ring.find(&s.stops));
+            let focus = ring.or_else(|| s.stops.iter().position(|s| s.here));
+            s.stops.iter_mut().for_each(|t| t.r = t.r.offset(s.by.x, s.by.y));
+            all.push(Spoken { win, title: s.title, r: s.r, stops: s.stops, focus });
+        }
+        b.describe(all);
+        // What is only shown for a moment, or changes away from where the keys are.
+        let says = [
+            self.session.as_ref().and_then(|s| s.editor.says()),
+            self.settings.as_ref().map(|s| s.view.note.clone()),
+            self.gallery.as_ref().map(|s| s.view.note.clone()),
+            self.cutting.as_ref().map(|s| s.win.view.note.clone()),
+        ];
+        let says = says.into_iter().flatten().find(|t| !t.is_empty()).unwrap_or_default();
+        if says != self.said {
+            if !says.is_empty() {
+                b.announce(&says);
+            }
+            self.said = says;
+        }
+    }
+
+    fn pin_spoken(p: &Pin) -> Spoken {
+        let size = format!("{} × {}", p.img.w, p.img.h);
+        let stop = Stop::new(Kind::Picture, p.r, tr("贴在屏幕上的图", "Pinned picture")).value(size);
+        Spoken { win: p.win, title: tr("贴在屏幕上的图", "Pinned picture"), r: p.r, stops: vec![stop], focus: None }
+    }
+
+    /// A screen reader wants to go there, or press it. It knows of what was said last.
+    pub(super) fn reach(&mut self, b: &mut dyn Backend, w: WinId, n: usize, press: bool) {
+        if let Some(p) = self.pins.iter().find(|p| p.win == w) {
+            let (at, mods) = (p.r.center(), Mods::default());
+            if press {
+                self.put_in(b, w, Input::Down { at, button: Button::Right, clicks: 1, mods });
+            }
+            return;
+        }
+        let Some(stop) = self.seen(w).and_then(|s| s.stops.get(n).cloned()).filter(|s| !s.off && s.kind != Kind::Text) else { return };
+        if press {
+            self.press(b, w, stop.spot());
+        }
+        if stop.kind != Kind::Row && self.walks(w) {
+            self.ring_on(b, w, Ring { at: stop });
+        }
+        self.see_ring(b);
+    }
+
+    /// The same for the value of a slider, from nothing to one.
+    pub(super) fn slide(&mut self, b: &mut dyn Backend, w: WinId, n: usize, to: f32) {
+        let stop = self.seen(w).and_then(|s| s.stops.get(n).cloned());
+        if let Some(s) = stop.filter(|s| !s.off)
+            && let Some((.., now)) = s.track
+            && let Some(at) = s.slid(to - now)
+        {
+            self.press(b, w, at);
         }
     }
 }

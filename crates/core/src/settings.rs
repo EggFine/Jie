@@ -1058,16 +1058,7 @@ impl Settings {
         if self.page == Page::Welcome && self.note.is_empty() {
             return;
         }
-        let foot = if self.note.is_empty() {
-            let word = if self.config.talks.on {
-                tr("，只在你要翻译时联网，不收集任何东西", ", goes online only to translate, collects nothing")
-            } else {
-                tr("，不联网，不收集任何东西", ", never goes online, collects nothing")
-            };
-            concat!("Jie ", env!("CARGO_PKG_VERSION")).to_string() + word
-        } else {
-            self.note.clone()
-        };
+        let foot = self.foot();
         let x = if self.page == Page::Welcome { 40.0 } else { SIDE + 24.0 };
         let y = all.bottom() - self.u(if self.page == Page::Welcome { 92.0 } else { 32.0 });
         let ink = match (self.note.is_empty(), self.good) {
@@ -1303,6 +1294,20 @@ impl Settings {
         let k = ((well.w - self.u(20.0)) as f32 / done.w as f32).min((well.h - self.u(12.0)) as f32 / done.h as f32);
         let small = done.resized(((done.w as f32 * k) as i32).max(1), ((done.h as f32 * k) as i32).max(1));
         c.blend(&small, pt(well.center().x - small.w / 2, well.center().y - small.h / 2), 255);
+    }
+
+    /// The line at the bottom.
+    fn foot(&self) -> String {
+        if self.note.is_empty() {
+            let word = if self.config.talks.on {
+                tr("，只在你要翻译时联网，不收集任何东西", ", goes online only to translate, collects nothing")
+            } else {
+                tr("，不联网，不收集任何东西", ", never goes online, collects nothing")
+            };
+            concat!("Jie ", env!("CARGO_PKG_VERSION")).to_string() + word
+        } else {
+            self.note.clone()
+        }
     }
 
     /// What the first window says: how far down, and its two lines.

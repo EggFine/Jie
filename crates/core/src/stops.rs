@@ -80,6 +80,12 @@ impl Stop {
         }
     }
 
+    /// What the ring goes around.
+    pub fn outline(&self) -> Rect {
+        let pad = self.r.h / 3;
+        self.track.map_or(self.r, |(a, b, _)| rect(a - pad, self.r.y, b - a + 2 * pad, self.r.h))
+    }
+
     /// The same a step further along.
     pub fn slid(&self, by: f32) -> Option<Point> {
         let (a, b, v) = self.track?;

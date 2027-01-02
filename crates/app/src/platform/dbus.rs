@@ -277,6 +277,8 @@ pub struct Message {
     pub to: String,
     pub from: String,
     pub body: Vec<Value>,
+    /// Nothing is to be started for this.
+    pub quiet: bool,
 }
 
 impl Message {
@@ -304,7 +306,7 @@ impl Message {
         if files > 0 {
             field(9, Uint(files));
         }
-        let mut out = vec![b'l', self.kind, 0, 1];
+        let mut out = vec![b'l', self.kind, (self.quiet as u8) << 1, 1];
         out.extend((body.len() as u32).to_le_bytes());
         out.extend(self.serial.to_le_bytes());
         write(&mut out, &Array("(yv)".into(), fields));
@@ -359,6 +361,11 @@ impl Bus {
         let list = std::env::var("DBUS_SESSION_BUS_ADDRESS")
             .or_else(|_| std::env::var("XDG_RUNTIME_DIR").map(|d| format!("unix:path={d}/bus")))
             .map_err(|_| "no session bus")?;
+        Bus::at(&list)
+    }
+
+    /// The bus with this address.
+    pub fn at(list: &str) -> Result<Bus> {
         let sock = list
             .split(';')
             .filter_map(|a| a.strip_prefix("unix:"))
@@ -426,6 +433,10 @@ impl Bus {
     /// Ask and wait for the answer; anything else that arrives is kept for later.
     pub fn call(&mut self, to: &str, path: &str, interface: &str, member: &str, body: Vec<Value>, secs: u64) -> Result<Vec<Value>> {
         let m = Message { kind: 1, to: to.into(), path: path.into(), interface: interface.into(), member: member.into(), body, ..Message::default() };
+        self.ask(m, secs)
+    }
+
+    pub fn ask(&mut self, m: Message, secs: u64) -> Result<Vec<Value>> {
         let id = self.send(m)?;
         let end = Instant::now() + Duration::from_secs(secs);
         loop {

@@ -7,7 +7,7 @@ use jie_core::formats::Format;
 use jie_core::geom::{Point, Rect};
 use jie_core::image::Image;
 use jie_core::input::{Cursor, Input, Key, Mods, WinInfo};
-use jie_core::ui::tr;
+use jie_core::stops::Stop;
 use jie_core::words::{Row, in_rows};
 use jie_film::cut::{Pack, Play, Rate, Show};
 use jie_film::make;
@@ -15,6 +15,8 @@ use jie_film::mp4::Track;
 use jie_film::take::Press;
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "linux")]
+mod atspi;
 #[cfg(target_os = "linux")]
 mod beside;
 #[cfg(target_os = "linux")]
@@ -33,6 +35,9 @@ mod letters;
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod mac;
+#[cfg(target_os = "macos")]
+mod mac_reader;
+mod told;
 #[cfg(target_os = "linux")]
 mod tray;
 #[cfg(target_os = "linux")]
@@ -44,6 +49,8 @@ mod wayland;
 pub mod win;
 #[cfg(windows)]
 mod win_net;
+#[cfg(windows)]
+mod win_uia;
 #[cfg(target_os = "linux")]
 mod wire;
 #[cfg(target_os = "linux")]
@@ -202,8 +209,23 @@ pub enum Event {
     Tray(bool, Point),
     /// A command line handed over by a second copy of the program.
     Command(Vec<String>),
+    /// A screen reader goes to what is in a window under this number, or presses it.
+    Reach(WinId, usize, bool),
+    /// It moves a slider there.
+    Slide(WinId, usize, f32),
     /// Something worth a look later (worker thread finished).
     Wake,
+}
+
+/// A window as screen readers are told of it. Places are those on the desktop.
+#[derive(Clone, PartialEq)]
+pub struct Spoken {
+    pub win: WinId,
+    pub title: &'static str,
+    pub r: Rect,
+    pub stops: Vec<Stop>,
+    /// What the keys go to.
+    pub focus: Option<usize>,
 }
 
 pub type Paint<'a> = &'a mut dyn FnMut(&mut Canvas);
@@ -310,6 +332,14 @@ pub trait Backend {
     fn after(&mut self, ms: u32, token: u32);
     /// Lets another thread wake the event loop.
     fn waker(&self) -> Box<dyn Fn() + Send>;
+    /// Whether a screen reader wants to know what is in the windows.
+    fn reader(&mut self) -> bool {
+        false
+    }
+    /// What is in them by now.
+    fn describe(&mut self, _all: Vec<Spoken>) {}
+    /// Say this now.
+    fn announce(&mut self, _words: &str) {}
     /// Nothing is open any more: give unused memory back.
     fn rest(&mut self) {}
     fn quit(&mut self);
@@ -446,9 +476,9 @@ pub fn lacks_letters() -> Option<String> {
         return None;
     }
     #[cfg(target_os = "linux")]
-    return linux::lacks().map(|l| jie_core::ui::fill(tr("要认中文，还得装 tesseract 的中文包（{0}）", ""), &[&l]));
+    return linux::lacks().map(|l| jie_core::ui::fill(jie_core::ui::tr("要认中文，还得装 tesseract 的中文包（{0}）", ""), &[&l]));
     #[cfg(windows)]
-    return (!win::ocr::is_for_reader()).then(|| tr("系统里没有中文识别，可在 Windows 设置的“语言”里添加", "").into());
+    return (!win::ocr::is_for_reader()).then(|| jie_core::ui::tr("系统里没有中文识别，可在 Windows 设置的“语言”里添加", "").into());
     #[cfg(target_os = "macos")]
     None
 }

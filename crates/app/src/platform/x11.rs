@@ -1609,7 +1609,24 @@ impl Backend for X11 {
         self.hub.waker()
     }
 
+    fn reader(&mut self) -> bool {
+        self.hub.reader().is_some()
+    }
+
+    fn describe(&mut self, all: Vec<super::Spoken>) {
+        if let Some(r) = self.hub.reader() {
+            r.describe(all);
+        }
+    }
+
+    fn announce(&mut self, words: &str) {
+        if let Some(r) = self.hub.reader() {
+            r.announce(words);
+        }
+    }
+
     fn rest(&mut self) {
+        self.hub.rest();
         linux::rest();
     }
 

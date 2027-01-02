@@ -45,9 +45,9 @@ impl View for Settings {
                 v.push(Stop::new(Kind::Text, self.row(i), &l.label).value(t).help(&l.sub));
             }
         }
-        if !self.note.is_empty() {
+        if self.page != Page::Welcome || !self.note.is_empty() {
             let (w, h) = self.size();
-            v.push(Stop::new(Kind::Text, rect(self.u(SIDE + 24.0), h - self.u(32.0), w - self.u(SIDE + 48.0), self.u(20.0)), &self.note));
+            v.push(Stop::new(Kind::Text, rect(self.u(SIDE + 24.0), h - self.u(32.0), w - self.u(SIDE + 48.0), self.u(20.0)), self.foot()));
         }
         let close = parts.iter().filter(|p| p.0 == Set::Close);
         v.extend(close.map(|p| Stop::new(Kind::Button, p.1, tr("关闭", "Close"))));
@@ -72,8 +72,9 @@ impl Settings {
             Ctl::Key(_) => self.key_stop(&l.label, p),
             Ctl::Field(_) | Ctl::Secret if n == 0 => {
                 let box_ = Self::field_of(l.what).map(|n| &self.fields[n]);
-                let text = box_.map_or("", |b| if b.hidden || b.text.is_empty() { b.hint } else { &b.text });
-                Stop::new(Kind::Field, r, &l.label).value(text).here(box_.is_some_and(|b| b.focus))
+                let (text, hint) = box_.map_or(("", ""), |b| if b.hidden || b.text.is_empty() { ("", b.hint) } else { (&*b.text, "") });
+                let help = [hint, &*l.sub].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(tr("，", ", "));
+                return Stop::new(Kind::Field, r, &l.label).value(text).help(help).here(box_.is_some_and(|b| b.focus));
             }
             Ctl::Drop(now) => Stop::new(Kind::Drop, r, &l.label).value(now),
             Ctl::Slide(v) => {
