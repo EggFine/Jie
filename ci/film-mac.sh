@@ -9,6 +9,12 @@ busy() { local e=$((SECONDS + $1)); while [ $SECONDS -lt $e ]; do cliclick "t:nu
 # take SECONDS AREA FPS FLAGS FILE : ORDERS...
 echo "== the picture, and beeps"
 (sleep 4; echo stop) | JIE_TONE=1 "$J" --apart zh take "60 60 640 360" 30 -p one.mp4 > out.txt 2> err.txt & P=$!; sleep 1; cliclick m:200,200 w:300 m:300,250 w:300 m:420,300 w:300; busy 2; wait $P; tail -2 out.txt; head -5 err.txt; file one.mp4
+echo "== what it can become"
+"$J" --apart zh outs < /dev/null; echo
+make() { local t=$(python3 -c 'import time; print(time.time())'); sleep 30 | "$J" --apart zh make one.mp4 "$1" "$2" "back 12 50 40 auto 0" 1 4282409089 "" | grep -v '^at' & local p=$!; while ! [ -e "$1" ] && kill -0 $p 2>/dev/null; do sleep 0.05; done; python3 -c "import time; print('$1', round(time.time() - $t, 2), 's')"; ls -l "$1" | awk '{print $5}'; }
+make trim.mp4 "mp4 700 2500 0 0 0 0 100 100 100 100 0 0"; file trim.mp4; make back.mp4 "mp4 0 2500 0 0 0 0 200 100 30 100 0 2"; file back.mp4; make hevc.mp4 "hevc 0 2500 0 0 0 0 100 100 100 100 0 0"; file hevc.mp4; make small.gif "gif 0 2000 0 0 0 0 100 100 100 50 0 0"; make clear.mov "mov 0 1000 0 0 0 0 100 100 100 100 0 1"; make sound.m4a "m4a 0 2500 0 0 0 0 100 100 100 100 0 0"; make clear.webp "webp 0 1000 0 0 0 0 100 100 100 100 0 1"
+# The system's own player has to know them, the see-through one above all.
+qlmanage -t -s 800 -o . clear.mov trim.mp4 > /dev/null 2>&1; for f in clear.mov trim.mp4; do sips -g hasAlpha $f.png | tail -1; pic $f.png ql-$f; done; afinfo sound.m4a | grep -E 'format|duration'
 echo "== the newer codec, a pause, sixty a second"
 busy 5 & (sleep 2; echo pause; sleep 1; echo go; sleep 1; echo stop) | "$J" --apart zh take "60 60 640 360" 60 -ph two.mp4 > out.txt 2> err.txt; tail -1 out.txt; head -5 err.txt; file two.mp4
 echo "== what the Mac plays"
