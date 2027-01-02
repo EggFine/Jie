@@ -736,7 +736,12 @@ impl X11 {
                 }
             }
             XEvent::VisibilityNotify(e) if e.state != Visibility::UNOBSCURED => self.raise_pin(e.window),
-            XEvent::LeaveNotify(e) if e.mode == NotifyMode::NORMAL => self.hub.queue.push_back(Event::Leave(e.event)),
+            // For the large windows this word means that they are to be closed.
+            XEvent::LeaveNotify(e) if e.mode == NotifyMode::NORMAL => {
+                if self.wins.get(&e.event).is_some_and(|w| w.role != Role::Window) {
+                    self.hub.queue.push_back(Event::Leave(e.event));
+                }
+            }
             XEvent::ClientMessage(e) if e.type_ == self.a.WM_PROTOCOLS && e.data.as_data32()[0] == self.a.WM_DELETE_WINDOW => {
                 self.hub.queue.push_back(Event::Leave(e.window));
             }
