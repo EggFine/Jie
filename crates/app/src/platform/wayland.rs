@@ -566,7 +566,8 @@ impl Wl {
                 let Some(fd) = self.w.take_fd() else { return Ok(()) };
                 let _ = std::fs::File::from(fd).write_all(self.carry.0.as_bytes());
             }
-            (Kind::Carry, 2) => self.carry.2 = Some(false),
+            // Some send this one after the other.
+            (Kind::Carry, 2) => self.carry.2 = self.carry.2.or(Some(false)),
             (Kind::Carry, 3) => self.carry.1 = true,
             (Kind::Carry, 4) => self.carry.2 = Some(true),
             (Kind::Source, op) => {

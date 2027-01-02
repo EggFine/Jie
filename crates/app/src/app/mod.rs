@@ -158,6 +158,8 @@ enum Found {
     /// Text of a file, for the clipboard.
     Copy(Said),
     Small(u64, Option<Image>),
+    /// The picture behind a screenshot.
+    Paper(Option<Image>),
     /// The history has changed.
     Kept,
     /// What the system writes besides the formats of our own.
@@ -519,6 +521,19 @@ impl App {
         self.session = Some(Session { editor, wins: Vec::new(), from: None, about: About::default(), dress: true, only });
         self.show_session(b, areas);
         trace("overlay visible", t);
+        self.fetch_paper(b);
+    }
+
+    /// The backdrop chosen last time may be a picture: load it while they choose an area.
+    fn fetch_paper(&mut self, b: &mut dyn Backend) {
+        let Some(s) = self.session.as_ref().filter(|s| s.editor.needs().is_some()) else { return };
+        let look = &s.editor.look;
+        let file = if look.ground == Ground::Wallpaper { b.wallpaper() } else { Some(PathBuf::from(&look.picture)) };
+        let (tx, wake) = (self.found.0.clone(), b.waker());
+        self.spawn(move || {
+            let _ = tx.send(Found::Paper(file.and_then(|f| apart::open(&f).ok())));
+            wake();
+        });
     }
 
     fn show_session(&mut self, b: &mut dyn Backend, areas: Vec<Rect>) {
@@ -552,9 +567,7 @@ impl App {
         editor.looks = self.config.looks.clone();
         self.session = Some(Session { editor, wins: Vec::new(), from: None, about, dress, only: None });
         self.show_session(b, vec![screen]);
-        if let Some(a) = self.session.as_ref().and_then(|s| s.editor.needs()) {
-            self.carry_out(b, a);
-        }
+        self.fetch_paper(b);
     }
 
     /// Take a picture of the history up again where it was left.
@@ -966,6 +979,12 @@ impl App {
                     } else if b.copy_text(&t).is_ok() {
                         self.copied = true;
                         self.tell(b, Icon::Check, tr("文字已复制", "Text copied"));
+                    }
+                }
+                Found::Paper(img) => {
+                    if let Some(s) = self.session.as_mut().filter(|s| s.editor.needs().is_some()) {
+                        s.editor.set_paper(img.map(|i| Rc::new(Paper::new(i))));
+                        self.repaint(b);
                     }
                 }
                 Found::Small(id, img) => self.small_ready(b, id, img),
