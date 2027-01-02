@@ -210,6 +210,7 @@ dependencies = [
  "objc2-screen-capture-kit",
  "objc2-vision",
  "windows",
+ "windows-core",
  "x11rb",
  "xim",
 ]

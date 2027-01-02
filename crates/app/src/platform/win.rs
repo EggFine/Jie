@@ -1280,7 +1280,10 @@ impl Backend for Win {
     }
 
     fn drag_out(&mut self, id: WinId, f: &Path, _: &Image) -> bool {
-        files::drag(hwnd(id), f).unwrap_or(false)
+        files::drag(hwnd(id), f).unwrap_or_else(|e| {
+            eprintln!("jie: {e}");
+            false
+        })
     }
 
     fn share(&mut self, id: WinId, f: &Path) {

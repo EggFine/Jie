@@ -234,8 +234,8 @@ impl Look {
         f.put_centered(c, &self.caption, room, px, with_alpha(contrast(under), 200));
     }
 
-    /// Dress a finished picture.
-    pub fn apply(&self, pic: &Image, s: f32, paper: Option<&Paper>, f: &Fonts) -> Image {
+    /// Dress a finished picture. Without a tone its own is taken.
+    pub fn apply(&self, pic: &Image, s: f32, tone: Option<Color>, paper: Option<&Paper>, f: &Fonts) -> Image {
         if self.is_plain() {
             return pic.clone();
         }
@@ -243,7 +243,7 @@ impl Look {
         let mut img = Image::new(all.w, all.h);
         let mut c = Canvas::on(&mut img, pt(all.x, all.y));
         c.blit(pic, pt(0, 0));
-        let tone = tone_of(pic.rect(), &|p| pic.get(p.x, p.y));
+        let tone = tone.unwrap_or_else(|| tone_of(pic.rect(), &|p| pic.get(p.x, p.y)));
         self.paint(&mut c, pic.rect(), s, tone, paper, &|c, r| c.clear(r, 0), f);
         img
     }
@@ -295,33 +295,41 @@ impl Look {
     }
 }
 
-/// A lively version of a picture's own average colour.
+/// The colour a picture is mostly about; grey if it is about none.
 pub fn tone_of(r: Rect, at: &dyn Fn(Point) -> u32) -> Color {
-    let (mut sum, mut n) = ([0u64; 3], 0u64);
-    let step = (r.w.max(r.h) / 40).max(1) as usize;
+    // Twelve parts of the colour wheel: how much there is, and its sum.
+    let (mut wheel, mut all) = ([[0u64; 4]; 12], 0u64);
+    let step = (r.w.max(r.h) / 90).max(1) as usize;
     for y in (r.y..r.bottom()).step_by(step) {
         for x in (r.x..r.right()).step_by(step) {
             let p = at(pt(x, y));
             let v = [16, 8, 0].map(|s| (p >> s) & 255);
-            // Greys say little about the mood: count colourful pixels more.
-            let w = (1 + v[0].max(v[1]).max(v[2]) - v[0].min(v[1]).min(v[2])) as u64;
-            for (s, v) in sum.iter_mut().zip(v) {
-                *s += v as u64 * w;
+            let d = v[0].max(v[1]).max(v[2]) - v[0].min(v[1]).min(v[2]);
+            all += 255;
+            if d >= 20 {
+                let part = &mut wheel[hsl(p).0 as usize / 30 % 12];
+                for (s, v) in part.iter_mut().zip([1, v[0], v[1], v[2]]) {
+                    *s += (v * d) as u64;
+                }
             }
-            n += w;
         }
     }
-    if n == 0 {
-        return 0xFF6C8AE4;
+    // A mark or an icon says nothing about the whole.
+    if wheel.iter().map(|w| w[0]).sum::<u64>() * 150 < all {
+        return 0xFF808080;
     }
-    let (h, s, _) = hsl(0xFF000000 | ((sum[0] / n) as u32) << 16 | ((sum[1] / n) as u32) << 8 | (sum[2] / n) as u32);
-    from_hsl(if s < 6 { 215 } else { h }, 62, 62)
+    let near = |i: usize| [wheel[(i + 11) % 12], wheel[i], wheel[(i + 1) % 12]];
+    let best = (0..12).max_by_key(|i| near(*i).iter().map(|w| w[0]).sum::<u64>() + wheel[*i][0]).unwrap_or(0);
+    let sum = near(best).iter().fold([0u64; 4], |a, w| [a[0] + w[0], a[1] + w[1], a[2] + w[2], a[3] + w[3]]);
+    let v = |i: usize| (sum[i] / sum[0].max(1)) as u32;
+    0xFF000000 | v(1) << 16 | v(2) << 8 | v(3)
 }
 
-/// Both ends of the blend that goes with a tone.
+/// Both ends of the blend that goes with a tone: equally light and colourful for every hue.
 pub fn ends_of(tone: Color) -> (Color, Color) {
-    let (h, _, _) = hsl(tone);
-    (from_hsl((h + 335) % 360, 70, 74), from_hsl((h + 25) % 360, 62, 55))
+    let (_, c, h) = oklch(tone);
+    let h = if c < 0.02 { 258.0 } else { h };
+    (from_oklch(0.84, 0.07, h - 14.0), from_oklch(0.66, 0.115, h + 10.0))
 }
 
 pub fn hsl(c: Color) -> (u32, u32, u32) {
@@ -342,23 +350,6 @@ pub fn hsl(c: Color) -> (u32, u32, u32) {
     ((h * 60.0).round() as u32 % 360, (s * 100.0).round() as u32, (l * 100.0).round() as u32)
 }
 
-pub fn from_hsl(h: u32, s: u32, l: u32) -> Color {
-    let (h, s, l) = (h as f32 / 60.0, s as f32 / 100.0, l as f32 / 100.0);
-    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
-    let x = c * (1.0 - (h.rem_euclid(2.0) - 1.0).abs());
-    let (r, g, b) = match h as u32 {
-        0 => (c, x, 0.0),
-        1 => (x, c, 0.0),
-        2 => (0.0, c, x),
-        3 => (0.0, x, c),
-        4 => (x, 0.0, c),
-        _ => (c, 0.0, x),
-    };
-    let m = l - c / 2.0;
-    let q = |v: f32| ((v + m) * 255.0).round() as u32;
-    0xFF000000 | q(r) << 16 | q(g) << 8 | q(b)
-}
-
 /// Lightness, chroma and hue as eyes see them, the way CSS writes it.
 pub fn oklch(c: Color) -> (f32, f32, f32) {
     let lin = |s: u32| {
@@ -374,6 +365,24 @@ pub fn oklch(c: Color) -> (f32, f32, f32) {
     let chroma = a.hypot(q);
     let hue = if chroma < 5e-4 { 0.0 } else { q.atan2(a).to_degrees().rem_euclid(360.0) };
     (0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s, chroma, hue)
+}
+
+pub fn from_oklch(l: f32, c: f32, h: f32) -> Color {
+    let (b, a) = h.to_radians().sin_cos();
+    let (a, b) = (a * c, b * c);
+    let (x, y, z) = (
+        (l + 0.396_337_78 * a + 0.215_803_76 * b).powi(3),
+        (l - 0.105_561_346 * a - 0.063_854_17 * b).powi(3),
+        (l - 0.089_484_18 * a - 1.291_485_5 * b).powi(3),
+    );
+    let q = |v: f32| {
+        let v = v.clamp(0.0, 1.0);
+        let v = if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        (v * 255.0).round() as u32
+    };
+    let r = q(4.076_741_7 * x - 3.307_711_6 * y + 0.230_969_94 * z);
+    let g = q(-1.268_438 * x + 2.609_757_4 * y - 0.341_319_38 * z);
+    0xFF000000 | r << 16 | g << 8 | q(-0.004_196_086_3 * x - 0.703_418_6 * y + 1.707_614_7 * z)
 }
 
 /// Pixels currently on the canvas.
@@ -418,7 +427,7 @@ mod tests {
             for ratio in 0..RATIOS.len() as u8 {
                 let l = Look { dress, ratio, ..Look::default() };
                 let o = l.outer(pic.rect(), 1.0);
-                let out = l.apply(&pic, 1.0, None, &f);
+                let out = l.apply(&pic, 1.0, None, None, &f);
                 assert_eq!((out.w, out.h), (o.w, o.h));
                 for (x, y) in [(100, 60), (20, 20), (199, 60), (100, 0)] {
                     assert_eq!(out.get(x - o.x, y - o.y), pic.get(x, y), "{dress:?} {ratio} {x},{y}");

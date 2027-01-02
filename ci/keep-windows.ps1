@@ -32,9 +32,12 @@ Move-To 900 640; [U]::mouse_event(2,0,0,0,0); Wait-Ms 100
 foreach ($i in 1..12) { Move-To (900 - 42*$i) (640 - 25*$i); Wait-Ms 60 }; Look 'carrying'; [U]::mouse_event(4,0,0,0,0); Wait-Ms 1500
 "dropped: $((Get-ChildItem drop | ForEach-Object { "$($_.Name) $($_.Length)" }) -join '; ')"; Look 'dropped'
 if ($e) { $e.Quit() }
+Get-Content err.txt | Select-String 'jie:'
 
 "== sharing"
-Tell shot; Wait-Ms 900; Drag 80 100 500 300; Tap 0x0D; Wait-Ms 1000; Move-To 900 660; Wait-Ms 400; Look 'corner-two'
+Tell shot; Wait-Ms 900; Drag 80 100 500 300; Tap 0x0D; Wait-Ms 1000; Move-To 900 660; Wait-Ms 400; Look 'corner-two'; Click 880 682; Wait-Ms 2500; Look 'sharing'; Tap 0x1B; Wait-Ms 400
+"== what it reads there"
+Tell ocr; Wait-Ms 900; Drag 80 100 740 430; Wait-Ms 3500; Tap 0x11, 0x43; Wait-Ms 500; [Windows.Forms.Clipboard]::GetText(); Tap 0x1B; Tap 0x1B; Tap 0x1B
 
 "== history"
 Tell history; Wait-Ms 1200; Look 'history'; Tap 0x4E, 0x4F; Wait-Ms 500; Look 'history-find'; Tap 0x1B; Tap 0x1B; Wait-Ms 300

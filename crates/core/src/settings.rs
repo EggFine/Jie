@@ -1071,7 +1071,7 @@ impl Settings {
                 p.fill_rrect(rect(self.u(210.0), self.u(66.0 + i as f32 * 40.0), self.u(*k), self.u(16.0)), 5.0 * s, 0xFFC9CED6);
             }
         }
-        let done = self.config.look.apply(&pic, s, self.paper.as_deref(), f);
+        let done = self.config.look.apply(&pic, s, None, self.paper.as_deref(), f);
         let k = ((well.w - self.u(20.0)) as f32 / done.w as f32).min((well.h - self.u(12.0)) as f32 / done.h as f32);
         let small = done.resized(((done.w as f32 * k) as i32).max(1), ((done.h as f32 * k) as i32).max(1));
         c.blend(&small, pt(well.center().x - small.w / 2, well.center().y - small.h / 2), 255);

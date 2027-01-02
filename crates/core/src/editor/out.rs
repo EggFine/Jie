@@ -19,13 +19,14 @@ impl Editor {
         !self.look.is_plain() && !self.choosing && self.quick.is_none() && self.areas.is_empty() && self.out.is_none()
     }
 
-    fn raw_tone(&self) -> Color {
-        tone_of(self.sel, &|p| self.base_at(p))
+    /// Without the drawings, so that the backdrop stays as it was seen.
+    fn tone_in(&self, r: Rect) -> Color {
+        tone_of(r, &|p| self.base_at(p))
     }
 
     /// Both ends of the blend that goes with the picture.
     pub(super) fn tone(&self) -> (Color, Color) {
-        ends_of(self.raw_tone())
+        ends_of(self.tone_in(self.sel))
     }
 
     pub(super) fn look_rect(&self) -> Option<Rect> {
@@ -44,7 +45,7 @@ impl Editor {
                 }
                 c.dim(r, KEEP);
             };
-            self.look.paint(c, self.sel, self.scale(), self.raw_tone(), self.paper.as_deref(), &bare, &self.fonts);
+            self.look.paint(c, self.sel, self.scale(), self.tone_in(self.sel), self.paper.as_deref(), &bare, &self.fonts);
         }
     }
 
@@ -64,23 +65,24 @@ impl Editor {
         img
     }
 
-    fn dressed(&self, pic: Image) -> Image {
+    /// Dress the picture of `r`, or of several areas.
+    fn dressed(&self, pic: Image, r: Option<Rect>) -> Image {
         let pic = match self.out {
             Some((w, h)) => pic.resized(w, h),
             None => pic,
         };
-        self.look.apply(&pic, self.scale(), self.paper.as_deref(), &self.fonts)
+        self.look.apply(&pic, self.scale(), r.map(|r| self.tone_in(r)), self.paper.as_deref(), &self.fonts)
     }
 
     /// Every area as a picture of its own.
     pub fn pictures(&self) -> Vec<Image> {
-        self.areas().into_iter().map(|r| self.dressed(self.flat(r))).collect()
+        self.areas().into_iter().map(|r| self.dressed(self.flat(r), Some(r))).collect()
     }
 
     /// The finished picture, at full physical resolution. Several areas become one.
     pub fn render(&self) -> Image {
         if self.areas.is_empty() {
-            return self.dressed(self.flat(self.sel));
+            return self.dressed(self.flat(self.sel), Some(self.sel));
         }
         let mut rs = self.areas();
         // Side by side if that is how they stand, else below each other.
@@ -97,7 +99,7 @@ impl Editor {
             all.blit(&self.flat(r), at.x, at.y);
             if beside { at.x += r.w + gap } else { at.y += r.h + gap }
         }
-        self.dressed(all)
+        self.dressed(all, None)
     }
 
     /// The selection without any drawings, for recognition. What is covered stays covered.

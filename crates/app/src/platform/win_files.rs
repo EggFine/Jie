@@ -8,11 +8,12 @@ use windows::Foundation::TypedEventHandler;
 use windows::Storage::StorageFolder;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::StructuredStorage::*;
-use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_NONE, IDropSource};
+use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropSource, IDropSource_Impl};
+use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::System::Variant::*;
 use windows::Win32::UI::Shell::Common::{IObjectArray, IObjectCollection};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PSGetPropertyKeyFromName};
-use windows::core::{GUID, Interface};
+use windows::core::{GUID, HRESULT, Interface};
 
 fn factory() -> Result<IWICImagingFactory> {
     unsafe {
@@ -94,13 +95,31 @@ pub fn can_encode() -> Vec<Format> {
     [Format::Heic, Format::Avif].into_iter().filter(|f| encode(&small, *f).is_ok_and(|d| !d.is_empty())).collect()
 }
 
+/// Says when a drag is over.
+#[windows::core::implement(IDropSource)]
+struct Hand;
+
+impl IDropSource_Impl for Hand_Impl {
+    fn QueryContinueDrag(&self, esc: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
+        match () {
+            _ if esc.as_bool() => DRAGDROP_S_CANCEL,
+            _ if keys.0 & MK_LBUTTON.0 == 0 => DRAGDROP_S_DROP,
+            _ => S_OK,
+        }
+    }
+
+    fn GiveFeedback(&self, _: DROPEFFECT) -> HRESULT {
+        DRAGDROP_S_USEDEFAULTCURSORS
+    }
+}
+
 /// Carry a file with the pointer; the shell draws it and knows what every program takes.
 pub fn drag(h: HWND, f: &Path) -> Result<bool> {
     unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(f.as_os_str()), None)?;
         let data: IDataObject = item.BindToHandler(None, &BHID_DataObject)?;
         let _ = ReleaseCapture();
-        Ok(SHDoDragDrop(Some(h), &data, None::<&IDropSource>, DROPEFFECT_COPY)? != DROPEFFECT_NONE)
+        Ok(SHDoDragDrop(Some(h), &data, &IDropSource::from(Hand), DROPEFFECT_COPY)? != DROPEFFECT_NONE)
     }
 }
 

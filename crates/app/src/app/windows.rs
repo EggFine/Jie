@@ -326,7 +326,7 @@ impl App {
         let look = &self.config.look;
         let file = (look.dress == Dress::Back && look.ground == Ground::Picture).then(|| apart::open(Path::new(&look.picture)).ok()).flatten();
         let paper = file.map(Paper::new);
-        (look.apply(&k.pic, about.scale, paper.as_ref(), &self.fonts), about)
+        (look.apply(&k.pic, about.scale, None, paper.as_ref(), &self.fonts), about)
     }
 
     fn gallery_do(&mut self, b: &mut dyn Backend, id: u64, d: Deed) {
