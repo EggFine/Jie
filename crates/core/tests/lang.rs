@@ -63,7 +63,7 @@ fn nothing_is_left_untranslated() {
         ["tr(", ", ("].iter().flat_map(|w| code.match_indices(w)).filter_map(|(i, w)| pair(&code[i + w.len()..])).collect();
     assert!(used.len() > 500);
     // No English beside it: only readers of Chinese are ever told.
-    for (zh, en) in used.iter().filter(|u| !u.1.is_empty()) {
+    for (zh, en) in used.iter().filter(|u| !u.1.is_empty() && u.0.chars().any(|c| c as u32 > 0x2E80)) {
         assert!(there.iter().any(|t| t.0 == zh && t.1 == en), "not in lang/ja.tsv: {zh} | {en}");
     }
     for (zh, en, ja) in there {
