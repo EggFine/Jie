@@ -847,8 +847,9 @@ impl Wl {
                     if self.repeat.2 == code {
                         self.repeat.2 = 0;
                     }
-                    if self.typing.is_none() && self.focus != 0 && self.keys.key(code) == Key::Space {
-                        self.hub.queue.push_back(Event::Input(self.focus, Input::Lift(Key::Space)));
+                    let key = self.keys.key(code);
+                    if self.typing.is_none() && self.focus != 0 && matches!(key, Key::Space | Key::Alt) {
+                        self.hub.queue.push_back(Event::Input(self.focus, Input::Lift(key)));
                     }
                 }
             }

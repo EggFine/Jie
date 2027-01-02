@@ -274,6 +274,7 @@ fn key_of(vk: u32) -> Key {
         VK_NEXT => Key::PageDown,
         VK_SPACE => Key::Space,
         VK_SHIFT => Key::Shift,
+        VK_MENU => Key::Alt,
         VK_SNAPSHOT => Key::Print,
         VIRTUAL_KEY(f @ 0x70..=0x87) => Key::F((f - 0x6F) as u8),
         VIRTUAL_KEY(n @ 0x60..=0x69) => Key::Char((b'0' + (n - 0x60) as u8) as char),
@@ -309,7 +310,7 @@ fn vk_of(k: Key) -> Option<u32> {
             }
             (v & 0xFF) as u32
         }
-        Key::Shift | Key::Other => return None,
+        Key::Shift | Key::Alt | Key::Other => return None,
     })
 }
 
@@ -459,6 +460,8 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 input(Input::Key(Key::Print, mods()));
             } else if wp.0 as u32 == VK_SPACE.0 as u32 && !typing() {
                 input(Input::Lift(Key::Space));
+            } else if wp.0 as u32 == VK_MENU.0 as u32 {
+                input(Input::Lift(Key::Alt));
             }
             return LRESULT(0);
         }

@@ -335,7 +335,7 @@ impl super::Hands for Looker {
             let n = (code - self.first) as usize * self.wide;
             let Some(all) = self.syms.get(n..n + self.wide) else { continue };
             let key = linux::key_from_syms(all[0], all.iter().copied().find(|s| (0x21..0x7F).contains(s)));
-            if !matches!(key, Key::Shift | Key::Other) {
+            if !matches!(key, Key::Shift | Key::Alt | Key::Other) {
                 h.keys.push(key);
             }
         }
@@ -795,14 +795,14 @@ impl X11 {
                 }
                 self.key_press(&e);
             }
-            XEvent::KeyRelease(e) if !self.typing && self.key_of(e.detail) == Key::Space => {
+            XEvent::KeyRelease(e) if !self.typing && matches!(self.key_of(e.detail), Key::Space | Key::Alt) => {
                 // A key held down repeats as a release and a press at the same moment.
                 let _ = self.read_events();
                 let again = matches!(self.pending.first(), Some(XEvent::KeyPress(p)) if p.detail == e.detail && p.time == e.time);
                 if let Some(&id) = self.focus.last()
                     && !again
                 {
-                    self.hub.queue.push_back(Event::Input(id, Input::Lift(Key::Space)));
+                    self.hub.queue.push_back(Event::Input(id, Input::Lift(self.key_of(e.detail))));
                 }
             }
             XEvent::KeyRelease(e) if self.typing && self.ime.ready => {

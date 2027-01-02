@@ -126,6 +126,21 @@ pub enum Cmd {
     ReadAll,
     ReadShape(bool),
     ReadClose,
+    /// Into another language; once it is there, back and forth.
+    Translate,
+    View(View),
+    /// Open or close the list of languages.
+    Tongues,
+    To(u8),
+    TalkAgain,
+    TalkCopy,
+    TalkSettings,
+    /// The chosen text: copy it or its original, change it, back to the original, and always so.
+    OneCopy,
+    OneOld,
+    OneEdit,
+    OneBack,
+    OneWord,
     /// A QR or bar code: copy it, or open it.
     Code(usize),
     Open(usize),
@@ -148,6 +163,7 @@ pub(super) enum Face {
     /// Two colours that blend into each other.
     Blend(Color, Color),
     Dot(f32),
+    Word(&'static str),
     /// Width to height.
     Ratio(u8),
 }

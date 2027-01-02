@@ -139,6 +139,9 @@ pub enum Icon {
     Webcam,
     Click,
     Keys,
+    Translate,
+    Again,
+    Edit,
 }
 
 impl Icon {
@@ -146,6 +149,14 @@ impl Icon {
     /// box, `f` filled box.
     const fn art(self) -> &'static str {
         match self {
+            Icon::Translate => {
+                "M 3 6 L 12.6 6 M 7.8 3.4 L 7.8 6 M 10.8 6 Q 9.2 11 3.4 13.8 M 4.8 6 Q 6.6 10.8 11 12.9 \
+M 11.4 20.6 L 16 9.8 L 20.6 20.6 M 13.1 16.9 L 18.9 16.9"
+            }
+            Icon::Again => {
+                "M 19.4 12 C 19.4 7.9 16.1 4.6 12 4.6 C 9.2 4.6 6.8 6.1 5.5 8.4 M 5.2 4.6 L 5.2 8.8 L 9.4 8.8 M 4.6 12 C 4.6 16.1 7.9 19.4 12 19.4 C 14.8 19.4 17.2 17.9 18.5 15.6 M 18.8 19.4 L 18.8 15.2 L 14.6 15.2"
+            }
+            Icon::Edit => "M 4.6 19.4 L 5.4 15.4 L 15.6 5.2 L 18.8 8.4 L 8.6 18.6 Z M 13.4 7.4 L 16.6 10.6",
             Icon::Rect => "r 3.8 5.3 16.4 13.4 2.2",
             Icon::Ellipse => "o 12 12 8.2",
             Icon::Arrow => "M 5.5 18.5 L 18 6 M 9.5 5.8 L 18.2 5.8 L 18.2 14.5",

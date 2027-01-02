@@ -48,7 +48,7 @@ impl Hands for Looker {
         const HELD: [usize; 8] = [29, 97, 42, 54, 56, 100, 125, 126];
         let mods = Mods { ctrl: any(&HELD[..2]), shift: any(&HELD[2..4]), alt: any(&HELD[4..6]) };
         let plain = |k: &usize| on(*k) && !HELD.contains(k);
-        let keys = (1..256).filter(plain).map(|k| self.keys.key(k as u32)).filter(|k| !matches!(k, Key::Shift | Key::Other)).collect();
+        let keys = (1..256).filter(plain).map(|k| self.keys.key(k as u32)).filter(|k| !matches!(k, Key::Shift | Key::Alt | Key::Other)).collect();
         Held { at: None, main: on(0x110), other: any(&[0x111, 0x112]), mods, meta: any(&HELD[6..]), keys }
     }
 }

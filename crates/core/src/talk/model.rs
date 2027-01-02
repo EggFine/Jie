@@ -361,6 +361,12 @@ pub struct Model {
     made: i64,
 }
 
+impl Model {
+    pub fn new(id: &str, sees: Option<bool>) -> Model {
+        Model { id: id.into(), sees, made: 0 }
+    }
+}
+
 /// What a service offers, the newest first, without those that draw, speak or only count.
 pub fn models(text: &str) -> Vec<Model> {
     let Some(j) = Json::parse(text) else { return Vec::new() };
@@ -428,7 +434,9 @@ pub fn models(text: &str) -> Vec<Model> {
 /// One that is quick and cheap enough for a screenshot.
 pub fn usual(all: &[Model]) -> Option<&Model> {
     const QUICK: [&str; 9] = ["flash-lite", "haiku", "luna", "mini", "flash", "turbo", "small", "lite", "fast"];
-    QUICK.iter().find_map(|q| all.iter().find(|m| m.id.to_lowercase().contains(q))).or(all.first())
+    // Some names only happen to have such a word in them.
+    let low = |m: &Model| m.id.to_lowercase().replace("gemini", "").replace("minimax", "");
+    QUICK.iter().find_map(|q| all.iter().find(|m| low(m).contains(q))).or(all.first())
 }
 
 /// An answer on its way: bytes in, finished pieces out.

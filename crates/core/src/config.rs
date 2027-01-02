@@ -5,6 +5,7 @@ use crate::formats::Format;
 use crate::geom::{Rect, rect};
 use crate::input::{Key, Mods, Prefs};
 use crate::look::{Dress, Look};
+use crate::talk::job::Talks;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Choice {
@@ -124,10 +125,23 @@ pub enum Job {
     Record,
     /// Keep the last while from now on; once more to save it.
     Replay,
+    /// Translate an area.
+    Translate,
 }
 
-pub const JOBS: [Job; 10] =
-    [Job::Shot, Job::PinClipboard, Job::Scroll, Job::Ocr, Job::Screen, Job::Window, Job::Last, Job::History, Job::Record, Job::Replay];
+pub const JOBS: [Job; 11] = [
+    Job::Shot,
+    Job::PinClipboard,
+    Job::Scroll,
+    Job::Ocr,
+    Job::Screen,
+    Job::Window,
+    Job::Last,
+    Job::History,
+    Job::Record,
+    Job::Replay,
+    Job::Translate,
+];
 
 impl Job {
     pub fn word(self) -> &'static str {
@@ -142,6 +156,7 @@ impl Job {
             Job::History => "history",
             Job::Record => "record",
             Job::Replay => "replay",
+            Job::Translate => "translate",
         }
     }
 }
@@ -182,6 +197,7 @@ pub struct Config {
     pub file_menu: bool,
     pub prefs: Prefs,
     pub film: Film,
+    pub talks: Talks,
     /// What recordings were made into last time; empty for as they are.
     pub film_out: String,
     pub last_area: Option<Rect>,
@@ -223,6 +239,7 @@ impl Default for Config {
             file_menu: false,
             prefs: Prefs::default(),
             film: Film::default(),
+            talks: Talks::default(),
             film_out: String::new(),
             last_area: None,
             seen_help: false,
@@ -322,6 +339,7 @@ impl Config {
                     old_backdrop = c.prefs.backdrop;
                 }
                 "film" => c.film = Film::from_line(v).unwrap_or_default(),
+                "talk" => c.talks = Talks::from_line(v).unwrap_or_default(),
                 "film_out" => c.film_out = v.into(),
                 "seen_help" => c.seen_help = v == "yes",
                 "seen_camera" => c.seen_camera = v == "yes",
@@ -375,6 +393,7 @@ impl Config {
         s += &format!("theme = {}\n", self.theme.word("light", "dark"));
         s += &format!("tools = {}\n", self.prefs.to_line());
         s += &format!("film = {}\n", self.film.to_line());
+        s += &format!("talk = {}\n", self.talks.to_line());
         s += &format!("film_out = {}\n", self.film_out);
         s += &format!("seen_help = {}\n", yes(self.seen_help));
         s += &format!("seen_camera = {}\n", yes(self.seen_camera));
@@ -400,6 +419,7 @@ mod tests {
         c.looks = vec![("给 PPT 用".into(), Look { ratio: 4, caption: "a = b".into(), ..Look::default() })];
         c.film.mic = true;
         c.film_out = "webp".into();
+        c.talks.words = vec![("a = b".into(), "c\nd".into())];
         c.skip = vec!["KeePassXC".into(), "网银".into()];
         assert_eq!(Config::parse(&c.store()), c);
         let d = Config::default();

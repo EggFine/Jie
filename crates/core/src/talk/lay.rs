@@ -102,8 +102,9 @@ fn rows(f: &Fonts, t: &str, px: f32, w: f32) -> Vec<(String, f32)> {
     out
 }
 
-/// Find the size and the rows for a text in the place of `b`.
-pub fn set(f: &Fonts, b: &Block, t: &str) -> Set {
+/// Find the size and the rows for a text in the place of `b`. Nothing where so little of it
+/// has room that the original says more.
+pub fn set(f: &Fonts, b: &Block, t: &str) -> Option<Set> {
     let area = b.area();
     let one = b.rows.len() == 1;
     let east = t.chars().any(wide);
@@ -130,8 +131,12 @@ pub fn set(f: &Fonts, b: &Block, t: &str) -> Set {
                 }
                 r.0.push('…');
             }
+            let shown: usize = all.iter().map(|r| r.0.chars().count()).sum();
+            if cut && shown * 2 < t.chars().count() {
+                return None;
+            }
             let lines = all.iter().map(|r| airy(f, &r.0, px)).map(|l| (l.width, l)).map(|(w, l)| (l, w)).collect();
-            return Set { lines, px, pitch, cut };
+            return Some(Set { lines, px, pitch, cut });
         }
         px = (px - 0.5).max(least);
     }
@@ -169,9 +174,9 @@ impl Set {
                 let back = if luma(b.ink) > 128 { 0xFF00_0000 } else { 0xFFFF_FFFF };
                 c.mask(&dilate(&m, (self.px / 9.0).max(1.5)), 0, 0, with_alpha(back, 120));
             }
-            if b.bold {
-                // Thicker letters without a second font.
-                let d = (self.px * 0.045).max(0.5);
+            // Thicker letters without a second font, as thick as the old ones were.
+            let d = (self.px * 0.2 * (b.heavy - 1.06).max(0.0)).min(self.px * 0.05);
+            if d > 0.2 {
                 f.draw(c, l, x - d / 2.0, y, self.px, b.ink);
                 f.draw(c, l, x + d / 2.0, y, self.px, b.ink);
             } else {
@@ -181,37 +186,41 @@ impl Set {
     }
 }
 
-/// The picture with every translation in its place. Blocks without one show the original.
-pub fn paint(f: &Fonts, img: &Image, bare: &Image, blocks: &[Block], texts: &[Option<&str>]) -> (Image, Vec<bool>) {
-    let mut out = img.clone();
-    let mut cut = vec![false; blocks.len()];
-    let sets: Vec<Option<Set>> = blocks.iter().zip(texts).map(|(b, t)| t.filter(|t| !t.is_empty()).map(|t| set(f, b, t))).collect();
-    // First all of the ground, then all of the letters: neighbours stand close.
-    for (b, _) in blocks.iter().zip(&sets).filter(|s| s.1.is_some()) {
-        for r in &b.rows {
-            let r = r.grow((r.h / 3).max(3)).intersect(&img.rect());
-            for y in r.y..r.bottom() {
-                let (a, e) = ((y * img.w + r.x) as usize, (y * img.w + r.right()) as usize);
-                out.px[a..e].copy_from_slice(&bare.px[a..e]);
-            }
+/// Take what the rows of `b` cover from another picture of the same size.
+fn from(out: &mut Image, other: &Image, b: &Block, more: impl Fn(i32) -> i32) {
+    for r in &b.rows {
+        let r = r.grow(more(r.h)).intersect(&out.rect());
+        for y in r.y..r.bottom() {
+            let (a, e) = ((y * out.w + r.x) as usize, (y * out.w + r.right()) as usize);
+            out.px[a..e].copy_from_slice(&other.px[a..e]);
         }
+    }
+}
+
+/// Put one more translation on a picture that has some already. Gives back what changed.
+pub fn put(f: &Fonts, out: &mut Image, bare: &Image, b: &Block, s: &Set) -> Rect {
+    from(out, bare, b, |h| (h / 3).max(3));
+    s.draw(f, b, &mut Canvas::on(out, pt(0, 0)));
+    let old = b.area();
+    s.area(b).union(&old.grow((old.h / 3).clamp(3, 24))).grow(4)
+}
+
+/// The picture with every translation in its place. Blocks without one show the original.
+pub fn paint(f: &Fonts, img: &Image, bare: &Image, blocks: &[Block], sets: &[Option<Set>]) -> Image {
+    let mut out = img.clone();
+    // First all of the ground, then all of the letters: neighbours stand close.
+    for (b, _) in blocks.iter().zip(sets).filter(|s| s.1.is_some()) {
+        from(&mut out, bare, b, |h| (h / 3).max(3));
     }
     // Neighbours without a translation lost their edges to that.
-    for (b, _) in blocks.iter().zip(&sets).filter(|s| s.1.is_none()) {
-        for r in &b.rows {
-            let r = r.grow(1).intersect(&img.rect());
-            for y in r.y..r.bottom() {
-                let (a, e) = ((y * img.w + r.x) as usize, (y * img.w + r.right()) as usize);
-                out.px[a..e].copy_from_slice(&img.px[a..e]);
-            }
-        }
+    for (b, _) in blocks.iter().zip(sets).filter(|s| s.1.is_none()) {
+        from(&mut out, img, b, |_| 1);
     }
     let mut c = Canvas::on(&mut out, pt(0, 0));
-    for (i, (b, s)) in blocks.iter().zip(&sets).enumerate() {
+    for (b, s) in blocks.iter().zip(sets) {
         if let Some(s) = s {
             s.draw(f, b, &mut c);
-            cut[i] = s.cut;
         }
     }
-    (out, cut)
+    out
 }

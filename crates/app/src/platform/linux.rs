@@ -426,6 +426,7 @@ pub fn key_from_syms(now: u32, latin: Option<u32>) -> Key {
         0xFF56 | 0xFF9B => Key::PageDown,
         0xFF61 => Key::Print,
         0xFFE1 | 0xFFE2 => Key::Shift,
+        0xFFE9 | 0xFFEA => Key::Alt,
         0x20 => Key::Space,
         0xFFBE..=0xFFD5 => Key::F((now - 0xFFBE + 1) as u8),
         _ => latin.and_then(char::from_u32).map_or(Key::Other, |c| Key::Char(c.to_ascii_lowercase())),

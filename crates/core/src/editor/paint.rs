@@ -60,6 +60,7 @@ impl Editor {
             let words = r.page.rows.iter().map(|w| w.r).chain(r.codes.iter().map(|c| c.0)).fold(self.sel, |a, w| a.union(&w));
             z(K_READ + 50, words.grow((8.0 * s) as i32), h);
         }
+        self.talk_zones(&mut z);
         if self.help {
             let at = self.screen_at(self.pointer);
             z(K_HELP, self.desk, (at.x as u64) << 20 ^ at.y as u64);
@@ -147,7 +148,7 @@ impl Editor {
         if self.button_at(p).is_some_and(|b| !b.off) {
             return Cursor::Hand;
         }
-        if self.bars().iter().any(|r| r.contains(p)) {
+        if self.bars().iter().any(|r| r.contains(p)) || self.talk_covers(p) {
             return Cursor::Arrow;
         }
         if let Some(r) = &self.reading {
@@ -175,6 +176,7 @@ impl Editor {
         }
         match self.tool {
             _ if self.area_at(p).is_none() => Cursor::Arrow,
+            None if self.talk_at(p).is_some() => Cursor::Hand,
             Some(Tool::Text) => Cursor::Text,
             Some(_) => Cursor::Cross,
             None => Cursor::Move,
@@ -242,6 +244,7 @@ impl Editor {
         }
         self.paint_bars(c, s);
         self.paint_reading(c, s);
+        self.paint_talk(c, s);
         if let Some((text, r)) = self.tip()
             && c.sees(r)
         {

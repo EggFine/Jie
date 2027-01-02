@@ -197,6 +197,11 @@ impl Job {
                 hidden.extend(more);
                 crate::order(&mut hidden, |r| r.start as i64);
                 let (text, kept) = tongue::shield(&b.text, &hidden);
+                let bare: String = text.split('⟦').map(|p| p.split_once('⟧').map_or(p, |p| p.1)).collect();
+                if !tongue::has_words(&bare, &[]) {
+                    fates.push(Fate::Same);
+                    continue;
+                }
                 let id = pieces.len() + 1;
                 let room = letters(b, to);
                 pieces.push(Piece { id, text, kind: kind(b, blocks), room });
@@ -271,19 +276,7 @@ mod tests {
     fn block(t: &str) -> Block {
         let r = rect(10, 10, t.len() as i32 * 8, 14);
         let room = rect(10, 10, 300, 20);
-        Block {
-            text: t.into(),
-            code: false,
-            rows: vec![r],
-            ink: 0,
-            px: 15.0,
-            bold: false,
-            base: 24,
-            pitch: 0.0,
-            side: Side::Left,
-            room,
-            rough: false,
-        }
+        Block { text: t.into(), code: false, rows: vec![r], ink: 0, px: 15.0, heavy: 1.0, base: 24, pitch: 0.0, side: Side::Left, room, rough: false }
     }
 
     fn talks(to: &str) -> Talks {
@@ -293,7 +286,9 @@ mod tests {
     #[test]
     fn only_what_has_to_be_asked_is_asked() {
         let all: Vec<Block> =
-            ["Open the folder", "打开", "Aurora", "Build", "Open the folder", "Mail anna@example.org about main.rs", "12:30"].map(block).into();
+            ["Open the folder", "打开", "Aurora", "Build", "Open the folder", "Mail anna@example.org about main.rs", "anna. b@example.org"]
+                .map(block)
+                .into();
         let j = Job::new(&all, &talks("zh-Hans"));
         assert_eq!(j.to, "zh-Hans");
         let texts: Vec<&str> = j.pieces.iter().map(|p| p.text.as_str()).collect();

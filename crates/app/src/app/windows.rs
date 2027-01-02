@@ -34,6 +34,9 @@ impl App {
         if let Ok(id) = b.open(Role::Window, r) {
             self.settings = Some(Win { id, r, view: s, grab: None });
             self.settings_paper(b, false);
+            if page == Page::Talk {
+                self.talk_page(b);
+            }
             self.paint_settings(b);
         }
     }
@@ -46,7 +49,7 @@ impl App {
         self.paint_settings(b);
     }
 
-    fn paint_settings(&mut self, b: &mut dyn Backend) {
+    pub(super) fn paint_settings(&mut self, b: &mut dyn Backend) {
         if let Some(s) = &self.settings {
             let f = self.fonts.clone();
             b.paint(s.id, &[s.r], &mut |c| s.view.paint(c, &f));
@@ -78,6 +81,11 @@ impl App {
             s.view.folder = store::folder(&self.config).display().to_string();
             s.view.taken = std::array::from_fn(|i| failed.contains(&(i as u32)));
         }
+        if (&old.talks.setup.service, &old.talks.setup.base, old.talks.on)
+            != (&self.config.talks.setup.service, &self.config.talks.setup.base, self.config.talks.on)
+        {
+            self.talk_page(b);
+        }
         self.paint_settings(b);
     }
 
@@ -104,6 +112,14 @@ impl App {
         match w {
             Wish::Close => return self.close_settings(b),
             Wish::Changed => return self.settings_changed(b),
+            Wish::Talk => self.talk_page(b),
+            Wish::Models => self.ask_models(b),
+            Wish::KeepKey => {
+                let key = s.view.take_key();
+                self.keep_typed_key(b, key);
+            }
+            Wish::DropKey => self.drop_key(b),
+            Wish::TryTalk => self.try_talk(b),
             Wish::Repaint | Wish::Drag => {}
             // Quiet, so that pressing one can be recorded.
             Wish::Listen => drop(b.hotkeys(&[])),
@@ -184,7 +200,10 @@ impl App {
     }
 
     pub(super) fn close_settings(&mut self, b: &mut dyn Backend) {
-        if let Some(s) = self.settings.take() {
+        if let Some(mut s) = self.settings.take() {
+            // Typed, and then the window was closed: it was meant to be kept.
+            let key = s.view.take_key();
+            self.keep_typed_key(b, key);
             b.close(s.id);
             self.bind_keys(b);
         }

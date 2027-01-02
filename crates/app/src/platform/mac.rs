@@ -462,6 +462,10 @@ define_class!(
             if matches!(e.keyCode(), 56 | 60) && e.modifierFlags().contains(NSEventModifierFlags::Shift) {
                 self.send(Input::Key(Key::Shift, mods(e.modifierFlags())));
             }
+            if matches!(e.keyCode(), 58 | 61) {
+                let down = e.modifierFlags().contains(NSEventModifierFlags::Option);
+                self.send(if down { Input::Key(Key::Alt, mods(e.modifierFlags())) } else { Input::Lift(Key::Alt) });
+            }
         }
 
         // Editing commands were handled as keys already.

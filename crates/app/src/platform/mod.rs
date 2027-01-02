@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 mod beside;
 #[cfg(target_os = "linux")]
 mod cast;
+#[cfg(unix)]
+mod curl;
 #[cfg(target_os = "linux")]
 mod dbus;
 #[cfg(target_os = "linux")]
@@ -33,10 +35,13 @@ pub mod mac;
 mod tray;
 #[cfg(target_os = "linux")]
 mod v4l;
+pub mod vault;
 #[cfg(target_os = "linux")]
 mod wayland;
 #[cfg(windows)]
 pub mod win;
+#[cfg(windows)]
+mod win_net;
 #[cfg(target_os = "linux")]
 mod wire;
 #[cfg(target_os = "linux")]
@@ -50,6 +55,11 @@ pub use linux::film;
 pub use mac::film;
 #[cfg(windows)]
 pub use win::film;
+
+#[cfg(unix)]
+pub use curl::fetch;
+#[cfg(windows)]
+pub use win_net::fetch;
 
 #[cfg(test)]
 mod film_tests;

@@ -20,10 +20,12 @@ mod bars;
 mod out;
 mod paint;
 mod reading;
+mod talking;
 mod tools;
 
 pub use out::Kept;
 pub use reading::Reading;
+pub use talking::{Told, View};
 use tools::{Btn, Face, TOOLS};
 pub use tools::{Cmd, Tool};
 
@@ -134,6 +136,7 @@ const K_HELP: u32 = 12;
 const K_BACK: u32 = 13;
 const K_BOARD: u32 = 14;
 const K_RULER: u32 = 15;
+const K_TALK: u32 = 20;
 const K_AREA: u32 = 100;
 const K_ANNOT: u32 = 1000;
 
@@ -168,6 +171,7 @@ pub struct Editor {
     pointer: Point,
     hover: Option<Cmd>,
     reading: Option<Reading>,
+    talk: Option<talking::Talk>,
     pub look: Look,
     /// Looks saved under a name.
     pub looks: Vec<(String, Look)>,
@@ -219,6 +223,7 @@ impl Editor {
             pointer,
             hover: None,
             reading: None,
+            talk: None,
             look: Look::default(),
             looks: Vec::new(),
             paper: None,
@@ -411,6 +416,11 @@ impl Editor {
     }
 
     fn handle(&mut self, i: Input) -> Option<Action> {
+        if self.talk_is_typing()
+            && let Some(a) = self.talk_type(&i)
+        {
+            return a;
+        }
         let choosing = matches!(self.drag, Drag::None | Drag::Press(_) | Drag::Region { .. });
         match i {
             // With the button held on a drawing only these mean something.
@@ -433,6 +443,10 @@ impl Editor {
         match i {
             Input::Move(p, m) => {
                 self.pointer = p_clamp(p, &self.desk);
+                // The key may have been let go where nobody told us.
+                if !m.alt {
+                    self.peek(false);
+                }
                 self.on_move(self.pointer, m);
                 None
             }
@@ -451,6 +465,10 @@ impl Editor {
                 None
             }
             Input::Key(k, m) => self.on_key(k, m),
+            Input::Lift(Key::Alt) => {
+                self.peek(false);
+                None
+            }
             Input::Lift(k) => {
                 if let (Key::Space, Drag::Region { held, .. }) = (k, &mut self.drag) {
                     *held = None;
@@ -494,6 +512,8 @@ impl Editor {
             self.picking = false;
         } else if self.typing.is_some() {
             self.stop_typing();
+        } else if matches!(self.drag, Drag::None) && self.active.is_none() && self.tool.is_none() && self.talk_back(leave) {
+            // Something of the translation was open.
         } else if !matches!(self.drag, Drag::None) {
             match self.drag {
                 Drag::Draw { .. } => {
@@ -529,6 +549,7 @@ impl Editor {
         } else if let Some(r) = self.areas.pop() {
             self.sel = r;
         } else {
+            self.drop_talk();
             self.choosing = true;
             self.level = 0;
             self.sel = self.target(self.pointer);
@@ -637,6 +658,9 @@ impl Editor {
         if let Some(b) = self.button_at(p) {
             return if b.off { None } else { self.exec(b.cmd) };
         }
+        if self.talk_press(p) {
+            return None;
+        }
         // The bars themselves swallow clicks that miss a button.
         if self.bars().iter().any(|r| r.contains(p)) {
             return None;
@@ -735,6 +759,10 @@ impl Editor {
             }
             None if self.sel.contains(p) => {
                 self.active = None;
+                if let Some(i) = self.talk_at(p) {
+                    self.talk_pick(i);
+                    return None;
+                }
                 if clicks >= 2 {
                     return Some(Action::Copy);
                 }
@@ -897,6 +925,7 @@ impl Editor {
         if m.ctrl {
             return match k {
                 Key::Char('c') if self.reading.is_some() => self.exec(Cmd::ReadAll),
+                Key::Char('c') if self.talk_picked() => self.exec(Cmd::OneCopy),
                 Key::Char('a') if self.reading.is_some() => {
                     let r = self.reading.as_mut()?;
                     r.pick = Some(r.page.all());
@@ -954,9 +983,14 @@ impl Editor {
                 }
                 None
             }
-            Key::Char(c @ ('o' | 'l' | 'v')) if self.choosing => {
+            Key::Alt => {
+                self.peek(true);
+                None
+            }
+            Key::Char(c @ ('o' | 'l' | 'v' | 't')) if self.choosing => {
                 let (act, text) = match c {
                     'o' => (Action::Ocr, tr("框住要识别的文字", "Choose the text to read")),
+                    't' => (Action::Translate, tr("框住要翻译的区域", "Choose the part to translate")),
                     'l' => (Action::Scroll, tr("框住要滚动的区域", "Choose the part that scrolls")),
                     _ => (Action::Record, tr("框住要录的区域", "Choose the part to record")),
                 };
@@ -1019,10 +1053,12 @@ impl Editor {
             // The same letters as with Ctrl: nobody is typing here.
             Key::Char(c) if !self.choosing && self.quick.is_none() => match c {
                 'c' if self.reading.is_some() => self.exec(Cmd::ReadAll),
+                'c' if self.talk_picked() => self.exec(Cmd::OneCopy),
                 'c' => Some(Action::Copy),
                 's' => Some(Action::Save),
                 'p' => Some(Action::Pin),
                 'o' => Some(Action::Ocr),
+                't' => self.exec(Cmd::Translate),
                 'l' if self.view.is_none() => Some(Action::Scroll),
                 'v' if self.view.is_none() => Some(Action::Record),
                 'f' => self.exec(Cmd::NextLook),
@@ -1091,6 +1127,9 @@ impl Editor {
             Cmd::Scroll => return Some(Action::Scroll),
             Cmd::Record => return Some(Action::Record),
             Cmd::Ocr => return Some(Action::Ocr),
+            Cmd::TalkSettings => return Some(Action::TalkSettings),
+            Cmd::Translate | Cmd::View(_) | Cmd::Tongues | Cmd::To(_) | Cmd::TalkAgain | Cmd::TalkCopy => return self.talk_cmd(c),
+            Cmd::OneCopy | Cmd::OneOld | Cmd::OneEdit | Cmd::OneBack | Cmd::OneWord => return self.talk_cmd(c),
             Cmd::Pin => return Some(Action::Pin),
             Cmd::Save => return Some(Action::Save),
             Cmd::Close => return Some(Action::Close),
@@ -1581,6 +1620,9 @@ impl Editor {
 
     /// Where the caret is, for the input method's candidate window.
     pub fn caret(&self) -> Option<Rect> {
+        if self.talk_is_typing() {
+            return self.talk_caret();
+        }
         let (a, caret) = self.typing_view()?;
         let Kind::Text { at, .. } = &a.kind else {
             return None;
@@ -1593,7 +1635,7 @@ impl Editor {
     }
 
     pub fn is_typing(&self) -> bool {
-        self.typing.is_some()
+        self.typing.is_some() || self.talk_is_typing()
     }
 
     // ---- boards ------------------------------------------------------------------------
@@ -1602,6 +1644,7 @@ impl Editor {
     fn turn(&mut self, flip: bool) {
         let Some(v) = self.view else { return };
         self.stop_typing();
+        self.talk = None;
         let old = self.shots[0].img.clone();
         let img = if flip { old.flip_h() } else { old.rotate_cw() };
         let (w, h) = (old.w as f32, old.h as f32);
@@ -1623,6 +1666,7 @@ impl Editor {
     /// Put another picture below this one.
     pub fn append(&mut self, more: &Image) {
         let Some(v) = self.view else { return };
+        self.talk = None;
         let old = self.shots[0].img.clone();
         let w = old.w.max(more.w);
         let mut img = Image::filled(w, old.h + more.h, 0xFFFFFFFF);

@@ -230,15 +230,16 @@ mod tests {
         let e = Errand { setup: &c, key: "k", to: "zh-Hans", pieces: &p, words: &[], picture: None, effort: 0 };
         let asked = AtomicUsize::new(0);
         let (r, news, _) = go(&e, &|q, take| {
-            let first = asked.fetch_add(1, Relaxed) < 2;
-            // At first one of them gets lost.
-            for i in ids(q).into_iter().skip(first as usize) {
+            asked.fetch_add(1, Relaxed);
+            let ids = ids(q);
+            // The first of each parcel gets lost the first time.
+            for &i in ids.iter().skip((ids.len() > 1) as usize) {
                 take(200, &line(i, &format!("第 {i} 个词")));
             }
             Ok(Got { status: 200, wait: None })
         });
         assert_eq!((r, news.len()), (Ok(200), 200));
-        assert!(news.contains(&News::Piece(1, "第 1 个词".into())));
+        assert!(news.contains(&News::Piece(1, "第 1 个词".into())) && asked.into_inner() == 10);
     }
 
     #[test]

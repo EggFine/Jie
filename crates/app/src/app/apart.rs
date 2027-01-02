@@ -85,6 +85,26 @@ pub(super) fn take(from: &mut impl Read) -> Result<Image> {
     Ok(Image { w, h, px })
 }
 
+/// Hand something over and take what comes back.
+pub(super) fn tell(args: &[&str], what: &[u8]) -> Result<Vec<u8>> {
+    let mut c = start(args)?;
+    let sent = c.stdin.take().ok_or("no pipe")?.write_all(what);
+    let d = finish(c)?;
+    sent?;
+    Ok(d)
+}
+
+/// The same for one that ends when nobody holds its input any more.
+pub(super) fn wait_for(args: &[&str], what: &[u8]) -> Result<Vec<u8>> {
+    let mut c = start(args)?;
+    let mut to = c.stdin.take().ok_or("no pipe")?;
+    to.write_all(what)?;
+    to.flush()?;
+    let d = finish(c);
+    drop(to);
+    d
+}
+
 /// The answer, once it has ended well.
 fn finish(mut c: Child) -> Result<Vec<u8>> {
     let mut d = Vec::new();
@@ -209,6 +229,9 @@ pub fn serve(args: &[String]) {
             ["lens", ref look @ ..] => super::camera::serve(look)?,
             ["cut", f] => super::cutting::serve(f)?,
             ["make", f, new, ref order @ ..] => super::cutting::make(f, new, order)?,
+            ["ask"] => super::talk::ask(to)?,
+            ["models"] => super::talk::list(to)?,
+            ["key", what, host] => super::talk::keys(what, host, to)?,
             ["outs"] => {
                 let all: Vec<&str> = super::cutting::outs().iter().map(|o| o.code()).collect();
                 to.write_all(all.join(" ").as_bytes())?;
@@ -276,11 +299,11 @@ mod look {
             blocks.iter().map(|b| if tongue::has_words(&b.text, &[]) && !b.code { find(&b.text) } else { None }).collect();
         for (b, t) in blocks.iter().zip(&texts) {
             eprintln!(
-                "{:?} {:06x} {}px{} base {} pitch {:.1} {:?} room {:?}{}{} | {} => {:?}",
+                "{:?} {:06x} {}px {:.2} base {} pitch {:.1} {:?} room {:?}{}{} | {} => {:?}",
                 b.area(),
                 b.ink & 0xFFFFFF,
                 b.px,
-                if b.bold { " bold" } else { "" },
+                b.heavy,
                 b.base,
                 b.pitch,
                 b.side,
@@ -292,8 +315,8 @@ mod look {
             );
         }
         let t = std::time::Instant::now();
-        let some: Vec<Option<&str>> = texts.iter().map(|t| t.as_deref()).collect();
-        let (out, _) = lay::paint(&fonts, &img, &bare, &blocks, &some);
+        let sets: Vec<_> = blocks.iter().zip(&texts).map(|(b, t)| t.as_ref().and_then(|t| lay::set(&fonts, b, t))).collect();
+        let out = lay::paint(&fonts, &img, &bare, &blocks, &sets);
         eprintln!("paint {:?}", t.elapsed());
         std::fs::write(format!("{file}.out.png"), jie_core::codec::encode_png(&out, jie_core::codec::Effort::Instant).unwrap()).unwrap();
         std::fs::write(format!("{file}.bare.png"), jie_core::codec::encode_png(&bare, jie_core::codec::Effort::Instant).unwrap()).unwrap();

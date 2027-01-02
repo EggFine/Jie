@@ -73,6 +73,9 @@ impl Editor {
             false,
             format!("{}  O", tr("识别文字、二维码和条码", "Read text, QR codes and bar codes")),
         ));
+        let talks = self.talk.is_some();
+        let tip = if talks { tr("原文和译文切换", "Original or translation") } else { tr("原地翻译", "Translate in place") };
+        main[2].push((Cmd::Translate, Icon::Translate, talks, false, format!("{tip}  T")));
         main[2].push((Cmd::Pin, Icon::Pin, false, false, format!("{}  {PIN}", tr("贴在屏幕上", "Pin to screen"))));
         if self.view.is_some() {
             main[2].push((Cmd::Turn, Icon::Turn, false, false, tr("右转 90 度", "Turn right").into()));
@@ -138,7 +141,7 @@ impl Editor {
     /// Groups of property buttons for the current tool.
     pub(super) fn props(&self) -> Vec<Group> {
         let Some(t) = self.current_tool() else {
-            return if self.styling { self.look_props() } else { Vec::new() };
+            return if self.styling { self.look_props() } else { self.talk_props() };
         };
         let mut v = Vec::new();
         let p = &self.prefs;
@@ -280,6 +283,9 @@ impl Editor {
     }
 
     pub(super) fn button_at(&self, p: Point) -> Option<Btn> {
+        if let Some(b) = self.talk_buttons().into_iter().find(|b| b.r.contains(p)) {
+            return Some(b);
+        }
         if let Some(b) = self.reading_buttons().into_iter().find(|b| b.r.contains(p)) {
             return Some(b);
         }
@@ -327,7 +333,7 @@ impl Editor {
     pub(super) fn tip(&self) -> Option<(String, Rect)> {
         let (rects, btns) = self.layout();
         let b = btns.iter().find(|b| Some(b.cmd) == self.hover && b.r.contains(self.pointer))?;
-        if b.tip.is_empty() {
+        if b.tip.is_empty() || self.tongue_list().is_some() {
             return None;
         }
         let s = self.scale();
@@ -399,6 +405,7 @@ impl Editor {
                     };
                     icon(c, ic, box_, size, ink);
                 }
+                Face::Word(_) => self.paint_word(c, b, s),
                 Face::Swatch(col) => {
                     let (x, y) = (b.r.x as f32 + b.r.w as f32 / 2.0, b.r.y as f32 + b.r.h as f32 / 2.0);
                     let r = if hot { 8.5 } else { 7.5 } * s;
@@ -453,6 +460,10 @@ impl Editor {
 
 impl Face {
     fn width(self) -> f32 {
-        if matches!(self, Face::Swatch(_) | Face::Blend(..)) { 24.0 } else { 30.0 }
+        match self {
+            Face::Swatch(_) | Face::Blend(..) => 24.0,
+            Face::Word(w) => w.chars().map(|c| if c as u32 >= 0x2E80 { 13.0 } else { 7.4 }).sum::<f32>() + 20.0,
+            _ => 30.0,
+        }
     }
 }

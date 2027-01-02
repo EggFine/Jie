@@ -39,6 +39,7 @@ fn rows(now: &Now) -> Vec<(&'static str, &'static str)> {
         (tr("整个屏幕", "Whole screen"), "screen"),
         (tr("长截图", "Scrolling capture"), "scroll"),
         (tr("识别文字", "Read text"), "ocr"),
+        (tr("翻译", "Translate"), "translate"),
         (if now.clock.is_some() { tr("录完", "Finish recording") } else { tr("录屏", "Record") }, "record"),
     ];
     if now.keeps {

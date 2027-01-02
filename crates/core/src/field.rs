@@ -5,6 +5,7 @@ use crate::geom::{Point, Rect, rect};
 use crate::input::{Input, Key};
 use crate::text::Fonts;
 use crate::ui::{ACCENT, theme};
+use std::borrow::Cow;
 use std::cell::Cell;
 
 #[derive(Clone, Default, Debug)]
@@ -12,6 +13,8 @@ pub struct Field {
     pub text: String,
     pub hint: &'static str,
     pub focus: bool,
+    /// Dots in place of the letters, for a key.
+    pub hidden: bool,
     caret: usize,
     /// The other end of what is selected.
     from: usize,
@@ -48,13 +51,16 @@ impl Field {
     }
 
     pub fn chosen(&self) -> &str {
+        if self.hidden {
+            return "";
+        }
         let (a, b) = self.range();
         &self.text[a..b]
     }
 
     fn put(&mut self, s: &str) {
         let (a, b) = self.range();
-        let s: String = s.chars().filter(|c| !c.is_control()).take(400).collect();
+        let s: String = s.chars().filter(|c| !c.is_control()).take(4000).collect();
         self.text.replace_range(a..b, &s);
         self.caret = a + s.len();
         self.from = self.caret;
@@ -83,13 +89,24 @@ impl Field {
         at
     }
 
+    /// A part of the text as it is shown.
+    fn seen<'a>(&self, t: &'a str) -> Cow<'a, str> {
+        if self.hidden { "•".repeat(t.chars().count()).into() } else { t.into() }
+    }
+
     fn origin(&self, r: Rect, s: f32) -> f32 {
         r.x as f32 + 10.0 * s - self.shift.get()
     }
 
     /// The text at 13.5 units, `r` being the whole box.
     pub fn input(&mut self, i: &Input, r: Rect, s: f32, f: &Fonts) -> Typed {
-        let at = |p: Point| f.line(&self.text, 13.5 * s).byte_at(p.x as f32 - self.origin(r, s));
+        let at = |p: Point| {
+            let n = f.line(&self.seen(&self.text), 13.5 * s).byte_at(p.x as f32 - self.origin(r, s));
+            if !self.hidden {
+                return n;
+            }
+            self.text.char_indices().nth(n / '•'.len_utf8()).map_or(self.text.len(), |c| c.0)
+        };
         match i {
             Input::Down { at: p, clicks, mods, .. } => {
                 let to = at(*p);
@@ -167,7 +184,7 @@ impl Field {
 
     /// Where the letters go, for an input method's window.
     pub fn caret_rect(&self, r: Rect, s: f32, f: &Fonts) -> Rect {
-        let x = self.origin(r, s) + f.width(&self.text[..self.caret], 13.5 * s) + f.width(&self.preedit.0[..self.preedit.1], 13.5 * s);
+        let x = self.origin(r, s) + f.width(&self.seen(&self.text[..self.caret]), 13.5 * s) + f.width(&self.preedit.0[..self.preedit.1], 13.5 * s);
         rect(x as i32, r.y + (5.0 * s) as i32, (1.5 * s).max(1.0) as i32, r.h - (10.0 * s) as i32)
     }
 
@@ -185,7 +202,8 @@ impl Field {
             shown.insert_str(self.caret, &self.preedit.0);
         }
         // Keep the caret in view.
-        let at = f.width(&shown[..self.caret + if self.focus { self.preedit.1 } else { 0 }], px);
+        let at = f.width(&self.seen(&shown[..self.caret + if self.focus { self.preedit.1 } else { 0 }]), px);
+        let shown = self.seen(&shown);
         let all = f.width(&shown, px);
         let room = inner.w as f32 - 4.0 * s;
         let mut shift = self.shift.get();
@@ -204,12 +222,12 @@ impl Field {
             }
             let (a, b) = self.range();
             if self.focus && a != b {
-                let (xa, xb) = (x + f.width(&self.text[..a], px), x + f.width(&self.text[..b], px));
+                let (xa, xb) = (x + f.width(&self.seen(&self.text[..a]), px), x + f.width(&self.seen(&self.text[..b]), px));
                 c.fill_rect(rect(xa as i32, r.y + (5.0 * s) as i32, (xb - xa).ceil() as i32, r.h - (10.0 * s) as i32), with_alpha(ACCENT, 70));
             }
             f.put(c, &shown, x, y, px, t.text);
             if self.focus && !self.preedit.0.is_empty() {
-                let xa = x + f.width(&self.text[..self.caret], px);
+                let xa = x + f.width(&self.seen(&self.text[..self.caret]), px);
                 let w = f.width(&self.preedit.0, px);
                 c.fill_rect(rect(xa as i32, r.bottom() - (7.0 * s) as i32, w as i32, 1), t.text);
             }

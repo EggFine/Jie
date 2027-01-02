@@ -24,7 +24,8 @@ pub struct Block {
     pub rows: Vec<Rect>,
     pub ink: u32,
     pub px: f32,
-    pub bold: bool,
+    /// How much ink it has, next to ordinary letters of ours with 1.
+    pub heavy: f32,
     /// Where the letters of the first row stand.
     pub base: i32,
     /// From one row to the next; 0 for a single one.
@@ -37,6 +38,11 @@ pub struct Block {
 }
 
 impl Block {
+    pub fn moved(&self, dx: i32, dy: i32) -> Block {
+        let rows = self.rows.iter().map(|r| r.offset(dx, dy)).collect();
+        Block { rows, base: self.base + dy, room: self.room.offset(dx, dy), ..self.clone() }
+    }
+
     pub fn area(&self) -> Rect {
         self.rows.iter().fold(Rect::EMPTY, |a, r| a.union(r))
     }
@@ -300,7 +306,7 @@ pub fn study(img: &Image, page: &Page, f: &Fonts) -> (Vec<Block>, Image) {
         let (mut sizes, mut weights, mut bases) = (Vec::new(), Vec::new(), Vec::new());
         for (r, ink) in rows.iter().zip(&inks) {
             let Some((at, _)) = drawn(f, &r.text, 64.0) else { continue };
-            let (w, h) = (ink.tight.w as f32 / at.w as f32 * 64.0, ink.tight.h as f32 / at.h as f32 * 64.0);
+            let (w, h) = (ink.tight.w as f32 / at.w as f32 * 64.0, (ink.tight.h as f32 + 0.7) / at.h as f32 * 64.0);
             // Letters of another font are wider or narrower, but about as high.
             let px = if (w / h - 1.0).abs() < 0.16 { w } else { h };
             sizes.push(px);
@@ -321,7 +327,7 @@ pub fn study(img: &Image, page: &Page, f: &Fonts) -> (Vec<Block>, Image) {
             code,
             ink: longest,
             px: middle(&mut sizes),
-            bold: middle(&mut weights) > 1.24,
+            heavy: middle(&mut weights),
             base: bases[0],
             pitch,
             side: side_of(&tight),
@@ -352,26 +358,20 @@ fn side_of(rows: &[Rect]) -> Side {
     }
 }
 
-/// Texts of one kind get one size: what was measured differs by a hair.
+/// Texts of one kind get one size and one weight: what was measured differs by a hair.
 fn alike(blocks: &mut [Block]) {
-    let old: Vec<(f32, bool, u32, Rect)> = blocks.iter().map(|b| (b.px, b.bold, b.ink, b.area())).collect();
-    for (i, b) in blocks.iter_mut().enumerate() {
-        let (px, bold, ink, area) = old[i];
-        let near = |o: &&(f32, bool, u32, Rect)| {
-            (o.0 / px - 1.0).abs() < 0.1
-                && far(split(o.2), split(ink)) < 60
-                && (o.3.y - area.y).abs() < area.h * 14
-                && (o.1 == bold || o.3.w > area.w)
-        };
-        let mut sizes: Vec<f32> = old.iter().filter(near).map(|o| o.0).collect();
+    let old: Vec<(f32, f32, Rgb, Rect)> = blocks.iter().map(|b| (b.px, b.heavy, split(b.ink), b.area())).collect();
+    for (b, me) in blocks.iter_mut().zip(&old) {
+        let close = |o: &&(f32, f32, Rgb, Rect)| (o.0 / me.0 - 1.0).abs() < 0.12;
+        let kind = |o: &&(f32, f32, Rgb, Rect)| far(o.2, me.2) < 40;
+        // What stands in one row is of one size, whatever its colour.
+        let row = |o: &&(f32, f32, Rgb, Rect)| (o.3.center().y - me.3.center().y).abs() < me.3.h / 2 && o.3.h * 2 > me.3.h;
+        let mut sizes: Vec<f32> = old.iter().filter(close).filter(|o| kind(o) || row(o)).map(|o| o.0).collect();
         // To the half: what people choose, and what stays still when something changes.
         b.px = (middle(&mut sizes) * 2.0).round() / 2.0;
         // Short words say little about their weight.
-        let heavy = old.iter().filter(|o| (o.0 / px - 1.0).abs() < 0.1 && far(split(o.2), split(ink)) < 30 && (o.3.y - area.y).abs() < area.h);
-        let (yes, all) = heavy.fold((0, 0), |n, o| (n.0 + o.1 as i32, n.1 + 1));
-        if all > 2 {
-            b.bold = yes * 2 > all;
-        }
+        let mut all: Vec<f32> = old.iter().filter(close).filter(|o| kind(o) && (o.1 - me.1).abs() < 0.2).map(|o| o.1).collect();
+        b.heavy = middle(&mut all);
     }
 }
 

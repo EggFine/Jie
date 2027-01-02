@@ -38,6 +38,7 @@ pub enum Key {
     /// The key's own character, lower case, whatever modifiers are held.
     Char(char),
     Shift,
+    Alt,
     Print,
     Other,
 }
@@ -63,7 +64,7 @@ pub enum Input {
         mods: Mods,
     },
     Key(Key, Mods),
-    /// A key let go; only Space says so.
+    /// A key let go; only Space and Alt say so.
     Lift(Key),
     /// Typed or composed text, ready to insert.
     Text(String),
@@ -83,6 +84,14 @@ pub enum Action {
     /// Record it.
     Record,
     Ocr,
+    /// Put the area into another language, where it stands.
+    Translate,
+    /// The same once more, into this language.
+    Into(&'static str),
+    /// Always say it this way: the word, and what it becomes.
+    Word(String, String),
+    /// The settings for that.
+    TalkSettings,
     /// Text for the clipboard, and whether that ends the screenshot.
     CopyText(String, bool),
     OpenLink(String),
