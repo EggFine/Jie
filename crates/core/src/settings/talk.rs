@@ -71,18 +71,18 @@ impl Settings {
         let pick = |all: &[(&str, bool)]| Ctl::Pick(all.iter().map(|a| (a.0.to_string(), a.1)).collect());
         let it = service(&t.setup.service);
         let local = t.setup.is_local() || it.is_some_and(|s| s.local);
+        let tool = t.setup.is_tool();
         if self.more {
             let way = t.setup.way();
-            let mut v = vec![l(
-                What::TalkWay,
-                tr("接口", "Interface"),
-                "",
-                pick(&[("Chat", way == Way::Chat), ("Responses", way == Way::Responses), ("Messages", way == Way::Messages)]),
-            )];
-            if it.is_none_or(|s| s.code != "other") {
+            let mut v = Vec::new();
+            if !tool {
+                let ways = pick(&[("Chat", way == Way::Chat), ("Responses", way == Way::Responses), ("Messages", way == Way::Messages)]);
+                v.push(l(What::TalkWay, tr("接口", "Interface"), "", ways));
+            }
+            if !tool && it.is_none_or(|s| s.code != "other") {
                 v.push(l(What::TalkAddress, tr("地址", "Address"), tr("有中转时才改", "Only for a relay"), Ctl::Field(ADDRESS as u8)));
             }
-            v.extend([
+            let over_the_net = [
                 l(What::TalkWarmth, tr("随意程度", "Temperature"), tr("0 最死板，2 最放飞", "0 is strict, 2 is wild"), Ctl::Field(WARMTH as u8)),
                 l(What::TalkMost, tr("回答最长多少 token", "Longest answer, in tokens"), "", Ctl::Field(MOST as u8)),
                 l(
@@ -91,6 +91,9 @@ impl Settings {
                     tr("JSON，会合进每次请求", "JSON that goes into every request"),
                     Ctl::Field(EXTRA as u8),
                 ),
+            ];
+            v.extend(over_the_net.into_iter().filter(|_| !tool));
+            v.extend([
                 l(What::TalkWords, tr("固定译法", "Glossary"), tr("只写原词就保持不变", "A word alone stays as it is"), Ctl::Field(WORDBOOK as u8)),
                 l(
                     What::TalkNever,
@@ -103,6 +106,10 @@ impl Settings {
             return v;
         }
         let sub = match (t.on, local) {
+            (true, _) if tool => tr(
+                "文字会交给下面的程序，由它去问；邮箱、电话、卡号、密码遮住再给",
+                "Text goes to the program below, without addresses, numbers and passwords",
+            ),
             (true, true) => tr("问的是本机的模型，什么都不发出去", "Asks a model on this computer; nothing leaves it"),
             (true, false) => {
                 tr("文字会发给下面的服务；邮箱、电话、卡号、密码遮住再发", "Text goes to the service below, without addresses, numbers and passwords")
@@ -134,7 +141,18 @@ impl Settings {
             let all: Vec<(&str, bool)> = s.homes.iter().map(|h| (tr(h.0, h.1), h.2 == t.setup.base)).collect();
             v.push(l(What::TalkHome, tr("地区", "Region"), tr("跟申请密钥的网站一致", "Where the key comes from"), pick(&all)));
         }
-        if !local {
+        if tool {
+            let sub = match s.code {
+                "agy" => tr(
+                    "谷歌不一定许别的软件这样用它，账号有被停的可能",
+                    "Google may not allow other programs to use it like this, and may suspend the account",
+                ),
+                _ => tr("用你自己登录的账号和额度，要等几秒", "With your own account and allowance; takes some seconds"),
+            };
+            let there = self.tools.contains(&s.code);
+            let note = if there { tr("装好了", "Installed") } else { tr("没找到", "Not found") };
+            v.push(l(What::TalkTool, tr("这台电脑上的程序", "On this computer"), sub, Ctl::Note(note.into())));
+        } else if !local {
             let sub = if self.key_there {
                 tr("存在系统自带的密码柜里", "Kept in the system's own keyring")
             } else {
@@ -142,13 +160,20 @@ impl Settings {
             };
             v.push(l(What::TalkKey, tr("密钥", "Key"), sub, Ctl::Secret));
         }
-        let model = if t.setup.model.is_empty() { tr("选一个", "Choose one").to_string() } else { t.setup.model.clone() };
-        v.push(l(What::TalkModel, tr("模型", "Model"), "", Ctl::Drop(model)));
+        let none = if tool { tr("它自己的", "Its own") } else { tr("选一个", "Choose one") };
+        let model = if t.setup.model.is_empty() { none.to_string() } else { t.setup.model.clone() };
+        if s.code != "dsh" {
+            v.push(l(What::TalkModel, tr("模型", "Model"), "", Ctl::Drop(model)));
+        }
         let words = [tr("自动", "Auto"), tr("不想", "Off"), tr("少", "Low"), tr("中", "Medium"), tr("多", "High")];
         let all: Vec<(&str, bool)> = THINKS.iter().zip(words).map(|(k, w)| (w, *k == t.setup.think)).collect();
-        v.push(l(What::TalkThink, tr("想多久再译", "Thinking"), tr("想得少就快", "Less is faster"), pick(&all)));
+        if !tool || matches!(s.code, "codex" | "agy") {
+            v.push(l(What::TalkThink, tr("想多久再译", "Thinking"), tr("想得少就快", "Less is faster"), pick(&all)));
+        }
         let sub = tr("更懂语境，也更慢更贵；隐私内容同样遮住", "It sees what a word is for; slower and dearer, private things are covered");
-        v.push(l(What::TalkSees, tr("把截图也给它看", "Let it see the picture"), sub, Ctl::Toggle(t.setup.sees)));
+        if !tool || s.code == "codex" {
+            v.push(l(What::TalkSees, tr("把截图也给它看", "Let it see the picture"), sub, Ctl::Toggle(t.setup.sees)));
+        }
         v.push(l(What::TalkMore, "", "", Ctl::Buttons(vec![tr("试一下", "Try it").into(), tr("更多设置", "More").into()])));
         v
     }
@@ -180,7 +205,11 @@ impl Settings {
             }
             What::TalkTo | What::TalkSecond | What::TalkService | What::TalkModel => {
                 self.open_list(what);
-                return if what == What::TalkModel && self.models.is_empty() { Wish::Models } else { Wish::Repaint };
+                return if what == What::TalkModel && self.models.is_empty() && !self.config.talks.setup.is_tool() {
+                    Wish::Models
+                } else {
+                    Wish::Repaint
+                };
             }
             _ => {
                 if let Some(n) = Self::field_of(what) {
@@ -253,11 +282,18 @@ impl Settings {
             What::TalkService => SERVICES
                 .iter()
                 .map(|s| {
-                    let about = if s.local { tr("在本机，不联网", "On this computer") } else { "" };
+                    let about = match s.way {
+                        Way::Tool if self.tools.contains(&s.code) => tr("电脑里的程序", "A program of yours"),
+                        Way::Tool => tr("电脑里没有", "Not installed"),
+                        _ if s.local => tr("在本机，不联网", "On this computer"),
+                        _ => "",
+                    };
                     let name = if s.code == "other" { tr("别的服务", "Another service") } else { s.name };
                     ((name.to_string(), about.to_string()), s.code.to_string())
                 })
                 .unzip(),
+            // A program doesn't tell which ones it has; a name can be typed.
+            What::TalkModel if self.config.talks.setup.is_tool() => (vec![plain(tr("它自己的", "Its own"))], vec![String::new()]),
             What::TalkModel => self
                 .models
                 .iter()
@@ -447,7 +483,7 @@ impl Settings {
             f.put(c, about, b.right() as f32 - w - 10.0 * s, y + self.u(1.0), 11.5 * s, t.faint);
         }
         if rows.is_empty() {
-            let text = match (self.models.is_empty(), self.fields[FILTER].text.trim().is_empty()) {
+            let text = match (self.models.is_empty() && !self.config.talks.setup.is_tool(), self.fields[FILTER].text.trim().is_empty()) {
                 (_, false) => tr("列表里没有，按 Enter 就用这个名字", "Not in the list; Enter takes the name as it is"),
                 (true, _) => tr("正在问有哪些模型…", "Asking which models there are…"),
                 _ => "",

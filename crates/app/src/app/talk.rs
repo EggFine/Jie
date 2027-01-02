@@ -1,7 +1,7 @@
 //! Translations: reading the picture, going to ask, and bringing the answers to whoever
 //! shows them. Asking is done by a process of its own, which alone sees the key.
 
-use super::{App, Found, apart};
+use super::{App, Found, apart, tools};
 use crate::platform::{self, Backend, Result, WinId, vault};
 use jie_core::codec::{base64, encode_jpeg};
 use jie_core::editor::Told;
@@ -11,7 +11,7 @@ use jie_core::secrets;
 use jie_core::talk::errand::{self, Errand, Failure, News};
 use jie_core::talk::job::{Job, Talks};
 use jie_core::talk::json::{Json, n, obj, s};
-use jie_core::talk::model::{self, Model, No, Piece, Request, Setup};
+use jie_core::talk::model::{self, Model, No, Piece, Request, SERVICES, Setup, Way};
 use jie_core::talk::{lay, place};
 use jie_core::ui::{Icon, tr};
 use jie_core::words::Page;
@@ -102,7 +102,7 @@ fn work(img: Image, at: Rect, app: &str, m: &Means, tell: &dyn Fn(TalkNews)) -> 
     if why.is_some() && texts.iter().all(|t| t.is_none()) {
         return why;
     }
-    let see = talks.setup.sees && ask && why.is_none();
+    let see = talks.setup.looks() && ask && why.is_none();
     let picture = see.then(|| covered(&img, &places));
     tell(TalkNews::Told(Box::new(Told { at, img, bare, blocks, texts, to: job.to, busy: ask && why.is_none() })));
     if !ask || why.is_some() {
@@ -167,7 +167,7 @@ fn asked(job: &Job, m: &Means, picture: Option<Image>, tell: &dyn Fn(TalkNews)) 
                     tell(TalkNews::Texts(job.answer(id, &t)));
                 }
                 "wait" => tell(TalkNews::Texts(Vec::new())),
-                "effort" => tell(TalkNews::Effort(talks.setup.model.clone(), rest.parse().unwrap_or(0))),
+                "effort" => tell(TalkNews::Effort(talks.setup.mark().into(), rest.parse().unwrap_or(0))),
                 "no" => {
                     let (code, said) = rest.split_once(' ').unwrap_or((rest, ""));
                     end = Some(reason(&(No::from(code), said.into()), &talks.setup));
@@ -191,6 +191,10 @@ pub fn reason(f: &Failure, c: &Setup) -> String {
     let who = c.who();
     let zh = tr("zh", "") == "zh";
     match (f.0, zh) {
+        (No::NoTool, true) => format!("这台电脑上没找到 {who}，先装好它，再在终端里运行一次 {} 登录", c.command()),
+        (No::NoTool, false) => format!("{who} is not on this computer; install it and run {} once to sign in", c.command()),
+        (No::Key, true) if c.is_tool() => format!("{who} 还没登录，在终端里运行一次 {} 就能登录", c.command()),
+        (No::Key, false) if c.is_tool() => format!("{who} is not signed in; run {} once in a terminal", c.command()),
         (No::Key, true) if f.1.is_empty() => format!("还没填 {who} 的密钥，在翻译设置里填"),
         (No::Key, false) if f.1.is_empty() => format!("Enter a key for {who} in the settings"),
         (No::Key, true) => format!("{who} 不认这个密钥，看看有没有填错"),
@@ -243,14 +247,19 @@ pub fn ask(to: &mut (impl Write + Send)) -> Result<()> {
     // When the other side is gone, so is the reason to ask.
     std::thread::spawn(move || {
         let _ = std::io::copy(&mut from, &mut std::io::sink());
+        tools::stop();
         std::process::exit(0);
     });
     if !c.may_go() {
         say_no(to, &(No::Down, String::new()))?;
         return Ok(());
     }
-    let key = key_for(&c, &j)?;
-    if key.is_empty() && !c.is_local() {
+    if c.is_tool() && tools::find(c.command()).is_none() {
+        say_no(to, &(No::NoTool, String::new()))?;
+        return Ok(());
+    }
+    let key = if c.is_tool() { String::new() } else { key_for(&c, &j)? };
+    if key.is_empty() && !c.is_local() && !c.is_tool() {
         say_no(to, &(No::Key, String::new()))?;
         return Ok(());
     }
@@ -262,17 +271,21 @@ pub fn ask(to: &mut (impl Write + Send)) -> Result<()> {
     let pieces: Vec<Piece> = j.get("pieces").map_or(Vec::new(), |p| p.list().iter().filter_map(one).collect());
     let pair = |w: &Json| Some((w.list().first()?.str()?.to_string(), w.list().get(1)?.str()?.to_string()));
     let words: Vec<(String, String)> = j.get("words").map_or(Vec::new(), |w| w.list().iter().filter_map(pair).collect());
-    let picture = picture.map(|p| file_of(&p)).transpose()?;
+    // Small enough to be quick, good enough to be read.
+    let picture = picture.map(|p| encode_jpeg(&p, 82)).transpose()?;
+    let coded = picture.as_ref().map(|p| base64(p));
     let e = Errand {
         setup: &c,
         key: &key,
         to: j.text("to").unwrap_or("en"),
         pieces: &pieces,
         words: &words,
-        picture: picture.as_ref().map(|p| (p.0.as_str(), p.1)),
+        picture: coded.as_ref().map(|p| (p.as_str(), "image/jpeg")),
         effort: j.get("effort").and_then(Json::int).unwrap_or(0).max(0) as usize,
     };
-    let net = |q: &Request, take: &mut dyn FnMut(u16, &[u8])| platform::fetch(q, take).map_err(|e| e.to_string());
+    let net = |q: &Request, take: &mut dyn FnMut(u16, &[u8])| {
+        if c.is_tool() { tools::ask(q, picture.as_deref(), take) } else { platform::fetch(q, take) }.map_err(|e| e.to_string())
+    };
     let out = Mutex::new(to);
     let tell = |x: News| {
         let mut to = out.lock().unwrap();
@@ -290,16 +303,11 @@ pub fn ask(to: &mut (impl Write + Send)) -> Result<()> {
     Ok(())
 }
 
-/// Small enough to be quick, good enough to be read.
-fn file_of(p: &Image) -> Result<(String, &'static str)> {
-    Ok((base64(&encode_jpeg(p, 82)?), "image/jpeg"))
-}
-
 /// The models of a service, one in a line: what it is called, and whether it sees.
 pub fn list(to: &mut impl Write) -> Result<()> {
     let j = first_line(&mut BufReader::new(std::io::stdin()))?;
     let c = Setup::from_json(&j);
-    if !c.may_go() {
+    if !c.may_go() || c.is_tool() {
         say_no(to, &(No::Down, String::new()))?;
         return Ok(());
     }
@@ -426,6 +434,8 @@ impl App {
     /// Look whether there is a key for the chosen service, and then which models.
     pub(super) fn talk_page(&mut self, b: &mut dyn Backend) {
         let Some(s) = &mut self.settings else { return };
+        s.view.tools =
+            SERVICES.iter().filter(|s| s.way == Way::Tool).map(|t| t.code).filter(|t| tools::find(Setup::named(t).command()).is_some()).collect();
         let setup = s.view.config.talks.setup.clone();
         let host = setup.host().to_string();
         s.view.key_there = self.keys.contains_key(&host);
@@ -440,7 +450,7 @@ impl App {
 
     pub(super) fn ask_models(&mut self, b: &mut dyn Backend) {
         let setup = self.config.talks.setup.clone();
-        if !setup.may_go() {
+        if !setup.may_go() || setup.is_tool() {
             return;
         }
         let key = self.keys.get(setup.host()).cloned();
@@ -547,7 +557,7 @@ impl App {
             talks.second = t.into();
         }
         let key = self.keys.get(talks.setup.host()).cloned();
-        let effort = self.efforts.get(&talks.setup.model).copied().unwrap_or(0);
+        let effort = self.efforts.get(talks.setup.mark()).copied().unwrap_or(0);
         let (tx, wake) = (self.found.0.clone(), b.waker());
         let m = Means { talks, key, effort, hold: self.talking.1.clone() };
         self.spawn(move || {

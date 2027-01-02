@@ -45,7 +45,7 @@ impl Talks {
 
     /// Whether everything is there to ask somebody.
     pub fn ready(&self) -> bool {
-        self.on && self.setup.may_go() && !self.setup.model.is_empty()
+        self.on && self.setup.may_go() && (self.setup.is_tool() || !self.setup.model.is_empty())
     }
 
     pub fn is_kept_from(&self, app: &str) -> bool {

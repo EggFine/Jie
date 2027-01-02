@@ -12,6 +12,7 @@ mod pins;
 mod scroll;
 mod take;
 mod talk;
+mod tools;
 mod windows;
 
 use crate::platform::{Backend, Event, Result, Role, Skip, WinId};

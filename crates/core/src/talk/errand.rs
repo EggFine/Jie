@@ -42,13 +42,15 @@ pub struct Errand<'a> {
 const LETTERS: usize = 2600;
 const PIECES: usize = 45;
 const AT_ONCE: usize = 4;
+/// A program takes seconds to start, so it gets more at a time.
+const TOOL: (usize, usize, usize) = (9000, 160, 2);
 
-fn parcels(pieces: &[Piece], most: usize) -> Vec<Vec<Piece>> {
+fn parcels(pieces: &[Piece], most: usize, many: usize) -> Vec<Vec<Piece>> {
     let mut out: Vec<Vec<Piece>> = Vec::new();
     let mut size = 0;
     for p in pieces {
         let n = p.text.chars().count() + 12;
-        if out.is_empty() || size + n > most || out.last().is_some_and(|l| l.len() >= PIECES) {
+        if out.is_empty() || size + n > most || out.last().is_some_and(|l| l.len() >= many) {
             out.push(Vec::new());
             size = 0;
         }
@@ -65,8 +67,11 @@ impl Errand<'_> {
     /// Ask for everything. How many pieces came back, or why none did.
     pub fn run(&self, net: Net, tell: &mut (dyn FnMut(News) + Send), sleep: &(dyn Fn(u64) + Sync)) -> Result<usize, Failure> {
         // A model on this computer does one thing after the other anyway.
-        let at_once = if self.setup.is_local() { 1 } else { AT_ONCE };
-        let parcels = parcels(self.pieces, LETTERS);
+        let (letters, many, at_once) = match (self.setup.is_tool(), self.setup.is_local()) {
+            (true, _) => TOOL,
+            (_, local) => (LETTERS, PIECES, if local { 1 } else { AT_ONCE }),
+        };
+        let parcels = parcels(self.pieces, letters, many);
         let (next, effort, blind, came) = (AtomicUsize::new(0), AtomicUsize::new(self.effort), AtomicBool::new(false), AtomicUsize::new(0));
         let tell = Mutex::new(tell);
         let wrong: Mutex<Option<Failure>> = Mutex::new(None);

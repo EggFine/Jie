@@ -88,6 +88,7 @@ pub enum What {
     FilmPointer,
     FilmHevc,
     TalkOn,
+    TalkTool,
     TalkTo,
     TalkSecond,
     TalkService,
@@ -182,6 +183,8 @@ enum Ctl {
     Secret,
     /// One of many, chosen from a list.
     Drop(String),
+    /// Only to be read.
+    Note(String),
     Slide(f32),
     Blends,
     Presets,
@@ -219,6 +222,8 @@ pub struct Settings {
     pub good: bool,
     /// The system keeps a key for the service.
     pub key_there: bool,
+    /// Programs of this computer that can translate.
+    pub tools: Vec<&'static str>,
     pub models: Vec<Model>,
     /// The finer points of translations instead of the usual ones.
     more: bool,
@@ -274,6 +279,7 @@ impl Settings {
             paper: None,
             good: false,
             key_there: false,
+            tools: Vec::new(),
             models: Vec::new(),
             more: false,
             open: None,
@@ -586,6 +592,7 @@ impl Settings {
                     let w = (f.width(&text, 13.5 * self.scale) as i32 + self.u(44.0)).max(self.u(120.0));
                     v.push((part(0), rect(right - w, y, w, h), text, false));
                 }
+                Ctl::Note(_) => {}
                 Ctl::Slide(_) => v.push((part(0), rect(right - self.u(300.0), y, self.u(300.0), h), String::new(), false)),
                 Ctl::Pick(all) => {
                     let ws: Vec<i32> = all.iter().map(|o| f.width(&o.0, 13.5 * self.scale) as i32 + self.u(24.0)).collect();
@@ -862,6 +869,7 @@ impl Settings {
         let c = &mut self.config;
         let choice = [Choice::Auto, Choice::A, Choice::B][n.min(2)];
         match what {
+            What::TalkTool => {}
             What::Job(k) if n == 0 => {
                 self.listening = Some(k as usize);
                 return Wish::Listen;
@@ -1013,8 +1021,13 @@ impl Settings {
                     Ctl::Toggle(_) => r.w - self.u(60.0),
                     Ctl::Field(_) | Ctl::Slide(_) | Ctl::Secret => r.w - self.u(312.0),
                     Ctl::Key(_) => r.w - self.u(210.0),
+                    Ctl::Note(_) => r.w - self.u(80.0),
                     _ => r.w - self.u(150.0),
                 };
+                if let Ctl::Note(text) = &l.ctl {
+                    let y = r.y + (r.h - f.metrics(13.0 * s).1 as i32) / 2;
+                    f.put(c, text, r.right() as f32 - f.width(text, 13.0 * s), y, 13.0 * s, t.faint);
+                }
                 let ink = if matches!(l.what, What::Job(k) if self.taken[k as usize]) && !self.by_desktop { 0xFFE5484D } else { t.faint };
                 f.put(c, &f.fit(&l.sub, room as f32, 11.5 * s), r.x as f32, y + lh - self.u(2.0), 11.5 * s, ink);
             }
@@ -1141,6 +1154,7 @@ impl Settings {
                     c.line(x - 4.0 * s, y - 2.0 * s, x, y + 2.0 * s, 1.5 * s, t.faint);
                     c.line(x, y + 2.0 * s, x + 4.0 * s, y - 2.0 * s, 1.5 * s, t.faint);
                 }
+                Some(Ctl::Note(_)) => {}
                 Some(Ctl::Blends) => self.paint_blend(c, r, n, on, hot),
                 Some(Ctl::Buttons(_)) => plain(c, false),
                 Some(Ctl::Presets) if n >= 100 => icon(c, Icon::Close, r, self.u(13.0), if hot { t.text } else { t.accent }),

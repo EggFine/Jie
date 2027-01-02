@@ -5,21 +5,22 @@
 use super::json::{Json, n, obj, s};
 use super::tongue;
 
-/// The three ways to put a question.
+/// The ways to put a question: three over the network, and one to a program of this computer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Way {
     Chat,
     Responses,
     Messages,
+    Tool,
 }
 
 impl Way {
     pub fn code(self) -> &'static str {
-        ["chat", "responses", "messages"][self as usize]
+        ["chat", "responses", "messages", "tool"][self as usize]
     }
 
     pub fn from(code: &str) -> Option<Way> {
-        [Way::Chat, Way::Responses, Way::Messages].into_iter().find(|w| w.code() == code)
+        [Way::Chat, Way::Responses, Way::Messages, Way::Tool].into_iter().find(|w| w.code() == code)
     }
 }
 
@@ -51,8 +52,13 @@ const fn far(code: &'static str, name: &'static str, homes: &'static [(&'static 
     Service { code, name, homes, way, knob, local: false }
 }
 
+/// A program that the user has installed and signed in to. It goes by its command.
+const fn tool(code: &'static str, name: &'static str) -> Service {
+    far(code, name, &[("", "", "")], Way::Tool, Knob::Effort)
+}
+
 /// From the services' own documents, read on 2 January 2027.
-pub const SERVICES: [Service; 16] = [
+pub const SERVICES: [Service; 20] = [
     far("deepseek", "DeepSeek", &[("", "", "https://api.deepseek.com")], Way::Chat, Knob::Thinking),
     far(
         "qwen",
@@ -96,6 +102,10 @@ pub const SERVICES: [Service; 16] = [
     far("openrouter", "OpenRouter", &[("", "", "https://openrouter.ai/api/v1")], Way::Chat, Knob::Nested),
     Service { local: true, ..far("ollama", "Ollama", &[("", "", "http://localhost:11434/v1")], Way::Chat, Knob::Effort) },
     Service { local: true, ..far("lmstudio", "LM Studio", &[("", "", "http://localhost:1234/v1")], Way::Chat, Knob::Effort) },
+    tool("codex", "Codex"),
+    tool("qwen-code", "Qwen Code"),
+    tool("dsh", "DeepSeek Harness"),
+    tool("agy", "Antigravity"),
     far("other", "", &[("", "", "")], Way::Chat, Knob::Effort),
 ];
 
@@ -146,7 +156,8 @@ pub struct Setup {
 
 impl Setup {
     pub fn way(&self) -> Way {
-        self.way.or(service(&self.service).map(|s| s.way)).unwrap_or(Way::Chat)
+        let own = service(&self.service).map(|s| s.way);
+        if own == Some(Way::Tool) { Way::Tool } else { self.way.filter(|w| *w != Way::Tool).or(own).unwrap_or(Way::Chat) }
     }
 
     fn knob(&self) -> Knob {
@@ -167,9 +178,33 @@ impl Setup {
         matches!(h, "localhost" | "::1") || h.starts_with("127.")
     }
 
+    pub fn named(service: &str) -> Setup {
+        Setup { service: service.into(), ..Setup::default() }
+    }
+
+    /// Under which name to remember what it can do.
+    pub fn mark(&self) -> &str {
+        if self.model.is_empty() { &self.service } else { &self.model }
+    }
+
+    /// What the program is called when it is started.
+    pub fn command(&self) -> &str {
+        if self.service == "qwen-code" { "qwen" } else { &self.service }
+    }
+
+    /// Whether the picture goes along. Of the programs, only one takes some.
+    pub fn looks(&self) -> bool {
+        self.sees && (!self.is_tool() || self.service == "codex")
+    }
+
+    /// It is a program of this computer that asks, not Jie.
+    pub fn is_tool(&self) -> bool {
+        self.way() == Way::Tool
+    }
+
     /// Only encrypted, save for this computer.
     pub fn may_go(&self) -> bool {
-        !self.host().is_empty() && (self.base.starts_with("https://") || self.base.starts_with("http://") && self.is_local())
+        self.is_tool() || !self.host().is_empty() && (self.base.starts_with("https://") || self.base.starts_with("http://") && self.is_local())
     }
 }
 
@@ -260,6 +295,15 @@ pub fn list(c: &Setup, key: &str) -> Request {
 /// don't know; then the next one is tried.
 pub fn efforts(c: &Setup) -> Vec<Json> {
     let none = obj([]);
+    if c.is_tool() {
+        // Their models differ as well, and some know fewer levels.
+        let level = match c.think {
+            Think::Auto | Think::Off | Think::Low => "low",
+            Think::Medium => "medium",
+            Think::High => "high",
+        };
+        return if matches!(c.service.as_str(), "codex" | "agy") { vec![obj([("effort", s(level))]), none] } else { vec![none] };
+    }
     let effort = |e: &str| match (c.way(), c.knob()) {
         (Way::Messages, _) => obj([("output_config", obj([("effort", s(e))]))]),
         (_, Knob::Nested) => obj([("reasoning", obj([("effort", s(e))]))]),
@@ -291,14 +335,68 @@ pub fn efforts(c: &Setup) -> Vec<Json> {
     all
 }
 
+/// What a program is called with, and what it reads. Everything that is on the screen goes
+/// to its input: others on this computer can see what a program is called with. It may only
+/// read, and is told to do nothing but answer.
+fn to_tool(c: &Setup, text: &str, picture: bool, effort: &Json) -> Request {
+    let level = effort.text("effort");
+    let mut args: Vec<String> = Vec::new();
+    let mut add = |a: &[&str]| args.extend(a.iter().map(|a| a.to_string()));
+    let mut body = text.to_string();
+    match c.service.as_str() {
+        "codex" => {
+            add(&["exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only"]);
+            if !c.model.is_empty() {
+                add(&["--model", &c.model]);
+            }
+            if let Some(l) = level {
+                add(&["-c", &format!("model_reasoning_effort={l}")]);
+            }
+            if picture {
+                add(&[&format!("--image={PICTURE}")]);
+            }
+            add(&["-"]);
+        }
+        "qwen-code" => {
+            add(&["--output-format", "text", "--approval-mode", "default"]);
+            if !c.model.is_empty() {
+                add(&["--model", &c.model]);
+            }
+        }
+        "dsh" => add(&["headless"]),
+        _ => {
+            add(&["--input-format", "stream-json", "--output-format", "stream-json", "--sandbox"]);
+            if !c.model.is_empty() {
+                add(&["--model", &c.model]);
+            }
+            if let Some(l) = level {
+                add(&["--effort", l]);
+            }
+            body = obj([("event", s("user")), ("message", obj([("content", s(text))]))]).write() + "\n";
+        }
+    }
+    Request { url: c.command().into(), headers: args.into_iter().map(|a| ("", a)).collect(), body: Some(body) }
+}
+
+/// The name of the picture that lies beside a program while it answers.
+pub const PICTURE: &str = "screenshot.jpg";
+
 /// The question itself. `effort` is one of [`efforts`].
 pub fn ask(c: &Setup, key: &str, a: &Ask, effort: &Json) -> Request {
     let (rules, text) = (rules(a.to), material(a));
     let way = c.way();
+    if c.is_tool() {
+        return to_tool(
+            c,
+            &format!("{rules}\n- Use no tools and read no files. Everything you need is here.\n\n{text}\n"),
+            a.picture.is_some(),
+            effort,
+        );
+    }
     let base = c.base.trim_end_matches('/');
     let link = |p: (&str, &str)| s(format!("data:{};base64,{}", p.1, p.0));
     let (path, mut body) = match way {
-        Way::Chat => {
+        Way::Chat | Way::Tool => {
             let content = match a.picture {
                 Some(p) => Json::List(vec![
                     obj([("type", s("image_url")), ("image_url", obj([("url", link(p))]))]),
@@ -340,7 +438,7 @@ pub fn ask(c: &Setup, key: &str, a: &Ask, effort: &Json) -> Request {
             Way::Messages => "max_tokens",
             Way::Responses => "max_output_tokens",
             Way::Chat if matches!(c.service.as_str(), "openai" | "kimi" | "grok") => "max_completion_tokens",
-            Way::Chat => "max_tokens",
+            Way::Chat | Way::Tool => "max_tokens",
         };
         body.set(key, n(m));
     }
@@ -489,6 +587,25 @@ impl Answer {
 
     fn line(&mut self, line: &str) {
         let line = line.trim_end_matches(['\r', '\n']);
+        if self.way == Some(Way::Tool) {
+            // The words themselves, or events that hold some.
+            match Json::parse(line.trim()).filter(|j| j.get("event").is_some()) {
+                Some(j) => {
+                    if let Some(t) = j.text("step_update.text_delta").or(j.text("result.response")) {
+                        self.said.push_str(t);
+                    }
+                    if j.text("result.status").is_some_and(|s| s != "SUCCESS") {
+                        self.wrong = Some(j.text("result.error").unwrap_or("error").into());
+                    }
+                }
+                None if self.said.len() < MOST => {
+                    self.said.push_str(line);
+                    self.said.push('\n');
+                }
+                None => {}
+            }
+            return;
+        }
         let Some(data) = line.strip_prefix("data:") else {
             if !line.starts_with("event:") && !line.starts_with(':') && self.whole.len() < MOST {
                 self.whole.push_str(line);
@@ -591,10 +708,13 @@ pub enum No {
     /// It does not know something that was asked for.
     Setting,
     Down,
+    /// The program is not on this computer.
+    NoTool,
     Other,
 }
 
-const NOS: [(No, &str); 9] = [
+const NOS: [(No, &str); 10] = [
+    (No::NoTool, "tool"),
     (No::Key, "key"),
     (No::Money, "money"),
     (No::Busy, "busy"),
@@ -670,11 +790,34 @@ mod tests {
     }
 
     #[test]
+    fn programs_get_the_text_where_nobody_else_sees_it() {
+        let p = one();
+        for (code, picture) in [("codex", true), ("qwen-code", false), ("dsh", false), ("agy", false)] {
+            let c = setup(code, "m");
+            assert!(c.is_tool() && c.may_go() && !c.is_local() && c.host().is_empty());
+            let a = Ask { to: "zh-Hans", pieces: &p, words: &[], picture: picture.then_some(("QUJD", "image/jpeg")) };
+            let r = ask(&c, "", &a, &efforts(&c)[0]);
+            let args: Vec<&str> = r.headers.iter().map(|h| h.1.as_str()).collect();
+            assert!(r.body.unwrap().contains("Create project") && args.iter().all(|a| !a.contains("Create")), "{code}");
+            assert_eq!(args.iter().any(|a| a.ends_with(PICTURE)), picture);
+            assert_eq!(args.contains(&"m"), code != "dsh");
+        }
+        // Words around it, a fence, or events: the pieces are found.
+        let mut a = Answer::new(Way::Tool);
+        assert_eq!(a.feed("Sure:\n```\n{\"id\":1,\"text\":\"新建\"}\n".as_bytes()), [(1, "新建".to_string())]);
+        let mut a = Answer::new(Way::Tool);
+        assert!(a.feed(b"{\"event\":\"init\",\"init\":{}}\n").is_empty());
+        a.feed("{\"event\":\"step_update\",\"step_update\":{\"text_delta\":\"{\\\"id\\\":2,\"}}\n".as_bytes());
+        let end = "{\"event\":\"step_update\",\"step_update\":{\"text_delta\":\"\\\"text\\\":\\\"好\\\"}\"}}\n";
+        assert_eq!(a.feed(end.as_bytes()), [(2, "好".to_string())]);
+    }
+
+    #[test]
     fn every_service_gets_a_question_it_knows() {
         let p = one();
         let words = [("Aurora".to_string(), "极光".to_string())];
         let a = Ask { to: "zh-Hans", pieces: &p, words: &words, picture: Some(("QUJD", "image/png")) };
-        for sv in SERVICES.iter().filter(|s| s.code != "other") {
+        for sv in SERVICES.iter().filter(|s| s.code != "other" && s.way != Way::Tool) {
             let c = setup(sv.code, "m");
             assert!(c.may_go() && c.is_local() == sv.local, "{}", sv.code);
             for e in efforts(&c) {
