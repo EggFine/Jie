@@ -8,30 +8,9 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
-        with:
-          path: target
-          key: win-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-          restore-keys: win-${{ hashFiles('Cargo.lock') }}
-      - run: cargo build --release --config profile.release.debug-assertions=true
-      - run: powershell -ExecutionPolicy Bypass -File ci/try-windows.ps1
   mac:
     runs-on: macos-latest
-    timeout-minutes: 9
-    env:
-      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
-        with:
-          path: target
-          key: mac-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-          restore-keys: mac-${{ hashFiles('Cargo.lock') }}
-      - run: cargo build --release --config profile.release.debug-assertions=true && packaging/mac-app.sh . target/release/jie
-      - run: brew install cliclick
-      - run: ci/try-mac.sh
+      - run: swiftc -o mark ci/mark.swift && ./mark && . ci/hands.sh && pic /tmp/mark.png mark
