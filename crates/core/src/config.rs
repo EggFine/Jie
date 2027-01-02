@@ -193,6 +193,8 @@ pub struct Config {
     pub delay: u8,
     pub hide_icons: bool,
     pub hide_self: bool,
+    /// Files keep what was brighter than white on the screen.
+    pub bright: bool,
     /// The Print Screen key starts Jie.
     pub print_key: bool,
     /// "Copy text from picture" in the file manager's menu.
@@ -237,6 +239,7 @@ impl Default for Config {
             delay: 3,
             hide_icons: false,
             hide_self: false,
+            bright: false,
             print_key: false,
             file_menu: false,
             prefs: Prefs::default(),
@@ -329,6 +332,7 @@ impl Config {
                 "delay" => c.delay = v.parse().unwrap_or(3).clamp(1, 60),
                 "hide_icons" => c.hide_icons = v == "yes",
                 "hide_self" => c.hide_self = v == "yes",
+                "bright" => c.bright = v == "yes",
                 "print_key" => c.print_key = v == "yes",
                 "file_menu" => c.file_menu = v == "yes",
                 "guided" => c.guided = v == "yes",
@@ -386,6 +390,7 @@ impl Config {
         s += &format!("delay = {}\n", self.delay);
         s += &format!("hide_icons = {}\n", yes(self.hide_icons));
         s += &format!("hide_self = {}\n", yes(self.hide_self));
+        s += &format!("bright = {}\n", yes(self.bright));
         s += &format!("print_key = {}\n", yes(self.print_key));
         s += &format!("file_menu = {}\n", yes(self.file_menu));
         s += &format!("guided = {}\n", yes(self.guided));

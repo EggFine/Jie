@@ -18,3 +18,8 @@ echo "== the recording bar has the keys"
 echo "== history"
 "$J" history; sleep 1; ./tree $P; look history; cliclick kp:esc
 grep -aE 'jie:|panic' err.txt; "$J" quit; sleep 0.5; kill $P 2>/dev/null; rm -f "$conf"; true
+echo "== strong contrast, as the system is set up"
+printf 'guided = yes\nseen_help = yes\nlanguage = zh\nthumb = 0\n' > "$conf"
+defaults write com.apple.universalaccess increaseContrast -bool true; defaults read com.apple.universalaccess increaseContrast; sleep 2
+"$J" settings 2> err.txt & P=$!; sleep 2; look strong; "$J" quit; kill $P 2>/dev/null; rm -f "$conf"
+defaults write com.apple.universalaccess increaseContrast -bool false; true

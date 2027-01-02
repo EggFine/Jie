@@ -21,7 +21,9 @@ use objc2_app_kit::*;
 use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGAffineTransform, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::*;
 use objc2_foundation::*;
-use objc2_screen_capture_kit::{SCContentFilter, SCDisplay, SCScreenshotManager, SCShareableContent, SCStreamConfiguration, SCWindow};
+use objc2_screen_capture_kit::{
+    SCCaptureDynamicRange, SCContentFilter, SCDisplay, SCScreenshotManager, SCShareableContent, SCStreamConfiguration, SCWindow,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -1043,25 +1045,13 @@ impl Mac {
         let size = part.map_or(d.pts.size, |p| p.size);
         let (w, h) = ((size.width * d.scale).round(), (size.height * d.scale).round());
         let img = if AnyClass::get(c"SCScreenshotManager").is_some() {
-            let screen = self.screen(d.id)?;
             unsafe {
-                let filter = SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &screen, without);
                 let c = SCStreamConfiguration::new();
-                c.setWidth(w as usize);
-                c.setHeight(h as usize);
-                c.setShowsCursor(false);
                 c.setColorSpaceName(kCGColorSpaceSRGB);
                 if let Some(p) = part {
                     c.setSourceRect(p);
                 }
-                let (tx, rx) = mpsc::channel();
-                let done = RcBlock::new(move |img: *mut CGImage, err: *mut NSError| {
-                    // A picture is safe to hand to another thread; the sender forgets it.
-                    let img = NonNull::new(img).map(|i| Handed(CFRetained::retain(i)));
-                    let _ = tx.send(img.ok_or_else(|| why(err)));
-                });
-                SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(&filter, &c, Some(&done));
-                rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "the system did not answer")??.0
+                come(self.ask(d, (w, h), &c, without)?)?
             }
         } else {
             let whole = old_capture(d.id).ok_or("the system gave no picture")?;
@@ -1080,6 +1070,45 @@ impl Mac {
         let mut out = pixels(&img, w as i32, h as i32)?;
         out.make_opaque();
         Ok(out)
+    }
+
+    /// The picture comes later, through what this gives back.
+    unsafe fn ask(&mut self, d: &Display, size: (f64, f64), c: &SCStreamConfiguration, without: &NSArray<SCWindow>) -> Result<Coming> {
+        let screen = self.screen(d.id)?;
+        unsafe {
+            let filter = SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &screen, without);
+            c.setWidth(size.0 as usize);
+            c.setHeight(size.1 as usize);
+            c.setShowsCursor(false);
+            let (tx, rx) = mpsc::channel();
+            let done = RcBlock::new(move |img: *mut CGImage, err: *mut NSError| {
+                // A picture is safe to hand to another thread; the sender forgets it.
+                let img = NonNull::new(img).map(|i| Handed(CFRetained::retain(i)));
+                let _ = tx.send(img.ok_or_else(|| why(err)));
+            });
+            SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(&filter, c, Some(&done));
+            Ok(rx)
+        }
+    }
+
+    /// The light of a screen that can be brighter than white. Numbers that go up to five
+    /// times white, as a good screen shows it, however far this one is turned down now.
+    fn lamp(&mut self, d: &Display, without: &NSArray<SCWindow>) -> Result<Coming> {
+        unsafe {
+            let c = SCStreamConfiguration::new();
+            c.setCaptureDynamicRange(SCCaptureDynamicRange::HDRCanonicalDisplay);
+            c.setPixelFormat(u32::from_be_bytes(*b"l10r"));
+            c.setColorSpaceName(kCGColorSpaceDisplayP3_PQ);
+            self.ask(d, (d.px.w as f64, d.px.h as f64), &c, without)
+        }
+    }
+
+    /// Whether the screen can be brighter than white now or after turning something down.
+    fn shines(&self, d: &Display) -> bool {
+        let full = flip(CGRect { origin: d.pts.origin, size: d.pts.size });
+        let at = |s: &NSScreen| (s.frame().origin.x - full.origin.x).abs() < 1.0 && (s.frame().origin.y - full.origin.y).abs() < 1.0;
+        let found = NSScreen::screens(self.mtm).iter().find(|s| at(s));
+        tried() || found.is_some_and(|s| s.maximumPotentialExtendedDynamicRangeColorComponentValue() > 1.0)
     }
 
     /// What there is on the screen, as ScreenCaptureKit sees it.
@@ -1138,6 +1167,48 @@ impl Mac {
         )
         .into())
     }
+}
+
+/// Whether the system tells how much brighter than white a screen is: macOS 15 on Apple's
+/// own processors.
+pub fn lamps() -> bool {
+    let there = || Some(AnyClass::get(c"SCStreamConfiguration")?.metaclass().responds_to(sel!(streamConfigurationWithPreset:)));
+    cfg!(target_arch = "aarch64") && there() == Some(true)
+}
+
+/// For trying it on a screen that is never brighter than white.
+fn tried() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("JIE_LAMP").is_some()
+}
+
+type Coming = mpsc::Receiver<std::result::Result<Handed<CFRetained<CGImage>>, String>>;
+
+fn come(from: Coming) -> Result<CFRetained<CGImage>> {
+    Ok(from.recv_timeout(Duration::from_secs(5)).map_err(|_| "the system did not answer")??.0)
+}
+
+/// How much brighter than white the places of a screen are. In `pic`, which was taken beside
+/// it, those get their colour back: taken the usual way, all of them are nearly white.
+fn lit(light: CFRetained<CGImage>, pic: &mut Image) -> Result<Option<Image>> {
+    let (w, h) = (pic.w as usize, pic.h as usize);
+    // Light itself, 1.0 being white, in half floats.
+    let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceExtendedLinearSRGB })).ok_or("no colour space")?;
+    let info = CGImageAlphaInfo::PremultipliedLast.0 | CGImageByteOrderInfo::Order16Little.0 | CGImageComponentInfo::Float.0;
+    let mut px = vec![[0u16; 4]; w * h];
+    let ctx = unsafe { CGBitmapContextCreate(px.as_mut_ptr().cast(), w, h, 16, w * 8, Some(&space), info) }.ok_or("cannot read the picture")?;
+    let all = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: w as f64, height: h as f64 } };
+    CGContext::set_blend_mode(Some(&ctx), CGBlendMode::Copy);
+    CGContext::draw_image(Some(&ctx), all, Some(&light));
+    drop(ctx);
+    let (seen, glow) = jie_core::light::Light::new(1.0).split(pic.w, pic.h, &|y| &px[y * w..(y + 1) * w]);
+    if let Some(g) = &glow {
+        for ((p, s), g) in pic.px.iter_mut().zip(&seen.px).zip(&g.px) {
+            if *g != 0xFF00_0000 {
+                *p = *s;
+            }
+        }
+    }
+    Ok(glow)
 }
 
 /// Something the system hands from its thread to ours, used by one of them at a time.
@@ -1247,7 +1318,18 @@ impl Backend for Mac {
         let without = Self::left_out(skip).unwrap_or_default();
         let mut shots = Vec::new();
         for d in &ds {
-            shots.push(Shot::new(self.shoot(d, None, &without)?, pt(d.px.x, d.px.y), d.scale as f32));
+            let lamp = (skip.bright && lamps() && self.shines(d)).then(|| self.lamp(d, &without));
+            let mut pic = self.shoot(d, None, &without)?;
+            let glow = match lamp.map(|l| lit(come(l?)?, &mut pic)) {
+                Some(Err(e)) => {
+                    eprintln!("jie: {e}");
+                    None
+                }
+                g => g.and_then(|g| g.ok()).flatten(),
+            };
+            let mut s = Shot::new(pic, pt(d.px.x, d.px.y), d.scale as f32);
+            s.glow = glow.map(Arc::new);
+            shots.push(s);
         }
         Ok(Capture { shots, wins, pointer })
     }

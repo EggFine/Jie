@@ -124,6 +124,42 @@ impl Editor {
         self.dressed(all, None)
     }
 
+    /// How much brighter than white the finished picture of `r` was on the screen. What was
+    /// drawn on it is as bright as paper.
+    pub fn glow(&self, r: Rect, pic: &Image) -> Option<Image> {
+        if self.shots.iter().all(|s| s.glow.is_none()) || self.talk.as_ref().is_some_and(|t| t.is_both()) {
+            return None;
+        }
+        let mut flat = self.flat_of(r, false);
+        let mut all = Image::filled(r.w, r.h, 0xFF00_0000);
+        for s in &self.shots {
+            let (Some(glow), part) = (&s.glow, s.rect.intersect(&r)) else { continue };
+            for y in part.y..part.bottom() {
+                for x in part.x..part.right() {
+                    let (to, from) = (pt(x - r.x, y - r.y), pt(x - s.rect.x, y - s.rect.y));
+                    if flat.get(to.x, to.y) == s.img.get(from.x, from.y) {
+                        all.px[(to.y * r.w + to.x) as usize] = glow.get(from.x, from.y);
+                    }
+                }
+            }
+        }
+        if let Some((w, h)) = self.out {
+            (flat, all) = (flat.resized(w, h), all.resized(w, h));
+        }
+        // What the look adds around it does not shine, and what it rounds off is gone.
+        let o = self.look.outer(flat.rect(), self.scale());
+        let mut out = Image::filled(pic.w, pic.h, 0xFF00_0000);
+        for y in 0..flat.h {
+            for x in 0..flat.w {
+                let at = pt(x - o.x, y - o.y);
+                if all.get(x, y) != 0xFF00_0000 && pic.get(at.x, at.y) == flat.get(x, y) {
+                    out.px[(at.y * pic.w + at.x) as usize] = all.get(x, y);
+                }
+            }
+        }
+        out.px.iter().any(|p| *p != 0xFF00_0000).then_some(out)
+    }
+
     /// The selection without any drawings, for recognition. What is covered stays covered.
     /// `old`: without a translation too.
     pub fn plain(&self, old: bool) -> Image {

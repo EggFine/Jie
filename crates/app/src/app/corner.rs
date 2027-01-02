@@ -112,7 +112,7 @@ impl App {
         let (win, small) = (k.win, k.card.pic.clone());
         let file = match &k.file {
             Some(f) if f.exists() => Ok(f.clone()),
-            _ => self.file_for_others(&k.done.pic, &k.done.about),
+            _ => self.file_for_others(&k.done.pic, k.done.glow(0), &k.done.about),
         };
         match file {
             Ok(f) => {
@@ -130,10 +130,10 @@ impl App {
     }
 
     /// A file that another program can take, among the temporary ones.
-    pub(super) fn file_for_others(&self, img: &Image, about: &About) -> Result<PathBuf> {
+    pub(super) fn file_for_others(&self, img: &Image, glow: Option<&Image>, about: &About) -> Result<PathBuf> {
         let name = store::new_file(&self.config, about, img);
         let to = store::loose_dir().join(name.file_name().unwrap_or_default());
-        self.write(&to, img, about.scale)?;
+        self.write(&to, img, glow, about.scale)?;
         Ok(to)
     }
 
@@ -161,7 +161,7 @@ impl App {
                 self.pin(b, k.done.pic, None);
             }
             CardCmd::Share => {
-                match self.file_for_others(&k.done.pic, &k.done.about) {
+                match self.file_for_others(&k.done.pic, k.done.glow(0), &k.done.about) {
                     Ok(f) => b.share(k.win, &f),
                     Err(e) => self.tell(b, Icon::Close, &e.to_string()),
                 }

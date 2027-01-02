@@ -429,6 +429,9 @@ Enter 或双击	Enter, double click	Enter、ダブルクリック
 图片格式	Format	画像の形式
 按看到的大小存	Save at the size seen	見た目の大きさで保存
 高清屏上的图会大一倍，这样就不会	Pictures from a fine screen come out twice as large otherwise	高精細な画面では 2 倍の大きさになるのを防ぎます
+留住 HDR 屏幕上特别亮的地方	Keep what an HDR screen shows brighter than white	HDR 画面の白より明るい部分を残す
+存成 JPG 时有效，普通屏幕上看着跟平常一样	In JPG files; on other screens they look as usual	JPG で保存したときだけ。普通の画面ではいつもどおりに見えます
+存成 JPG 或 HEIC 时有效，普通屏幕上看着跟平常一样	In JPG and HEIC files; on other screens they look as usual	JPG と HEIC で保存したときだけ。普通の画面ではいつもどおりに見えます
 复制的同时也存一份	Also save what I copy	コピーしたものも保存
 一直	Always	ずっと
  天	 days	 日

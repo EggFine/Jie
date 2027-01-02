@@ -184,7 +184,7 @@ impl App {
         if let (true, Some(st)) = (keep, s.stitch) {
             let img = if s.view.sideways { upright(&st.finish()) } else { st.finish() };
             if self.out.is_some() {
-                let d = Done { pic: img, pics: Vec::new(), books: Arc::default(), about: s.about };
+                let d = Done { pic: img, pics: Vec::new(), glows: Vec::new(), books: Arc::default(), about: s.about };
                 return self.save_done(b, d, None);
             }
             self.open_board(b, img, Some(s.about), true);

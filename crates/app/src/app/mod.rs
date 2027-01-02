@@ -94,9 +94,17 @@ struct Done {
     pic: Image,
     /// Each area by itself, if there are several.
     pics: Vec<Image>,
+    /// How much brighter than white they were: first `pic`, then `pics`. Mostly empty.
+    glows: Vec<Option<Image>>,
     /// As the history keeps them: the drawings can still be changed.
     books: Arc<Vec<Book>>,
     about: About,
+}
+
+impl Done {
+    fn glow(&self, n: usize) -> Option<&Image> {
+        self.glows.get(n)?.as_ref()
+    }
 }
 
 /// A window that is moved by its top.
@@ -561,7 +569,7 @@ impl App {
     // ---- taking a screenshot ---------------------------------------------------------------
 
     fn skip(&self) -> Skip {
-        Skip { icons: self.config.hide_icons, own: self.config.hide_self }
+        Skip { icons: self.config.hide_icons, own: self.config.hide_self, bright: self.config.bright }
     }
 
     fn open_overlay(&mut self, b: &mut dyn Backend, job: Job) {
@@ -782,7 +790,10 @@ impl App {
         }
         let about = s.about.clone();
         let pic = e.render();
-        let pics = if e.areas().len() > 1 { e.pictures() } else { Vec::new() };
+        let areas = e.areas();
+        let pics = if areas.len() > 1 { e.pictures() } else { Vec::new() };
+        let mut glows = vec![if pics.is_empty() { e.glow(areas[0], &pic) } else { None }];
+        glows.extend(areas.iter().zip(&pics).map(|(r, p)| e.glow(*r, p)));
         let from = s.from;
         let scale = (about.scale * 100.0) as u16;
         let book = |k: jie_core::editor::Kept| {
@@ -790,7 +801,7 @@ impl App {
             let info = Info { id, w: k.pic.w, h: k.pic.h, scale, app: about.app.clone(), title: about.title.clone(), ..Info::default() };
             Book { info, pic: k.pic, marks: k.marks, under: k.under }
         };
-        Some(Done { pic, pics, books: Arc::new(e.keep().into_iter().map(book).collect()), about })
+        Some(Done { pic, pics, glows, books: Arc::new(e.keep().into_iter().map(book).collect()), about })
     }
 
     /// Put it into the history, unless it is off or the program is one to leave out.
@@ -999,9 +1010,10 @@ impl App {
         let one = to.or(asked);
         let mut last = PathBuf::new();
         let all: Vec<&Image> = if d.pics.is_empty() || one.is_some() { vec![&d.pic] } else { d.pics.iter().collect() };
-        for pic in &all {
+        for (i, pic) in all.iter().enumerate() {
+            let glow = d.glow(if d.pics.is_empty() || one.is_some() { 0 } else { i + 1 });
             last = one.clone().unwrap_or_else(|| store::new_file(&self.config, &d.about, pic));
-            if let Err(e) = self.write(&last, pic, d.about.scale) {
+            if let Err(e) = self.write(&last, pic, glow, d.about.scale) {
                 return self.tell(b, Icon::Close, &format!("{} {e}", tr("保存失败：", "Could not save:")));
             }
         }
@@ -1017,18 +1029,19 @@ impl App {
         self.show_corner(b, d, text, Some(last), true);
     }
 
-    fn write(&self, path: &Path, img: &Image, scale: f32) -> Result<()> {
+    fn write(&self, path: &Path, img: &Image, glow: Option<&Image>, scale: f32) -> Result<()> {
         if self.config.half && scale > 1.01 {
             let small = |v: i32| ((v as f32 / scale).round() as i32).max(1);
-            return write_image(path, &img.resized(small(img.w), small(img.h)), 1.0);
+            let small = |i: &Image| i.resized(small(i.w), small(i.h));
+            return write_image(path, &small(img), glow.map(small).as_ref(), 1.0);
         }
-        write_image(path, img, scale)
+        write_image(path, img, glow, scale)
     }
 
     /// Save a picture that is not a screenshot just taken.
     fn save(&mut self, b: &mut dyn Backend, img: &Image, about: &About) {
         let path = store::new_file(&self.config, about, img);
-        match self.write(&path, img, about.scale) {
+        match self.write(&path, img, None, about.scale) {
             Ok(()) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 self.tell(b, Icon::Check, &format!("{} {name}", tr("已保存", "Saved")));
@@ -1046,13 +1059,17 @@ impl App {
                 let shots: Vec<_> = c.shots.iter().filter(|s| all || s.rect.contains(c.pointer)).collect();
                 let r = shots.iter().fold(Rect::EMPTY, |a, s| a.union(&s.rect));
                 let mut pic = Image::filled(r.w, r.h, 0xFF000000);
+                let mut glow = shots.iter().any(|s| s.glow.is_some()).then(|| Image::filled(r.w, r.h, 0xFF000000));
                 for s in &c.shots {
                     pic.blit(&s.img, s.rect.x - r.x, s.rect.y - r.y);
+                    if let (Some(all), Some(g)) = (&mut glow, &s.glow) {
+                        all.blit(g, s.rect.x - r.x, s.rect.y - r.y);
+                    }
                 }
                 let scale = shots.first().map_or(1.0, |s| s.scale);
                 let info = Info { id: history::new_id(), w: pic.w, h: pic.h, scale: (scale * 100.0) as u16, ..Info::default() };
                 let books = Arc::new(vec![Book { info, pic: pic.clone(), marks: String::new(), under: None }]);
-                let d = Done { pic, pics: Vec::new(), books, about: About { scale, ..About::default() } };
+                let d = Done { pic, pics: Vec::new(), glows: vec![glow], books, about: About { scale, ..About::default() } };
                 self.keep(b, &d);
                 self.deliver(b, d);
                 if self.copied && self.toast.is_none() && self.corner.is_none() {
@@ -1222,10 +1239,14 @@ fn shifted(i: Input, by: Point) -> Input {
 }
 
 /// Write a picture in the format its name asks for.
-fn write_image(path: &Path, img: &Image, scale: f32) -> Result<()> {
+fn write_image(path: &Path, img: &Image, glow: Option<&Image>, scale: f32) -> Result<()> {
     let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
     let format = Format::from_ext(&ext).unwrap_or_default();
-    let data = if format.is_borrowed() { apart::encode(img, format)? } else { format.encode(img, scale)? };
+    let data = match glow {
+        Some(g) if format == Format::Jpeg => jie_core::glow::encode(img, g, 92)?,
+        _ if format.is_borrowed() => apart::encode(img, glow, format)?,
+        _ => format.encode(img, scale)?,
+    };
     if path.as_os_str() == "-" {
         use std::io::Write;
         std::io::stdout().write_all(&data)?;

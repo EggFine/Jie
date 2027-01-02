@@ -212,7 +212,7 @@ impl App {
                     let info = Info { id: history::new_id(), w: v.film.0, h: v.film.1, scale, film: file, long: v.long, ..Info::default() };
                     let info = Info { app: about.app.clone(), title: about.title.clone(), ..info };
                     let books = Arc::new(vec![Book { info, pic: pic.clone(), marks: String::new(), under: None }]);
-                    self.keep(b, &Done { pic, pics: Vec::new(), books, about });
+                    self.keep(b, &Done { pic, pics: Vec::new(), glows: Vec::new(), books, about });
                 }
             }
             CutNews::Small(i, img) => {

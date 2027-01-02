@@ -7,6 +7,7 @@ pub mod codec;
 pub mod detect;
 pub mod geom;
 pub mod image;
+pub mod light;
 pub mod script;
 pub mod stitch;
 pub mod text;

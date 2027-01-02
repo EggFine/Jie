@@ -154,13 +154,25 @@ pub fn open(f: &Path) -> Result<Image> {
 }
 
 /// A format that the system writes for us.
-pub fn encode(img: &Image, f: Format) -> Result<Vec<u8>> {
-    let mut c = start(&["encode", f.ext()])?;
+pub fn encode(img: &Image, glow: Option<&Image>, f: Format) -> Result<Vec<u8>> {
+    let mut c = start(&["encode", f.ext(), if glow.is_some() { "glow" } else { "" }])?;
     // A failure is told at the end, not by a broken pipe.
-    let sent = send(img, &mut c.stdin.take().ok_or("no pipe")?);
+    let mut to = c.stdin.take().ok_or("no pipe")?;
+    let sent = send(img, &mut to).and_then(|_| glow.map_or(Ok(()), |g| send(g, &mut to)));
+    drop(to);
     let d = finish(c)?;
     sent?;
     if d.is_empty() { Err("it did not work".into()) } else { Ok(d) }
+}
+
+/// A screen that can be brighter than white, and how much brighter it was.
+#[cfg(windows)]
+pub fn light(from: &mut impl Read) -> Result<(Image, Option<Image>)> {
+    let pic = take(from)?;
+    let mut there = [0];
+    from.read_exact(&mut there)?;
+    let glow = if there[0] == 1 { Some(take(from)?) } else { None };
+    Ok((pic, glow))
 }
 
 /// Which of the borrowed formats there are.
@@ -225,9 +237,26 @@ pub fn serve(args: &[String]) {
         match words[..] {
             ["read"] => to.write_all(write(&here(&take(&mut from)?)).as_bytes())?,
             ["open", f] => send(&platform::decode(Path::new(f))?, to)?,
-            ["encode", f] => {
+            ["encode", f, glow] => {
                 let f = Format::from_ext(f).ok_or("no such format")?;
-                to.write_all(&platform::encode(&take(&mut from)?, f)?)?;
+                let img = take(&mut from)?;
+                let glow = if glow.is_empty() { None } else { Some(take(&mut from)?) };
+                to.write_all(&platform::encode(&img, glow.as_ref(), f)?)?;
+            }
+            #[cfg(windows)]
+            ["light", x, y, w, h, white] => {
+                let n = |s: &str| s.parse().unwrap_or(0);
+                let mut next = || {
+                    let mut b = [0];
+                    from.read_exact(&mut b).is_ok()
+                };
+                let mut give = |pic: &Image, glow: Option<&Image>| {
+                    send(pic, to)?;
+                    to.write_all(&[glow.is_some() as u8])?;
+                    glow.map_or(Ok(()), |g| send(g, to))?;
+                    Ok(to.flush()?)
+                };
+                platform::film::light(jie_core::geom::rect(n(x), n(y), n(w), n(h)), white.parse()?, &mut next, &mut give)?;
             }
             ["take", ref rest @ ..] => super::take::serve(rest)?,
             ["hands"] => super::take::watch_hands()?,

@@ -23,8 +23,12 @@ jobs:
         if: github.ref_name == 'batch-1' || github.ref_name == 'real-machines'
       - run: powershell -ExecutionPolicy Bypass -File ci/reach-windows.ps1
         if: always() && (github.ref_name == 'batch-4' || github.ref_name == 'real-machines')
+      - run: powershell -ExecutionPolicy Bypass -File ci/memory-windows.ps1
+        if: always() && (github.ref_name == 'batch-4' || github.ref_name == 'real-machines')
+      - run: powershell -ExecutionPolicy Bypass -File ci/light-windows.ps1
+        if: always() && (github.ref_name == 'batch-4' || github.ref_name == 'real-machines')
       - run: powershell -ExecutionPolicy Bypass -File ci/talk-windows.ps1
-        if: always() && (github.ref_name == 'batch-3' || github.ref_name == 'real-machines')
+        if: always() && (github.ref_name == 'batch-3' || github.ref_name == 'batch-4' || github.ref_name == 'real-machines')
       - run: cargo test -p jie there_and_back -- --nocapture --test-threads=1
         if: always() && github.ref_name == 'batch-2'
         env: { JIE_OUT: "${{ github.workspace }}" }
@@ -52,8 +56,10 @@ jobs:
         if: github.ref_name == 'batch-1' || github.ref_name == 'real-machines'
       - run: ci/reach-mac.sh
         if: always() && (github.ref_name == 'batch-4' || github.ref_name == 'real-machines')
+      - run: ci/light-mac.sh
+        if: always() && (github.ref_name == 'batch-4' || github.ref_name == 'real-machines')
       - run: ci/talk-mac.sh
-        if: always() && (github.ref_name == 'batch-3' || github.ref_name == 'real-machines')
+        if: always() && (github.ref_name == 'batch-3' || github.ref_name == 'batch-4' || github.ref_name == 'real-machines')
       - run: cargo test -p jie there_and_back -- --nocapture --test-threads=1
         if: always() && github.ref_name == 'batch-2'
         env: { JIE_OUT: "${{ github.workspace }}" }
@@ -63,6 +69,22 @@ jobs:
         if: always() && github.ref_name == 'batch-2'
       - run: ci/try-mac.sh
         if: always() && github.ref_name == 'real-machines'
+  # macOS 26 gives black pictures of such screens where there is none; 15 does not.
+  mac-light:
+    runs-on: macos-15
+    if: github.ref_name == 'batch-4'
+    timeout-minutes: 12
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: target
+          key: mac15-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: mac15-${{ hashFiles('Cargo.lock') }}
+      - run: cargo build --release --config profile.release.debug-assertions=true && packaging/mac-app.sh . target/release/jie
+      - run: ci/light-mac.sh
   # A camera that the kernel makes up, and one of our small windows in front of it.
   linux-camera:
     runs-on: ubuntu-24.04

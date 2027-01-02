@@ -37,13 +37,15 @@ pub struct Shot {
     /// Where it sits on the desktop, in physical pixels.
     pub rect: Rect,
     pub scale: f32,
+    /// How much brighter than white it was, as `light::Light` tells it.
+    pub glow: Option<Arc<Image>>,
     edges: Arc<OnceLock<Edges>>,
 }
 
 impl Shot {
     pub fn new(img: Image, at: Point, scale: f32) -> Shot {
         let r = rect(at.x, at.y, img.w, img.h);
-        Shot { img: Arc::new(img), rect: r, scale, edges: Arc::default() }
+        Shot { img: Arc::new(img), rect: r, scale, glow: None, edges: Arc::default() }
     }
 
     /// Look for edges in the background; the overlay never waits for it.

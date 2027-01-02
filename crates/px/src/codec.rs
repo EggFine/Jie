@@ -214,6 +214,13 @@ pub fn encode_jpeg(img: &Image, quality: u8) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// One byte for each pixel.
+pub fn encode_grey(px: &[u8], w: i32, h: i32, quality: u8) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    jpeg_encoder::Encoder::new(&mut out, quality).encode(px, w as u16, h as u16, jpeg_encoder::ColorType::Luma)?;
+    Ok(out)
+}
+
 /// Bottom-up 32-bit DIB, the clipboard format every Windows program reads.
 pub fn encode_dib(img: &Image) -> Vec<u8> {
     let size = img.px.len() * 4;

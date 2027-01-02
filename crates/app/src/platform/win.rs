@@ -15,6 +15,7 @@ use jie_core::ui::{Lang, Taste, Theme, tr};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
@@ -795,6 +796,8 @@ pub fn send_to_running(args: &[String]) -> bool {
 
 struct Win {
     helper: HWND,
+    /// The place that scrolls, on a screen that can be brighter than white.
+    lamp: Option<Lamp>,
     bound: Vec<i32>,
     quit: bool,
 }
@@ -874,6 +877,80 @@ fn monitors() -> Vec<(Rect, Rect, f32)> {
         let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&raw mut v as isize));
     }
     v
+}
+
+/// Screens that can be brighter than white now, and what white is there: 1.0 for 80 nits.
+fn lamps() -> Vec<(Rect, f32)> {
+    use windows::Win32::Devices::Display::*;
+    #[cfg(debug_assertions)]
+    if let Some(w) = std::env::var("JIE_LAMP").ok().and_then(|w| w.parse().ok()) {
+        return monitors().iter().map(|m| (m.0, w)).collect();
+    }
+    let mut out = Vec::new();
+    unsafe {
+        let (mut np, mut nm) = (0, 0);
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm).is_err() {
+            return out;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None).is_err() {
+            return out;
+        }
+        for p in &paths[..np as usize] {
+            let head = |kind, size: usize| DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: kind,
+                size: size as u32,
+                adapterId: p.targetInfo.adapterId,
+                id: p.targetInfo.id,
+            };
+            let mut c = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
+                header: head(DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, size_of::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>()),
+                ..Default::default()
+            };
+            let mut w = DISPLAYCONFIG_SDR_WHITE_LEVEL {
+                header: head(DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>()),
+                ..Default::default()
+            };
+            // On, and not merely for colours beyond the usual ones.
+            let on = DisplayConfigGetDeviceInfo(&mut c.header) == 0 && c.Anonymous.value & 0b110 == 0b010;
+            let m = modes.get(p.sourceInfo.Anonymous.modeInfoIdx as usize);
+            let m = m.filter(|m| m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE).map(|m| m.Anonymous.sourceMode);
+            if let (true, Some(m)) = (on, m)
+                && DisplayConfigGetDeviceInfo(&mut w.header) == 0
+            {
+                out.push((rect(m.position.x, m.position.y, m.width as i32, m.height as i32), w.SDRWhiteLevel as f32 / 1000.0));
+            }
+        }
+    }
+    out
+}
+
+/// What white is at a place, if its screen can be brighter than that.
+fn lamp_at(r: Rect) -> Option<f32> {
+    lamps().into_iter().find(|l| l.0.intersect(&r) == r).map(|l| l.1)
+}
+
+/// What such a screen shows, asked from a process of its own: the graphics card's part of it
+/// would stay in memory.
+struct Lamp {
+    r: Rect,
+    _run: std::process::Child,
+    more: std::process::ChildStdin,
+    from: std::process::ChildStdout,
+}
+
+impl Lamp {
+    fn ask(r: Rect, white: f32) -> Option<Lamp> {
+        let of = [r.x, r.y, r.w, r.h].map(|n| n.to_string());
+        let mut run = crate::app::apart::start(&["light", &of[0], &of[1], &of[2], &of[3], &white.to_string()]).ok()?;
+        let (more, from) = (run.stdin.take()?, run.stdout.take()?);
+        Some(Lamp { r, _run: run, more, from })
+    }
+
+    fn get(&mut self) -> Option<(Image, Option<Image>)> {
+        crate::app::apart::light(&mut self.from).inspect_err(|e| eprintln!("jie: {e}")).ok().filter(|l| (l.0.w, l.0.h) == (self.r.w, self.r.h))
+    }
 }
 
 fn read_screen(r: Rect) -> Result<Image> {
@@ -993,7 +1070,7 @@ impl Win {
             let title = if listen { RUNNING } else { PCWSTR::null() };
             let helper = CreateWindowExW(WS_EX_TOOLWINDOW, HELPER, title, WS_POPUP, 0, 0, 0, 0, None, None, Some(inst), None)?;
             with(|s| s.taskbar = RegisterWindowMessageW(w!("TaskbarCreated")));
-            Ok(Win { helper, bound: Vec::new(), quit: false })
+            Ok(Win { helper, lamp: None, bound: Vec::new(), quit: false })
         }
     }
 
@@ -1174,9 +1251,19 @@ impl Backend for Win {
         }
         let mut shots = Vec::new();
         let mut wrong = None;
-        for (r, _, scale) in monitors() {
+        let all = monitors();
+        let mut from: Vec<Lamp> = lamps().into_iter().filter_map(|(r, white)| Lamp::ask(r, white)).collect();
+        for (r, _, scale) in all {
             match read_screen(r) {
-                Ok(i) => shots.push(Shot::new(i, pt(r.x, r.y), scale)),
+                Ok(i) => {
+                    let lamp = from.iter().position(|l| l.r == r).map(|n| from.remove(n));
+                    // White comes out far too white there any other way.
+                    let dark = |i: &Image| i.px.iter().all(|p| *p == 0xFF00_0000);
+                    let (i, glow) = lamp.and_then(|mut l| l.get()).filter(|l| !dark(&l.0) || dark(&i)).unwrap_or((i, None));
+                    let mut s = Shot::new(i, pt(r.x, r.y), scale);
+                    s.glow = glow.filter(|_| skip.bright).map(std::sync::Arc::new);
+                    shots.push(s);
+                }
                 Err(e) => wrong = Some(e),
             }
         }
@@ -1194,7 +1281,19 @@ impl Backend for Win {
     }
 
     fn grab(&mut self, r: Rect) -> Result<Image> {
-        read_screen(r)
+        let Some(white) = lamp_at(r) else { return read_screen(r) };
+        // One after the other, while something scrolls.
+        let again = self.lamp.as_mut().is_some_and(|l| l.r == r && l.more.write_all(b"\n").is_ok());
+        if !again {
+            self.lamp = Lamp::ask(r, white);
+        }
+        match self.lamp.as_mut().and_then(|l| l.get()) {
+            Some((pic, _)) => Ok(pic),
+            None => {
+                self.lamp = None;
+                read_screen(r)
+            }
+        }
     }
 
     fn screen_at(&mut self, p: Point) -> (Rect, f32) {

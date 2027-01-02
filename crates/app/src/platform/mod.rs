@@ -142,6 +142,9 @@ pub struct Skip {
     pub icons: bool,
     /// Jie's own windows, pins above all.
     pub own: bool,
+    /// Not left out: what is brighter than white. No Linux desktop tells it.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    pub bright: bool,
 }
 
 /// What to record.
@@ -443,13 +446,25 @@ pub fn decode(f: &Path) -> Result<Image> {
 }
 
 /// HEIC and AVIF, where the system writes them.
-pub fn encode(img: &Image, f: Format) -> Result<Vec<u8>> {
+/// `glow`: how much brighter than white it is, for where the system can keep that.
+pub fn encode(img: &Image, glow: Option<&Image>, f: Format) -> Result<Vec<u8>> {
+    #[cfg(not(target_os = "macos"))]
+    let _ = glow;
     #[cfg(target_os = "linux")]
     return linux::encode(img, f);
     #[cfg(target_os = "macos")]
-    return mac::files::encode(img, f);
+    return mac::files::encode(img, glow, f);
     #[cfg(windows)]
     return win::files::encode(img, f);
+}
+
+/// Whether the system tells how much brighter than white a screen is.
+pub fn lamps() -> bool {
+    #[cfg(target_os = "macos")]
+    return mac::lamps();
+    // Tried on Linux to see what the settings look like then.
+    #[cfg(not(target_os = "macos"))]
+    return cfg!(windows) || cfg!(debug_assertions) && std::env::var_os("JIE_LAMP").is_some();
 }
 
 /// Which of those two there are.

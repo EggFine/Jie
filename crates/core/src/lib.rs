@@ -7,6 +7,7 @@ pub mod field;
 pub mod film;
 pub mod formats;
 pub mod gallery;
+pub mod glow;
 pub mod input;
 pub mod look;
 pub mod marks;
@@ -19,4 +20,4 @@ pub mod talk;
 pub mod ui;
 pub mod words;
 
-pub use jie_px::{both, canvas, clear, codec, detect, geom, image, order, script, stitch, text, webp};
+pub use jie_px::{both, canvas, clear, codec, detect, geom, image, light, order, script, stitch, text, webp};

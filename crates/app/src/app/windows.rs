@@ -17,6 +17,7 @@ impl App {
         s.folder = store::folder(&self.config).display().to_string();
         s.by_desktop = b.desktop_has_keys();
         s.locked = b.locked();
+        s.lamps = crate::platform::lamps();
         let (tx, wake) = (self.found.0.clone(), b.waker());
         self.spawn(move || {
             let _ = tx.send(Found::Formats(apart::can_encode()));
@@ -342,7 +343,7 @@ impl App {
                 let win = g.id;
                 if let Ok(book) = history::load(id)
                     && let (img, about) = self.dressed(&book)
-                    && let Ok(f) = self.file_for_others(&img, &about)
+                    && let Ok(f) = self.file_for_others(&img, None, &about)
                 {
                     b.drag_out(win, &f, &jie_core::shelf::small(&book.pic));
                 }
@@ -414,7 +415,7 @@ impl App {
             Deed::Save => {
                 let (img, about) = self.dressed(&book);
                 let path = store::new_file(&self.config, &about, &img);
-                let text = match self.write(&path, &img, about.scale) {
+                let text = match self.write(&path, &img, None, about.scale) {
                     Ok(()) => format!("{} {}", tr("已保存", "Saved"), path.display()),
                     Err(e) => format!("{} {e}", tr("保存失败：", "Could not save:")),
                 };
@@ -422,7 +423,7 @@ impl App {
             }
             Deed::Share => {
                 let (img, about) = self.dressed(&book);
-                if let (Ok(f), Some(g)) = (self.file_for_others(&img, &about), &self.gallery) {
+                if let (Ok(f), Some(g)) = (self.file_for_others(&img, None, &about), &self.gallery) {
                     b.share(g.id, &f);
                 }
             }

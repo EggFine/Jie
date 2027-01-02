@@ -3,7 +3,7 @@
 
 use super::*;
 use jie_core::formats::Format;
-use objc2_core_foundation::{CFMutableData, CFURL};
+use objc2_core_foundation::{CFBoolean, CFData, CFMutableData, CFURL};
 use objc2_image_io::*;
 
 fn url(f: &Path) -> Retained<NSURL> {
@@ -30,7 +30,7 @@ pub fn decode(f: &Path) -> Result<Image> {
 }
 
 /// HEIC everywhere, AVIF from macOS 14 on.
-pub fn encode(img: &Image, f: Format) -> Result<Vec<u8>> {
+pub fn encode(img: &Image, glow: Option<&Image>, f: Format) -> Result<Vec<u8>> {
     let none = || tr("这个系统写不了这种格式", "this system does not write that format");
     let kind = CFString::from_static_str(if f == Format::Avif { "public.avif" } else { "public.heic" });
     unsafe {
@@ -39,7 +39,17 @@ pub fn encode(img: &Image, f: Format) -> Result<Vec<u8>> {
         let to = CGImageDestination::with_data(&out, &kind, 1, None).ok_or_else(none)?;
         let good = CFNumber::new_f64(0.9);
         let how = CFDictionary::from_slices(&[kCGImageDestinationLossyCompressionQuality], &[&*good]);
-        to.add_image(&pic, Some(how.as_opaque()));
+        // The system moves the light from one kind of file into the other.
+        let bright = glow.filter(|_| f == Format::Heic).and_then(|g| jie_core::glow::encode(img, g, 98).ok());
+        let bright = bright.and_then(|d| CGImageSource::with_data(&CFData::from_bytes(&d), None));
+        match bright {
+            Some(from) => {
+                let keep: [&CFString; 2] = [kCGImageDestinationLossyCompressionQuality, kCGImageDestinationPreserveGainMap];
+                let how = CFDictionary::<CFString, CFType>::from_slices(&keep, &[&**good, &**CFBoolean::new(true)]);
+                to.add_image_from_source(&from, 0, Some(how.as_opaque()));
+            }
+            None => to.add_image(&pic, Some(how.as_opaque())),
+        }
         if to.finalize() { Ok(out.to_vec()) } else { Err(none().into()) }
     }
 }
@@ -47,7 +57,7 @@ pub fn encode(img: &Image, f: Format) -> Result<Vec<u8>> {
 /// Only trying tells: some are listed without the part that does the work.
 pub fn can_encode() -> Vec<Format> {
     let small = Image::filled(64, 64, 0xFF336699);
-    [Format::Heic, Format::Avif].into_iter().filter(|f| encode(&small, *f).is_ok_and(|d| !d.is_empty())).collect()
+    [Format::Heic, Format::Avif].into_iter().filter(|f| encode(&small, None, *f).is_ok_and(|d| !d.is_empty())).collect()
 }
 
 pub fn picture(img: &Image) -> Option<Retained<NSImage>> {

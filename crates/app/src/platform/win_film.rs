@@ -4,7 +4,9 @@
 use super::Surface;
 use crate::platform::{Hands, Held, Result, Spec};
 use jie_core::geom::{Point, Rect, pt, rect};
+use jie_core::image::Image;
 use jie_core::input::{Key, Mods};
+use jie_core::light::Light;
 use jie_film::cut::{Pack, Play, Rate, Show, Shown, Speaker};
 use jie_film::mp4::{Codec, Track};
 use jie_film::nal;
@@ -16,7 +18,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL};
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_MODE_ROTATION_IDENTITY;
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_MODE_ROTATION_IDENTITY};
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Media::Audio::*;
@@ -271,17 +273,23 @@ impl Coder {
 
 // ---- the picture -------------------------------------------------------------------------------
 
+/// Where a row of the picture begins.
+type Rows<'a> = &'a dyn Fn(usize) -> *const u8;
+
 /// The screen as the graphics card shows it.
 struct Dup {
     context: ID3D11DeviceContext,
     dup: IDXGIOutputDuplication,
     stage: ID3D11Texture2D,
+    /// Where the screen can be brighter than white.
+    light: Option<Light>,
     /// The monitor.
     all: Rect,
 }
 
 impl Dup {
-    fn new(r: Rect) -> Result<Dup> {
+    /// `white`: what white is, where the screen can be brighter than that.
+    fn new(r: Rect, white: Option<f32>) -> Result<Dup> {
         unsafe {
             type Factory = unsafe extern "system" fn(*const GUID, *mut Option<IDXGIFactory1>) -> HRESULT;
             let f: Factory = std::mem::transmute(part("dxgi.dll", b"CreateDXGIFactory1\0")?);
@@ -294,7 +302,7 @@ impl Dup {
                     let c = d.DesktopCoordinates;
                     let all = rect(c.left, c.top, c.right - c.left, c.bottom - c.top);
                     if all.intersect(&r) == r && d.Rotation == DXGI_MODE_ROTATION_IDENTITY {
-                        return Dup::on(&card, &out, all, r);
+                        return Dup::on(&card, &out, all, r, white);
                     }
                 }
             }
@@ -302,7 +310,7 @@ impl Dup {
         Err("no graphics card shows that area".into())
     }
 
-    unsafe fn on(card: &IDXGIAdapter1, out: &IDXGIOutput, all: Rect, r: Rect) -> Result<Dup> {
+    unsafe fn on(card: &IDXGIAdapter1, out: &IDXGIOutput, all: Rect, r: Rect, white: Option<f32>) -> Result<Dup> {
         type Device = unsafe extern "system" fn(
             *mut core::ffi::c_void,
             i32,
@@ -322,13 +330,18 @@ impl Dup {
             f(card.as_raw(), D3D_DRIVER_TYPE_UNKNOWN.0, HMODULE::default(), 0, none.cast(), 0, D3D11_SDK_VERSION, &mut dev, none.cast(), &mut ctx)
                 .ok()?;
             let (dev, context) = (dev.ok_or("no device")?, ctx.ok_or("no device")?);
-            let dup = out.cast::<IDXGIOutput1>()?.DuplicateOutput(&dev)?;
+            let format = if white.is_some() { DXGI_FORMAT_R16G16B16A16_FLOAT } else { DXGI_FORMAT_B8G8R8A8_UNORM };
+            let dup = if white.is_some() {
+                out.cast::<IDXGIOutput5>()?.DuplicateOutput1(&dev, 0, &[format])?
+            } else {
+                out.cast::<IDXGIOutput1>()?.DuplicateOutput(&dev)?
+            };
             let desc = D3D11_TEXTURE2D_DESC {
                 Width: r.w as u32,
                 Height: r.h as u32,
                 MipLevels: 1,
                 ArraySize: 1,
-                Format: Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+                Format: format,
                 SampleDesc: Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                 Usage: D3D11_USAGE_STAGING,
                 CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
@@ -336,16 +349,46 @@ impl Dup {
             };
             let mut stage = None;
             dev.CreateTexture2D(&desc, None, Some(&mut stage))?;
-            Ok(Dup { context, dup, stage: stage.ok_or("no texture")?, all })
+            Ok(Dup { context, dup, stage: stage.ok_or("no texture")?, light: white.map(Light::new), all })
         }
     }
 
     /// Whether there is a new picture. An error when the screen was taken away, as by a
     /// game or the lock screen.
     fn shoot(&self, r: Rect, px: &mut [u32]) -> Result<bool> {
+        self.look(r, 0, &mut |row| self.copy(row, r.w as usize, px))
+    }
+
+    fn copy(&self, row: Rows, wide: usize, px: &mut [u32]) {
+        for (y, out) in px.chunks_exact_mut(wide).enumerate() {
+            // SAFETY: eight bytes for each pixel of light and four otherwise, as asked for.
+            match &self.light {
+                Some(l) => l.row(unsafe { std::slice::from_raw_parts(row(y).cast(), wide) }, out, &mut |_, _| {}),
+                None => out.copy_from_slice(unsafe { std::slice::from_raw_parts(row(y).cast(), wide) }),
+            }
+        }
+    }
+
+    /// What there is already. The card tells only what changes, and a still screen nothing:
+    /// one pixel that changes makes it send all.
+    fn first(&self, r: Rect, take: &mut dyn FnMut(Rows)) -> Result<()> {
+        for turn in 0..20 {
+            if self.look(r, 30, take)? {
+                trace(&format!("there after {turn} looks"));
+                return Ok(());
+            }
+            if turn == 0 {
+                poke(r);
+            }
+        }
+        Err("no picture".into())
+    }
+
+    /// `take` gets what tells where a row begins.
+    fn look(&self, r: Rect, wait: u32, take: &mut dyn FnMut(Rows)) -> Result<bool> {
         unsafe {
             let (mut info, mut res) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
-            match self.dup.AcquireNextFrame(0, &mut info, &mut res) {
+            match self.dup.AcquireNextFrame(wait, &mut info, &mut res) {
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
                 e => e?,
             }
@@ -357,9 +400,7 @@ impl Dup {
                 self.context.CopySubresourceRegion(&self.stage, 0, 0, 0, 0, &tex, 0, Some(&part));
                 let mut m = D3D11_MAPPED_SUBRESOURCE::default();
                 self.context.Map(&self.stage, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
-                for (y, row) in px.chunks_exact_mut(r.w as usize).enumerate() {
-                    row.copy_from_slice(std::slice::from_raw_parts(m.pData.cast::<u8>().add(y * m.RowPitch as usize).cast(), r.w as usize));
-                }
+                take(&|y| m.pData.cast::<u8>().add(y * m.RowPitch as usize).cast_const());
                 self.context.Unmap(&self.stage, 0);
                 Ok(())
             };
@@ -371,9 +412,52 @@ impl Dup {
     }
 }
 
+/// A place on a screen that can be brighter than white, and how much brighter it was, again
+/// for every `next`. `white` is what white is there, 1.0 standing for 80 nits.
+pub fn light(r: Rect, white: f32, next: &mut dyn FnMut() -> bool, give: &mut dyn FnMut(&Image, Option<&Image>) -> Result<()>) -> Result<()> {
+    // Whoever asks is waiting to show something, or has forgotten us.
+    let last = std::sync::Arc::new(std::sync::Mutex::new(Instant::now()));
+    let seen = last.clone();
+    std::thread::spawn(move || {
+        while seen.lock().is_ok_and(|t| t.elapsed() < Duration::from_secs(2)) {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        std::process::exit(1);
+    });
+    let d = Dup::new(r, Some(white))?;
+    let light = d.light.as_ref().ok_or("no light")?;
+    let mut got = (Image::new(1, 1), None);
+    // SAFETY: eight bytes for each pixel, as asked for.
+    let mut take = |row: Rows| got = light.split(r.w, r.h, &|y| unsafe { std::slice::from_raw_parts(row(y).cast(), r.w as usize) });
+    d.first(r, &mut take)?;
+    loop {
+        give(&got.0, got.1.as_ref())?;
+        if !next() {
+            return Ok(());
+        }
+        if let Ok(mut t) = last.lock() {
+            *t = Instant::now();
+        }
+        let mut take = |row: Rows| got = light.split(r.w, r.h, &|y| unsafe { std::slice::from_raw_parts(row(y).cast(), r.w as usize) });
+        while d.look(r, 0, &mut take)? {}
+    }
+}
+
+/// A window of one pixel that cannot be seen, gone with this process.
+fn poke(r: Rect) {
+    unsafe {
+        let style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST;
+        if let Ok(w) = CreateWindowExW(style, windows_core::w!("Static"), None, WS_POPUP, r.x, r.y, 1, 1, None, None, None, None) {
+            let _ = SetLayeredWindowAttributes(w, windows::Win32::Foundation::COLORREF(0), 1, LWA_ALPHA);
+            let _ = ShowWindow(w, SW_SHOWNOACTIVATE);
+        }
+    }
+}
+
 struct Watch {
     r: Rect,
     dup: Option<Dup>,
+    white: Option<f32>,
     /// When the card may be asked again.
     retry: Instant,
     begun: bool,
@@ -388,10 +472,12 @@ struct Watch {
 pub fn eye(s: &Spec, r: Rect) -> Result<Box<dyn Eye>> {
     let out = Out::new((r.w as usize, r.h as usize), s.fps, s.hevc, Rate::Good)?;
     let len = r.area() as usize;
-    let dup = Dup::new(r).inspect_err(|e| trace(&format!("not from the card: {e}"))).ok();
+    let white = super::lamp_at(r);
+    let dup = Dup::new(r, white).inspect_err(|e| trace(&format!("not from the card: {e}"))).ok();
     Ok(Box::new(Watch {
         r,
         dup,
+        white,
         retry: Instant::now(),
         begun: false,
         clean: vec![0; len],
@@ -541,11 +627,14 @@ impl Watch {
         // The card tells only what changes from now on; what is there already comes the slow way.
         let first = !std::mem::replace(&mut self.begun, true);
         if self.dup.is_none() && Instant::now() > self.retry {
-            self.dup = Dup::new(self.r).ok();
+            self.dup = Dup::new(self.r, self.white).ok();
             self.retry = Instant::now() + Duration::from_secs(1);
         }
-        if let Some(d) = self.dup.as_ref().filter(|_| !first) {
-            match d.shoot(self.r, &mut self.clean) {
+        // White would be far too white that way where the screen can be brighter than it.
+        if let Some(d) = self.dup.as_ref().filter(|d| !first || d.light.is_some()) {
+            let px = &mut self.clean;
+            let got = if first { d.first(self.r, &mut |row| d.copy(row, self.r.w as usize, px)).map(|_| true) } else { d.shoot(self.r, px) };
+            match got {
                 Ok(fresh) => return Ok(fresh),
                 Err(e) => {
                     trace(&format!("the card lost the screen: {e}"));

@@ -113,6 +113,7 @@ pub enum What {
     Words,
     Format,
     Half,
+    Bright,
     Copies,
     History,
     KeepDays,
@@ -213,6 +214,8 @@ pub struct Settings {
     pub by_desktop: bool,
     /// Formats this system can write.
     pub formats: Vec<Format>,
+    /// The system tells how much brighter than white a screen is, if one is.
+    pub lamps: bool,
     /// Pictures in the history, and their size in bytes.
     pub stored: (usize, u64),
     /// macOS has yet to allow looking at the screen.
@@ -274,6 +277,7 @@ impl Settings {
             taken: [false; JOBS.len()],
             by_desktop: false,
             formats: FORMATS.into_iter().filter(|f| !f.is_borrowed()).collect(),
+            lamps: false,
             stored: (0, 0),
             locked: false,
             note: String::new(),
@@ -428,7 +432,7 @@ impl Settings {
                 };
                 let words = Ctl::Buttons(WORDS.iter().map(|w| tr(w.1, w.2).to_string()).collect());
                 let kinds: Vec<(String, bool)> = self.formats.iter().map(|f| (f.name().to_string(), *f == c.format)).collect();
-                vec![
+                let mut v = vec![
                     l(
                         What::Folder,
                         tr("保存到", "Save to"),
@@ -445,7 +449,21 @@ impl Settings {
                         Ctl::Toggle(c.half),
                     ),
                     l(What::Copies, tr("复制的同时也存一份", "Also save what I copy"), "", Ctl::Toggle(c.save_copies)),
-                ]
+                ];
+                if self.lamps {
+                    let about = if self.formats.contains(&Format::Heic) && cfg!(target_os = "macos") {
+                        tr("存成 JPG 或 HEIC 时有效，普通屏幕上看着跟平常一样", "In JPG and HEIC files; on other screens they look as usual")
+                    } else {
+                        tr("存成 JPG 时有效，普通屏幕上看着跟平常一样", "In JPG files; on other screens they look as usual")
+                    };
+                    v.push(l(
+                        What::Bright,
+                        tr("留住 HDR 屏幕上特别亮的地方", "Keep what an HDR screen shows brighter than white"),
+                        about,
+                        Ctl::Toggle(c.bright),
+                    ));
+                }
+                v
             }
             Page::History => {
                 let days: Vec<(String, bool)> = DAYS
@@ -962,6 +980,7 @@ impl Settings {
             What::Folder => return if n == 0 { Wish::OpenFolder } else { Wish::Folder },
             What::Format => c.format = self.formats[n],
             What::Half => c.half ^= true,
+            What::Bright => c.bright ^= true,
             What::Copies => c.save_copies ^= true,
             What::History => c.history ^= true,
             What::KeepDays => c.keep_days = DAYS[n],

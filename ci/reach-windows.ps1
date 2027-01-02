@@ -30,3 +30,16 @@ foreach ($i in 1..10) { Tap 9 }; Focus; Tap 0x0D; Wait-Ms 900
 "== history"
 Tell history; Wait-Ms 1000; Tree; Look 'history'; Tap 0x1B
 Get-Content err.txt | Select-String 'jie:|panic'; Tell quit; Wait-Ms 400; Remove-Item $conf
+"== strong contrast, as the system is set up"
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class Contrast {
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] struct H { public int size; public int flags; public string scheme; }
+  [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SystemParametersInfoW")] static extern bool Set(int what, int n, ref H h, int how);
+  public static bool Turn(bool on) { var h = new H(); h.size = Marshal.SizeOf(typeof(H)); h.flags = on ? 0x7F : 0x7E; h.scheme = "High Contrast Black"; return Set(0x43, h.size, ref h, 2); }
+}
+'@
+"guided = yes`nseen_help = yes`nlanguage = zh`nthumb = 0`n" | Set-Content -NoNewline $conf
+"turned on: $([Contrast]::Turn($true))"; Wait-Ms 4000
+$p = Jie; Wait-Ms 1200; Tell settings; Wait-Ms 1200; Look strong; Tap 0x1B; Tell shot; Wait-Ms 1000; Drag 200 200 700 500; Look strongshot; Tap 0x1B; Tap 0x1B
+"turned off: $([Contrast]::Turn($false))"; Wait-Ms 3000; Tell settings; Wait-Ms 1200; Look usual; Tell quit; Remove-Item $conf -ErrorAction SilentlyContinue
