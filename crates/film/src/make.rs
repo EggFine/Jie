@@ -132,6 +132,9 @@ impl Voice {
             }
             self.play.play(&d, &mut self.have)?;
             self.next += 1;
+            if self.next == film.samples[self.track].len() {
+                self.play.rest(&mut self.have)?;
+            }
         }
         let skip = (from.saturating_sub(self.at) as usize * 2).min(self.have.len());
         self.have.drain(..skip);
@@ -223,6 +226,9 @@ impl Line {
                 self.press.put(b, &mut parts)?;
             }
             self.wait.drain(..full);
+            if self.over {
+                self.press.rest(&mut parts)?;
+            }
             for data in parts {
                 let k = self.blocks;
                 self.blocks += 1;

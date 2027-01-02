@@ -2,8 +2,9 @@
 //! PipeWire, and encoders of our own, because systems come without.
 
 use super::on_wayland;
-use crate::platform::{Hands, Result, Spec, wayland, x11};
+use crate::platform::{Hands, Result, Spec, ffmpeg, wayland, x11};
 use jie_core::geom::Rect;
+use jie_film::cut::{Pack, Play, Rate, Show, SoftPack, SoftShow};
 use jie_film::h264::Encoder;
 use jie_film::mp4::{Codec, Track};
 use jie_film::nal;
@@ -73,6 +74,26 @@ pub fn eye(s: &Spec, r: Rect) -> Result<Box<dyn Eye>> {
 
 pub fn press() -> Result<Box<dyn Press>> {
     Ok(Box::new(Lossless::new()))
+}
+
+pub fn show(t: &Track) -> Result<Box<dyn Show>> {
+    if t.codec != Codec::H264 {
+        return Err(jie_core::ui::tr("Linux 上还剪不了这种视频", "Such a film cannot be cut on Linux yet").into());
+    }
+    Ok(Box::new(SoftShow::new(t)))
+}
+
+pub fn pack((w, h): (usize, usize), fps: u32, hevc: bool, rate: Rate) -> Result<Box<dyn Pack>> {
+    if hevc { ffmpeg::pack((w, h), fps, rate) } else { Ok(Box::new(SoftPack::new(w, h, rate))) }
+}
+
+pub fn play() -> Result<Box<dyn Play>> {
+    ffmpeg::play()
+}
+
+/// Sound that every player knows, if it can be had.
+pub fn press_known() -> Result<Box<dyn Press>> {
+    if ffmpeg::has_aac() { ffmpeg::press() } else { press() }
 }
 
 // ---- sound ------------------------------------------------------------------------------
@@ -165,4 +186,28 @@ pub fn hands() -> Result<Box<dyn Hands>> {
         .into());
     }
     Ok(Box::new(x11::hands()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::platform::film_tests::*;
+
+    #[test]
+    fn pictures_there_and_back() {
+        pictures(false);
+    }
+
+    #[test]
+    fn hevc_there_and_back() {
+        if super::ffmpeg::has_hevc() {
+            pictures(true);
+        }
+    }
+
+    #[test]
+    fn sound_there_and_back() {
+        if super::ffmpeg::has_aac() {
+            sound();
+        }
+    }
 }

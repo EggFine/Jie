@@ -9,10 +9,16 @@ use jie_core::image::Image;
 use jie_core::input::{Cursor, Input, Key, Mods, WinInfo};
 use jie_core::ui::tr;
 use jie_core::words::{Row, in_rows};
+use jie_film::cut::{Pack, Play, Rate, Show};
+use jie_film::make;
+use jie_film::mp4::Track;
+use jie_film::take::Press;
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
 mod dbus;
+#[cfg(target_os = "linux")]
+mod ffmpeg;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "macos")]
@@ -36,6 +42,27 @@ pub use linux::film;
 pub use mac::film;
 #[cfg(windows)]
 pub use win::film;
+
+#[cfg(test)]
+mod film_tests;
+
+/// What the system lends to those who cut films.
+pub struct Lent;
+
+impl make::Kit for Lent {
+    fn show(&self, t: &Track) -> Result<Box<dyn Show>> {
+        film::show(t)
+    }
+    fn pack(&self, size: (usize, usize), fps: u32, hevc: bool, rate: Rate) -> Result<Box<dyn Pack>> {
+        film::pack(size, fps, hevc, rate)
+    }
+    fn play(&self, _: &Track) -> Result<Box<dyn Play>> {
+        film::play()
+    }
+    fn press(&self) -> Result<Box<dyn Press>> {
+        film::press_known()
+    }
+}
 
 pub type Result<T> = jie_core::codec::Result<T>;
 pub type WinId = u32;

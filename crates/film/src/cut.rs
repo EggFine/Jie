@@ -29,6 +29,10 @@ pub trait Pack {
 /// Turns what lies in a file back into sound, two channels.
 pub trait Play {
     fn play(&mut self, data: &[u8], out: &mut Vec<i16>) -> Result<()>;
+    /// There is no more.
+    fn rest(&mut self, _: &mut Vec<i16>) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// How good a new film is to be.

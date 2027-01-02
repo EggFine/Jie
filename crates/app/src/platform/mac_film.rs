@@ -7,6 +7,7 @@ use block2::RcBlock;
 use jie_core::geom::Rect;
 use jie_core::input::{Key, Mods};
 use jie_core::ui::tr;
+use jie_film::cut::{Pack, Play, Rate, Show, Shown};
 use jie_film::mp4::{Codec, Track};
 use jie_film::take::{Eye, Heard, Kept, Press, RATE, TICKS};
 use objc2::rc::Retained;
@@ -191,7 +192,7 @@ struct Coder {
 }
 
 impl Coder {
-    fn new(w: i32, h: i32, fps: u32, hevc: bool) -> Result<Coder> {
+    fn new((w, h): (i32, i32), fps: u32, hevc: bool, live: bool, rate: Rate) -> Result<Coder> {
         unsafe {
             let create = get!(VIDEO, c"VTCompressionSessionCreate", Create);
             let set = get!(VIDEO, c"VTSessionSetProperty", Set);
@@ -208,16 +209,26 @@ impl Coder {
             let yes: &CFType = CFBoolean::new(true).as_ref();
             let no: &CFType = CFBoolean::new(false).as_ref();
             let put = |name: &CStr, v: &CFType| word(VIDEO, name).map(|k| set(s, k, v)).unwrap_or(-1);
-            put(c"kVTCompressionPropertyKey_RealTime", yes);
+            put(c"kVTCompressionPropertyKey_RealTime", if live { yes } else { no });
             put(c"kVTCompressionPropertyKey_AllowFrameReordering", no);
             put(c"kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration", &CFNumber::new_i32(5));
             put(c"kVTCompressionPropertyKey_ExpectedFrameRate", &CFNumber::new_i32(fps as i32));
             let level = if hevc { c"kVTProfileLevel_HEVC_Main_AutoLevel" } else { c"kVTProfileLevel_H264_High_AutoLevel" };
             put(c"kVTCompressionPropertyKey_ProfileLevel", word(VIDEO, level)?);
-            // Steps of a fixed size rather than bits of a fixed number, where it can.
-            if put(c"kVTCompressionPropertyKey_Quality", &CFNumber::new_f64(0.72)) != 0 {
-                let bits = (w as i64 * h as i64 * fps.min(60) as i64 / 8).clamp(1_500_000, 50_000_000);
-                put(c"kVTCompressionPropertyKey_AverageBitRate", &CFNumber::new_i64(bits));
+            // The colours of HD television, whatever comes in.
+            for (key, what) in [
+                (c"kVTCompressionPropertyKey_ColorPrimaries", c"kCVImageBufferColorPrimaries_ITU_R_709_2"),
+                (c"kVTCompressionPropertyKey_TransferFunction", c"kCVImageBufferTransferFunction_ITU_R_709_2"),
+                (c"kVTCompressionPropertyKey_YCbCrMatrix", c"kCVImageBufferYCbCrMatrix_ITU_R_709_2"),
+            ] {
+                put(key, word(PIXELS, what)?);
+            }
+            let bits = |b: i64| put(c"kVTCompressionPropertyKey_AverageBitRate", &CFNumber::new_i64(b));
+            if let Rate::Bits(b) = rate {
+                bits(b as i64);
+            } else if put(c"kVTCompressionPropertyKey_Quality", &CFNumber::new_f64(0.72)) != 0 {
+                // Steps of a fixed size rather than bits of a fixed number, where it can.
+                bits((w as i64 * h as i64 * fps.min(60) as i64 / 8).clamp(1_500_000, 50_000_000));
             }
             let key = word(VIDEO, c"kVTEncodeFrameOptionKey_ForceKeyFrame")?;
             let whole = CFDictionary::from_slices(&[key], &[yes]);
@@ -257,16 +268,231 @@ fn unwrap(s: &CMSampleBuffer, hevc: bool) -> Option<(Kept, Option<Vec<u8>>)> {
     }
 }
 
+/// Pictures on their way into a file.
+struct Out {
+    enc: Coder,
+    hevc: bool,
+    size: (u32, u32),
+    setup: Option<Vec<u8>>,
+}
+
+impl Out {
+    fn new(size: (u32, u32), fps: u32, hevc: bool, live: bool, rate: Rate) -> Result<Out> {
+        Ok(Out { enc: Coder::new((size.0 as i32, size.1 as i32), fps, hevc, live, rate)?, hevc, size, setup: None })
+    }
+
+    fn put(&mut self, pic: &CFType, at: u64, key: bool, out: &mut Vec<Kept>) -> Result<()> {
+        self.enc.put(pic, at, key)?;
+        self.wrap(out);
+        Ok(())
+    }
+
+    fn wrap(&mut self, out: &mut Vec<Kept>) {
+        for s in std::mem::take(&mut *self.enc.ready.lock().unwrap()) {
+            let Some((k, setup)) = unwrap(&s.0, self.hevc) else { continue };
+            if self.setup.is_none() {
+                self.setup = setup;
+            }
+            out.push(k);
+        }
+    }
+}
+
+impl Pack for Out {
+    fn pack(&mut self, px: &[u32], at: u64, out: &mut Vec<Kept>) -> Result<()> {
+        let pic = picture(px, self.size.0 as usize, self.size.1 as usize)?;
+        self.put(&pic, at, false, out)
+    }
+
+    fn rest(&mut self, out: &mut Vec<Kept>) -> Result<()> {
+        unsafe { (self.enc.finish)(self.enc.s, CMTime::new(0, 0)) };
+        self.wrap(out);
+        Ok(())
+    }
+
+    fn track(&self) -> Option<Track> {
+        let codec = if self.hevc { Codec::Hevc } else { Codec::H264 };
+        Some(Track { codec, setup: self.setup.clone()?, rate: TICKS, size: self.size, name: "Picture" })
+    }
+}
+
+pub fn pack((w, h): (usize, usize), fps: u32, hevc: bool, rate: Rate) -> Result<Box<dyn Pack>> {
+    Ok(Box::new(Out::new((w as u32, h as u32), fps, hevc, false, rate)?))
+}
+
+// ---- pictures as the system holds them -------------------------------------------------------
+
+const PIXELS: &CStr = c"/System/Library/Frameworks/CoreVideo.framework/CoreVideo";
+const MEDIA: &CStr = c"/System/Library/Frameworks/CoreMedia.framework/CoreMedia";
+
+type Lock = unsafe extern "C" fn(*const CFType, u64) -> i32;
+type Measure = unsafe extern "C" fn(*const CFType) -> usize;
+
+/// The rows of a picture, in memory for a moment.
+fn rows<T>(pic: &CFType, reading: bool, f: impl FnOnce(*mut u8, usize) -> T) -> Result<T> {
+    unsafe {
+        let (lock, unlock) = (get!(PIXELS, c"CVPixelBufferLockBaseAddress", Lock), get!(PIXELS, c"CVPixelBufferUnlockBaseAddress", Lock));
+        let base = get!(PIXELS, c"CVPixelBufferGetBaseAddress", unsafe extern "C" fn(*const CFType) -> *mut u8);
+        let wide = get!(PIXELS, c"CVPixelBufferGetBytesPerRow", Measure);
+        if lock(pic, reading as u64) != 0 {
+            return Err("a picture out of reach".into());
+        }
+        let out = f(base(pic), wide(pic));
+        unlock(pic, reading as u64);
+        Ok(out)
+    }
+}
+
+fn picture(px: &[u32], w: usize, h: usize) -> Result<CFRetained<CFType>> {
+    type New = unsafe extern "C" fn(*const c_void, usize, usize, u32, *const c_void, *mut *mut CFType) -> i32;
+    let mut p = null_mut();
+    unsafe {
+        let new = get!(PIXELS, c"CVPixelBufferCreate", New);
+        new(null(), w, h, u32::from_be_bytes(*b"BGRA"), null(), &mut p);
+        let pic = CFRetained::from_raw(NonNull::new(p).ok_or("no room for a picture")?);
+        rows(&pic, false, |to, wide| {
+            for (y, row) in px.chunks_exact(w).enumerate() {
+                std::ptr::copy_nonoverlapping(row.as_ptr(), to.add(y * wide).cast(), w);
+            }
+        })?;
+        Ok(pic)
+    }
+}
+
+// ---- pictures out of a file --------------------------------------------------------------------
+
+type Opened = Mutex<Vec<(CMTime, Handed<CFRetained<CFType>>)>>;
+type GotPicture = unsafe extern "C" fn(*mut c_void, *mut c_void, i32, u32, *mut CFType, CMTime, CMTime);
+
+unsafe extern "C" fn opened(to: *mut c_void, _: *mut c_void, status: i32, _: u32, p: *mut CFType, at: CMTime, _: CMTime) {
+    if status == 0
+        && let Some(p) = NonNull::new(p)
+    {
+        let to = unsafe { &*to.cast::<Opened>() };
+        to.lock().unwrap().push((at, Handed(unsafe { CFRetained::retain(p) })));
+    }
+}
+
+struct Back {
+    s: Session,
+    kind: CFRetained<CFType>,
+    ready: Box<Opened>,
+    size: (usize, usize),
+}
+
+pub fn show(t: &Track) -> Result<Box<dyn Show>> {
+    type Describe = unsafe extern "C" fn(*const c_void, u32, i32, i32, *const c_void, *mut *mut CFType) -> i32;
+    #[repr(C)]
+    struct Answer(GotPicture, *mut c_void);
+    type Open = unsafe extern "C" fn(*const c_void, *const CFType, *const c_void, *const c_void, *const Answer, *mut Session) -> i32;
+    let hevc = t.codec == Codec::Hevc;
+    let missing = || tr("这台 Mac 打不开这种视频", "This Mac cannot open such films");
+    if !hevc && t.codec != Codec::H264 {
+        return Err(missing().into());
+    }
+    unsafe {
+        let describe = get!(MEDIA, c"CMVideoFormatDescriptionCreate", Describe);
+        let open = get!(VIDEO, c"VTDecompressionSessionCreate", Open);
+        let setup = CFData::from_bytes(&t.setup);
+        let setup: &CFType = setup.as_ref();
+        let atoms = CFDictionary::from_slices(&[&*CFString::from_static_str(if hevc { "hvcC" } else { "avcC" })], &[setup]);
+        let atoms: &CFType = atoms.as_ref();
+        let more = CFDictionary::from_slices(&[&*CFString::from_static_str("SampleDescriptionExtensionAtoms")], &[atoms]);
+        let (mut kind, mut s) = (null_mut(), null_mut());
+        let name = u32::from_be_bytes(if hevc { *b"hvc1" } else { *b"avc1" });
+        describe(null(), name, t.size.0 as i32, t.size.1 as i32, (&raw const *more).cast(), &mut kind);
+        let kind = CFRetained::from_raw(NonNull::new(kind).ok_or_else(missing)?);
+        let bgra = CFNumber::new_i32(i32::from_be_bytes(*b"BGRA"));
+        let bgra: &CFType = bgra.as_ref();
+        let to = CFDictionary::from_slices(&[word(PIXELS, c"kCVPixelBufferPixelFormatTypeKey")?], &[bgra]);
+        let ready: Box<Opened> = Box::default();
+        let me: *const Opened = &*ready;
+        let r = open(null(), &*kind, null(), (&raw const *to).cast(), &Answer(opened, me.cast_mut().cast()), &mut s);
+        if r != 0 || s.is_null() {
+            return Err(format!("{} ({r})", missing()).into());
+        }
+        Ok(Box::new(Back { s, kind, ready, size: (t.size.0 as usize, t.size.1 as usize) }))
+    }
+}
+
+impl Show for Back {
+    fn show(&mut self, at: u64, data: &[u8], out: &mut Vec<Shown>) -> Result<()> {
+        #[repr(C)]
+        struct Times([CMTime; 3]);
+        type Block =
+            unsafe extern "C" fn(*const c_void, *mut c_void, usize, *const c_void, *const c_void, usize, usize, u32, *mut *mut CFType) -> i32;
+        type Fill = unsafe extern "C" fn(*const c_void, *const CFType, usize, usize) -> i32;
+        type Wrap = unsafe extern "C" fn(
+            *const c_void,
+            *const CFType,
+            *const CFType,
+            isize,
+            isize,
+            *const Times,
+            isize,
+            *const usize,
+            *mut *mut CFType,
+        ) -> i32;
+        type Open = unsafe extern "C" fn(Session, *const CFType, u32, *mut c_void, *mut u32) -> i32;
+        unsafe {
+            let block = get!(MEDIA, c"CMBlockBufferCreateWithMemoryBlock", Block);
+            let fill = get!(MEDIA, c"CMBlockBufferReplaceDataBytes", Fill);
+            let wrap = get!(MEDIA, c"CMSampleBufferCreateReady", Wrap);
+            let open = get!(VIDEO, c"VTDecompressionSessionDecodeFrame", Open);
+            let n = data.len();
+            let (mut b, mut s) = (null_mut(), null_mut());
+            block(null(), null_mut(), n, null(), null(), 0, n, 1, &mut b);
+            let b = CFRetained::from_raw(NonNull::new(b).ok_or("no room for a picture")?);
+            fill(data.as_ptr().cast(), &*b, 0, n);
+            let when = CMTime::new(at as i64, TICKS as i32);
+            wrap(null(), &*b, &*self.kind, 1, 1, &Times([CMTime::new(0, 0), when, when]), 1, &n, &mut s);
+            let s = CFRetained::from_raw(NonNull::new(s).ok_or("no room for a picture")?);
+            let r = open(self.s, &*s, 0, null_mut(), null_mut());
+            if r != 0 {
+                return Err(format!("the decoder gave up ({r})").into());
+            }
+        }
+        self.rest(out)
+    }
+
+    fn rest(&mut self, out: &mut Vec<Shown>) -> Result<()> {
+        unsafe {
+            let wait = get!(VIDEO, c"VTDecompressionSessionWaitForAsynchronousFrames", unsafe extern "C" fn(Session) -> i32);
+            wait(self.s);
+        }
+        let (w, h) = self.size;
+        for (at, p) in std::mem::take(&mut *self.ready.lock().unwrap()) {
+            let mut px = vec![0u32; w * h];
+            rows(&p.0, true, |from, wide| {
+                for (y, row) in px.chunks_exact_mut(w).enumerate() {
+                    unsafe { std::ptr::copy_nonoverlapping(from.add(y * wide).cast(), row.as_mut_ptr(), w) };
+                }
+            })?;
+            px.iter_mut().for_each(|p| *p |= 0xFF00_0000);
+            out.push(((at.value as i128 * TICKS as i128 / at.timescale.max(1) as i128) as u64, px));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Back {
+    fn drop(&mut self) {
+        let end = || unsafe {
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(get!(VIDEO, c"VTDecompressionSessionInvalidate", unsafe extern "C" fn(Session)))
+        };
+        if let Ok(end) = end() {
+            unsafe { end(self.s) };
+        }
+    }
+}
+
 struct Watch {
     seen: Arc<(Mutex<Seen>, Condvar)>,
     stream: Stream,
     now: Option<CFRetained<CFType>>,
-    enc: Coder,
-    hevc: bool,
-    size: (u32, u32),
+    out: Out,
     /// Top left of the screen and how many pixels make a point.
     from: (f64, f64, f64),
-    setup: Option<Vec<u8>>,
 }
 
 pub fn eye(s: &Spec, r: Rect) -> Result<Box<dyn Eye>> {
@@ -275,8 +501,8 @@ pub fn eye(s: &Spec, r: Rect) -> Result<Box<dyn Eye>> {
     let all = Mac::content(true)?;
     unsafe {
         let screen = all.displays().iter().find(|s| s.displayID() == d.id).ok_or("no such screen")?;
-        let out: Vec<Retained<SCWindow>> = all.windows().iter().filter(|w| s.without.contains(&w.windowID())).collect();
-        let filter = SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &screen, &NSArray::from_retained_slice(&out));
+        let left: Vec<Retained<SCWindow>> = all.windows().iter().filter(|w| s.without.contains(&w.windowID())).collect();
+        let filter = SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &screen, &NSArray::from_retained_slice(&left));
         let c = SCStreamConfiguration::new();
         c.setWidth(r.w as usize);
         c.setHeight(r.h as usize);
@@ -289,9 +515,9 @@ pub fn eye(s: &Spec, r: Rect) -> Result<Box<dyn Eye>> {
         let from = (d.px.x as f64, d.px.y as f64, d.scale);
         c.setSourceRect(part(r.x, r.y, r, from));
         let seen: Arc<(Mutex<Seen>, Condvar)> = Arc::default();
-        let enc = Coder::new(r.w, r.h, s.fps, s.hevc)?;
+        let out = Out::new((r.w as u32, r.h as u32), s.fps, s.hevc, true, Rate::Good)?;
         let stream = stream(&filter, c, seen.clone(), None)?;
-        return Ok(Box::new(Watch { seen, stream, now: None, enc, hevc: s.hevc, size: (r.w as u32, r.h as u32), from, setup: None }));
+        return Ok(Box::new(Watch { seen, stream, now: None, out, from }));
     }
     /// The area in points, seen from the corner of its screen.
     fn part(x: i32, y: i32, r: Rect, (x0, y0, k): (f64, f64, f64)) -> CGRect {
@@ -318,23 +544,16 @@ impl Eye for Watch {
     }
 
     fn keep(&mut self, at: u64, key: bool, out: &mut Vec<Kept>) -> Result<()> {
-        self.enc.put(self.now.as_deref().ok_or("no picture")?, at, key)?;
-        self.wrap(out);
-        Ok(())
+        self.out.put(self.now.as_deref().ok_or("no picture")?, at, key, out)
     }
 
     fn rest(&mut self, out: &mut Vec<Kept>) -> Result<()> {
-        unsafe {
-            self.stream.s.stopCaptureWithCompletionHandler(None);
-            (self.enc.finish)(self.enc.s, CMTime::new(0, 0));
-        }
-        self.wrap(out);
-        Ok(())
+        unsafe { self.stream.s.stopCaptureWithCompletionHandler(None) };
+        self.out.rest(out)
     }
 
     fn track(&self) -> Option<Track> {
-        let codec = if self.hevc { Codec::Hevc } else { Codec::H264 };
-        Some(Track { codec, setup: self.setup.clone()?, rate: TICKS, size: self.size, name: "Picture" })
+        self.out.track()
     }
 
     fn follow(&mut self, x: i32, y: i32) {
@@ -344,18 +563,6 @@ impl Eye for Watch {
             let origin = CGPoint { x: (x as f64 - self.from.0) / k, y: (y as f64 - self.from.1) / k };
             self.stream.c.setSourceRect(CGRect { origin, ..r });
             self.stream.s.updateConfiguration_completionHandler(&self.stream.c, None);
-        }
-    }
-}
-
-impl Watch {
-    fn wrap(&mut self, out: &mut Vec<Kept>) {
-        for s in std::mem::take(&mut *self.enc.ready.lock().unwrap()) {
-            let Some((k, setup)) = unwrap(&s.0, self.hevc) else { continue };
-            if self.setup.is_none() {
-                self.setup = setup;
-            }
-            out.push(k);
         }
     }
 }
@@ -389,6 +596,10 @@ fn whole_numbers(channels: u32) -> Kind {
         bits: 16,
         none: 0,
     }
+}
+
+fn packed_sound() -> Kind {
+    Kind { format: u32::from_be_bytes(*b"aac "), flags: 0, packet_bytes: 0, packet_frames: BLOCK as u32, frame_bytes: 0, bits: 0, ..whole_numbers(2) }
 }
 
 #[repr(C)]
@@ -432,22 +643,75 @@ pub fn press() -> Result<Box<dyn Press>> {
         let new = get!(AUDIO, c"AudioConverterNew", unsafe extern "C" fn(*const Kind, *const Kind, *mut *mut c_void) -> i32);
         let set = get!(AUDIO, c"AudioConverterSetProperty", unsafe extern "C" fn(*mut c_void, u32, u32, *const c_void) -> i32);
         let convert = get!(AUDIO, c"AudioConverterFillComplexBuffer", Convert);
-        let to = Kind {
-            format: u32::from_be_bytes(*b"aac "),
-            flags: 0,
-            packet_bytes: 0,
-            packet_frames: BLOCK as u32,
-            frame_bytes: 0,
-            bits: 0,
-            ..whole_numbers(2)
-        };
         let mut c = null_mut();
-        if new(&whole_numbers(2), &to, &mut c) != 0 {
+        if new(&whole_numbers(2), &packed_sound(), &mut c) != 0 {
             return Err("no encoder for sound".into());
         }
         let bits = 192_000u32;
         set(c, u32::from_be_bytes(*b"brat"), 4, (&raw const bits).cast());
         Ok(Box::new(Aac { c, convert }))
+    }
+}
+
+/// The same here: every player knows it.
+pub fn press_known() -> Result<Box<dyn Press>> {
+    press()
+}
+
+/// Back from AAC, two channels at 48000.
+struct Plain {
+    c: *mut c_void,
+    convert: Convert,
+}
+
+/// A packet, and its place for the converter: where it begins, and how long it is.
+struct Packet<'a>(Option<&'a [u8]>, [u64; 2]);
+
+unsafe extern "C" fn feed_packet(_: *mut c_void, n: *mut u32, to: *mut Buffers, about: *mut *mut c_void, from: *mut c_void) -> i32 {
+    unsafe {
+        let from = &mut *from.cast::<Packet>();
+        let Some(d) = from.0.take() else {
+            *n = 0;
+            return EMPTY;
+        };
+        *n = 1;
+        *to = Buffers { n: 1, gap: 0, channels: 2, bytes: d.len() as u32, data: d.as_ptr().cast_mut().cast() };
+        // The second number holds how many moments differ from the usual, none, and the bytes.
+        from.1 = [0, (d.len() as u64) << 32];
+        if !about.is_null() {
+            *about = from.1.as_mut_ptr().cast();
+        }
+        0
+    }
+}
+
+pub fn play() -> Result<Box<dyn Play>> {
+    unsafe {
+        let new = get!(AUDIO, c"AudioConverterNew", unsafe extern "C" fn(*const Kind, *const Kind, *mut *mut c_void) -> i32);
+        let convert = get!(AUDIO, c"AudioConverterFillComplexBuffer", Convert);
+        let mut c = null_mut();
+        if new(&packed_sound(), &whole_numbers(2), &mut c) != 0 {
+            return Err("no decoder for sound".into());
+        }
+        Ok(Box::new(Plain { c, convert }))
+    }
+}
+
+impl Play for Plain {
+    fn play(&mut self, data: &[u8], out: &mut Vec<i16>) -> Result<()> {
+        let mut from = Packet(Some(data), [0; 2]);
+        loop {
+            let mut d = vec![0i16; BLOCK * 2];
+            let mut to = Buffers { n: 1, gap: 0, channels: 2, bytes: d.len() as u32 * 2, data: d.as_mut_ptr().cast() };
+            let mut n = BLOCK as u32;
+            let r = unsafe { (self.convert)(self.c, feed_packet, (&raw mut from).cast(), &mut n, &mut to, null_mut()) };
+            out.extend(&d[..n as usize * 2]);
+            match r {
+                0 if n > 0 => {}
+                0 | EMPTY => return Ok(()),
+                e => return Err(format!("the decoder for sound gave up ({e})").into()),
+            }
+        }
     }
 }
 
@@ -610,5 +874,25 @@ impl Hands for Looker {
 
     fn secret(&mut self) -> Option<bool> {
         self.secret.map(|s| unsafe { s() != 0 })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::platform::film_tests::*;
+
+    #[test]
+    fn pictures_there_and_back() {
+        pictures(false);
+    }
+
+    #[test]
+    fn hevc_there_and_back() {
+        pictures(true);
+    }
+
+    #[test]
+    fn sound_there_and_back() {
+        sound();
     }
 }

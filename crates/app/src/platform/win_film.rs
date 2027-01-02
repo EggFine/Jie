@@ -5,10 +5,11 @@ use super::Surface;
 use crate::platform::{Hands, Held, Result, Spec};
 use jie_core::geom::{Point, Rect, pt, rect};
 use jie_core::input::{Key, Mods};
+use jie_film::cut::{Pack, Play, Rate, Show, Shown};
 use jie_film::mp4::{Codec, Track};
 use jie_film::nal;
 use jie_film::take::{Eye, Heard, Kept, Press, RATE, TICKS};
-use jie_film::yuv::Planes;
+use jie_film::yuv::{Planes, pixels};
 use std::mem::ManuallyDrop;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -151,6 +152,20 @@ impl Coder {
             // Not every encoder knows every wish.
             let _ = unsafe { api.SetValue(what, &v) };
         }
+    }
+
+    /// What comes out is to be of this kind.
+    fn choose(&self, sub: GUID) -> Result<()> {
+        unsafe {
+            for i in 0.. {
+                let k = self.t.GetOutputAvailableType(0, i)?;
+                // Of plain sound there is one with a point, too.
+                if k.GetGUID(&MF_MT_SUBTYPE)? == sub && !k.GetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE).is_ok_and(|b| b != 16) {
+                    return Ok(self.t.SetOutputType(0, &k, 0)?);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn begin(&self) -> Result<()> {
@@ -366,16 +381,11 @@ struct Watch {
     pointer: bool,
     /// The pointer as it was drawn last: its shape and where it points.
     shown: (isize, Point),
-    enc: Coder,
-    hevc: bool,
-    fps: u32,
-    size: (usize, usize),
-    setup: Option<Vec<u8>>,
+    out: Out,
 }
 
 pub fn eye(s: &Spec, r: Rect) -> Result<Box<dyn Eye>> {
-    let mf = Mf::start()?;
-    let enc = encoder(mf, s, r)?;
+    let out = Out::new((r.w as usize, r.h as usize), s.fps, s.hevc, Rate::Good)?;
     let len = r.area() as usize;
     let dup = Dup::new(r).inspect_err(|e| trace(&format!("not from the card: {e}"))).ok();
     Ok(Box::new(Watch {
@@ -386,11 +396,7 @@ pub fn eye(s: &Spec, r: Rect) -> Result<Box<dyn Eye>> {
         pic: Surface::new(r.w, r.h)?,
         pointer: s.pointer,
         shown: (0, pt(0, 0)),
-        enc,
-        hevc: s.hevc,
-        fps: s.fps,
-        size: (r.w as usize, r.h as usize),
-        setup: None,
+        out,
     }))
 }
 
@@ -400,36 +406,97 @@ fn trace(s: &str) {
     }
 }
 
-/// What a second of film may take, in bits: letters stay sharp, and little of it is used
-/// while nothing moves.
-fn bits(r: Rect, fps: u32) -> u32 {
-    (r.area() * fps.min(60) as i64 / 8).clamp(1_500_000, 50_000_000) as u32
+/// Pictures on their way into a file.
+struct Out {
+    enc: Coder,
+    hevc: bool,
+    fps: u32,
+    size: (usize, usize),
+    setup: Option<Vec<u8>>,
 }
 
-fn encoder(mf: Mf, s: &Spec, r: Rect) -> Result<Coder> {
-    let to = if s.hevc { MFVideoFormat_HEVC } else { MFVideoFormat_H264 };
-    let mut why = None;
-    for flags in [MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT] {
-        for a in mf.list(MFT_CATEGORY_VIDEO_ENCODER, flags | MFT_ENUM_FLAG_SORTANDFILTER, MFMediaType_Video, MFVideoFormat_NV12, to) {
-            match prepare(mf, &a, s, r, to) {
-                Ok(c) => {
-                    trace(if c.events.is_some() { "encoder in the card" } else { "encoder of the system" });
-                    return Ok(c);
+pub fn pack(size: (usize, usize), fps: u32, hevc: bool, rate: Rate) -> Result<Box<dyn Pack>> {
+    Ok(Box::new(Out::new(size, fps, hevc, rate)?))
+}
+
+impl Out {
+    fn new(size: (usize, usize), fps: u32, hevc: bool, rate: Rate) -> Result<Out> {
+        let mf = Mf::start()?;
+        let to = if hevc { MFVideoFormat_HEVC } else { MFVideoFormat_H264 };
+        let mut why = None;
+        for flags in [MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT] {
+            for a in mf.list(MFT_CATEGORY_VIDEO_ENCODER, flags | MFT_ENUM_FLAG_SORTANDFILTER, MFMediaType_Video, MFVideoFormat_NV12, to) {
+                match prepare(mf, &a, size, fps, hevc, rate) {
+                    Ok(enc) => {
+                        trace(if enc.events.is_some() { "encoder in the card" } else { "encoder of the system" });
+                        return Ok(Out { enc, hevc, fps, size, setup: None });
+                    }
+                    Err(e) => why = Some(e),
                 }
-                Err(e) => why = Some(e),
             }
         }
+        Err(why.unwrap_or_else(|| jie_core::ui::tr("这台电脑没有这种视频的编码器", "This computer has no encoder for such films").into()))
     }
-    Err(why.unwrap_or_else(|| jie_core::ui::tr("这台电脑没有这种视频的编码器", "This computer has no encoder for such films").into()))
+
+    fn put(&mut self, px: &[u32], at: u64, key: bool, out: &mut Vec<Kept>) -> Result<()> {
+        let (w, h) = self.size;
+        let mut p = Planes::new(w, h);
+        p.fill(px, w, h);
+        if key {
+            self.enc.set(&CODECAPI_AVEncVideoForceKeyFrame, VARIANT::from(1u32));
+        }
+        let long = 10_000_000 / self.fps as i64;
+        self.enc.put(w * h * 3 / 2, ticks(at), long, &mut |d| {
+            let (y, uv) = d.split_at_mut(w * h);
+            y.copy_from_slice(&p.p[0]);
+            for (d, (u, v)) in uv.as_chunks_mut::<2>().0.iter_mut().zip(p.p[1].iter().zip(&p.p[2])) {
+                *d = [*u, *v];
+            }
+        })?;
+        let mut made = Vec::new();
+        self.enc.take(&mut made)?;
+        self.wrap(made, out);
+        Ok(())
+    }
+
+    fn wrap(&mut self, made: Vec<Made>, out: &mut Vec<Kept>) {
+        for m in made {
+            if self.setup.is_none() {
+                self.setup = if self.hevc { nal::hevc_setup(&m.data) } else { nal::avc_setup(&m.data) };
+            }
+            out.push(Kept { at: clock(m.time), key: m.key || nal::is_key(&m.data, self.hevc), data: nal::packed(&m.data, self.hevc) });
+        }
+    }
 }
 
-fn prepare(mf: Mf, a: &IMFActivate, s: &Spec, r: Rect, to: GUID) -> Result<Coder> {
+impl Pack for Out {
+    fn pack(&mut self, px: &[u32], at: u64, out: &mut Vec<Kept>) -> Result<()> {
+        self.put(px, at, false, out)
+    }
+
+    fn rest(&mut self, out: &mut Vec<Kept>) -> Result<()> {
+        let mut made = Vec::new();
+        self.enc.end(&mut made)?;
+        self.wrap(made, out);
+        Ok(())
+    }
+
+    fn track(&self) -> Option<Track> {
+        let codec = if self.hevc { Codec::Hevc } else { Codec::H264 };
+        Some(Track { codec, setup: self.setup.clone()?, rate: TICKS, size: (self.size.0 as u32, self.size.1 as u32), name: "Picture" })
+    }
+}
+
+fn pair(a: u32, b: u32) -> u64 {
+    (a as u64) << 32 | b as u64
+}
+
+fn prepare(mf: Mf, a: &IMFActivate, (w, h): (usize, usize), fps: u32, hevc: bool, rate: Rate) -> Result<Coder> {
     let c = Coder::new(mf, a)?;
     unsafe {
-        let pair = |a: u32, b: u32| (a as u64) << 32 | b as u64;
         let common = |t: &IMFMediaType| -> Result<()> {
-            t.SetUINT64(&MF_MT_FRAME_SIZE, pair(r.w as u32, r.h as u32))?;
-            t.SetUINT64(&MF_MT_FRAME_RATE, pair(s.fps, 1))?;
+            t.SetUINT64(&MF_MT_FRAME_SIZE, pair(w as u32, h as u32))?;
+            t.SetUINT64(&MF_MT_FRAME_RATE, pair(fps, 1))?;
             t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pair(1, 1))?;
             t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             // The colours of HD television.
@@ -439,15 +506,23 @@ fn prepare(mf: Mf, a: &IMFActivate, s: &Spec, r: Rect, to: GUID) -> Result<Coder
             t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
             Ok(())
         };
-        let out = mf.kind(MFMediaType_Video, to)?;
+        let out = mf.kind(MFMediaType_Video, if hevc { MFVideoFormat_HEVC } else { MFVideoFormat_H264 })?;
         common(&out)?;
-        out.SetUINT32(&MF_MT_AVG_BITRATE, bits(r, s.fps))?;
-        out.SetUINT32(&MF_MT_MPEG2_PROFILE, if s.hevc { 1 } else { eAVEncH264VProfile_High.0 as u32 })?;
-        // Steps of a fixed size rather than bits of a fixed number.
-        c.set(&CODECAPI_AVEncCommonRateControlMode, VARIANT::from(eAVEncCommonRateControlMode_Quality.0 as u32));
-        c.set(&CODECAPI_AVEncCommonQuality, VARIANT::from(78u32));
+        // What a second may take, in bits: letters stay sharp, and little of it is used while
+        // nothing moves.
+        let good = (w as u64 * h as u64 * fps.min(60) as u64 / 8).clamp(1_500_000, 50_000_000) as u32;
+        out.SetUINT32(&MF_MT_AVG_BITRATE, if let Rate::Bits(b) = rate { b } else { good })?;
+        out.SetUINT32(&MF_MT_MPEG2_PROFILE, if hevc { 1 } else { eAVEncH264VProfile_High.0 as u32 })?;
+        // Steps of a fixed size rather than bits of a fixed number, unless it must be small.
+        if let Rate::Bits(b) = rate {
+            c.set(&CODECAPI_AVEncCommonRateControlMode, VARIANT::from(eAVEncCommonRateControlMode_UnconstrainedVBR.0 as u32));
+            c.set(&CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(b));
+        } else {
+            c.set(&CODECAPI_AVEncCommonRateControlMode, VARIANT::from(eAVEncCommonRateControlMode_Quality.0 as u32));
+            c.set(&CODECAPI_AVEncCommonQuality, VARIANT::from(78u32));
+        }
         c.set(&CODECAPI_AVLowLatencyMode, VARIANT::from(true));
-        c.set(&CODECAPI_AVEncMPVGOPSize, VARIANT::from(s.fps * 5));
+        c.set(&CODECAPI_AVEncMPVGOPSize, VARIANT::from(fps * 5));
         c.set(&CODECAPI_AVEncMPVDefaultBPictureCount, VARIANT::from(0u32));
         c.t.SetOutputType(0, &out, 0)?;
         let from = mf.kind(MFMediaType_Video, MFVideoFormat_NV12)?;
@@ -524,36 +599,15 @@ impl Eye for Watch {
     }
 
     fn keep(&mut self, at: u64, key: bool, out: &mut Vec<Kept>) -> Result<()> {
-        let (w, h) = self.size;
-        let mut p = Planes::new(w, h);
-        p.fill(self.pic.px(), w, h);
-        if key {
-            self.enc.set(&CODECAPI_AVEncVideoForceKeyFrame, VARIANT::from(1u32));
-        }
-        let long = 10_000_000 / self.fps as i64;
-        self.enc.put(w * h * 3 / 2, ticks(at), long, &mut |d| {
-            let (y, uv) = d.split_at_mut(w * h);
-            y.copy_from_slice(&p.p[0]);
-            for (d, (u, v)) in uv.as_chunks_mut::<2>().0.iter_mut().zip(p.p[1].iter().zip(&p.p[2])) {
-                *d = [*u, *v];
-            }
-        })?;
-        let mut made = Vec::new();
-        self.enc.take(&mut made)?;
-        self.wrap(made, out);
-        Ok(())
+        self.out.put(self.pic.px(), at, key, out)
     }
 
     fn rest(&mut self, out: &mut Vec<Kept>) -> Result<()> {
-        let mut made = Vec::new();
-        self.enc.end(&mut made)?;
-        self.wrap(made, out);
-        Ok(())
+        self.out.rest(out)
     }
 
     fn track(&self) -> Option<Track> {
-        let codec = if self.hevc { Codec::Hevc } else { Codec::H264 };
-        Some(Track { codec, setup: self.setup.clone()?, rate: TICKS, size: (self.size.0 as u32, self.size.1 as u32), name: "Picture" })
+        self.out.track()
     }
 
     fn follow(&mut self, x: i32, y: i32) {
@@ -582,15 +636,87 @@ fn ticks(at: u64) -> i64 {
     (at * 1000 / 9) as i64
 }
 
-impl Watch {
-    fn wrap(&mut self, made: Vec<Made>, out: &mut Vec<Kept>) {
-        for m in made {
-            if self.setup.is_none() {
-                self.setup = if self.hevc { nal::hevc_setup(&m.data) } else { nal::avc_setup(&m.data) };
-            }
-            let at = (m.time as u64 * 9).div_ceil(1000);
-            out.push(Kept { at, key: m.key || nal::is_key(&m.data, self.hevc), data: nal::packed(&m.data, self.hevc) });
+fn clock(time: i64) -> u64 {
+    (time as u64 * 9).div_ceil(1000)
+}
+
+// ---- pictures out of a file --------------------------------------------------------------------
+
+struct Back {
+    c: Coder,
+    hevc: bool,
+    /// What the decoder has to know before the first picture.
+    head: Vec<u8>,
+    size: (usize, usize),
+}
+
+pub fn show(t: &Track) -> Result<Box<dyn Show>> {
+    let hevc = t.codec == Codec::Hevc;
+    let missing = || jie_core::ui::tr("这台电脑打不开这种视频", "This computer cannot open such films");
+    if !hevc && t.codec != Codec::H264 {
+        return Err(missing().into());
+    }
+    let mf = Mf::start()?;
+    let from = if hevc { MFVideoFormat_HEVC } else { MFVideoFormat_H264 };
+    let flags = MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER;
+    let all = mf.list(MFT_CATEGORY_VIDEO_DECODER, flags, MFMediaType_Video, from, MFVideoFormat_NV12);
+    let c = Coder::new(mf, all.first().ok_or_else(missing)?)?;
+    unsafe {
+        // Pictures come in the order they are shown, so none has to wait for another.
+        if let Ok(a) = c.t.GetAttributes() {
+            let _ = a.SetUINT32(&CODECAPI_AVLowLatencyMode, 1);
         }
+        let k = mf.kind(MFMediaType_Video, from)?;
+        k.SetUINT64(&MF_MT_FRAME_SIZE, pair(t.size.0, t.size.1))?;
+        k.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+        c.t.SetInputType(0, &k, 0)?;
+        c.choose(MFVideoFormat_NV12)?;
+    }
+    c.begin()?;
+    let head = nal::head(&t.setup, hevc).ok_or_else(missing)?;
+    Ok(Box::new(Back { c, hevc, head, size: (t.size.0 as usize, t.size.1 as usize) }))
+}
+
+impl Back {
+    fn unwrap(&mut self, made: Vec<Made>, out: &mut Vec<Shown>) -> Result<()> {
+        if made.is_empty() {
+            return Ok(());
+        }
+        // Rows may be longer and more than what is seen of them.
+        let (wide, high) = unsafe {
+            let k = self.c.t.GetOutputCurrentType(0)?;
+            let size = k.GetUINT64(&MF_MT_FRAME_SIZE)?;
+            let row = k.GetUINT32(&MF_MT_DEFAULT_STRIDE).unwrap_or(0) as usize;
+            (row.max((size >> 32) as usize), size as u32 as usize)
+        };
+        let (w, h) = self.size;
+        for m in made {
+            if m.data.len() < wide * high * 3 / 2 || w > wide || h > high {
+                return Err("an odd picture came out".into());
+            }
+            let (y, c) = m.data.split_at(wide * high);
+            let mut px = Vec::new();
+            pixels(y, wide, &|x, y| (c[y * wide + x * 2], c[y * wide + x * 2 + 1]), w, h, &mut px);
+            out.push((clock(m.time), px));
+        }
+        Ok(())
+    }
+}
+
+impl Show for Back {
+    fn show(&mut self, at: u64, data: &[u8], out: &mut Vec<Shown>) -> Result<()> {
+        let mut d = if nal::is_key_packed(data, self.hevc) { self.head.clone() } else { Vec::new() };
+        nal::unpacked(data, &mut d);
+        self.c.put(d.len(), ticks(at), 0, &mut |to| to.copy_from_slice(&d))?;
+        let mut made = Vec::new();
+        self.c.take(&mut made)?;
+        self.unwrap(made, out)
+    }
+
+    fn rest(&mut self, out: &mut Vec<Shown>) -> Result<()> {
+        let mut made = Vec::new();
+        self.c.end(&mut made)?;
+        self.unwrap(made, out)
     }
 }
 
@@ -641,6 +767,57 @@ pub fn press() -> Result<Box<dyn Press>> {
     };
     c.begin()?;
     Ok(Box::new(Aac { c, setup, n: 0 }))
+}
+
+struct Plain(Coder, i64);
+
+/// Back from AAC, two channels at 48000.
+pub fn play() -> Result<Box<dyn Play>> {
+    let mf = Mf::start()?;
+    let flags = MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER;
+    let all = mf.list(MFT_CATEGORY_AUDIO_DECODER, flags, MFMediaType_Audio, MFAudioFormat_AAC, MFAudioFormat_PCM);
+    let c = Coder::new(mf, all.first().ok_or("no decoder for sound")?)?;
+    unsafe {
+        let k = mf.kind(MFMediaType_Audio, MFAudioFormat_AAC)?;
+        k.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE)?;
+        k.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+        k.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?;
+        k.SetBlob(&MF_MT_USER_DATA, &[0, 0, 0x29, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x11, 0x90])?;
+        c.t.SetInputType(0, &k, 0)?;
+    }
+    c.choose(MFAudioFormat_PCM)?;
+    c.begin()?;
+    Ok(Box::new(Plain(c, 0)))
+}
+
+impl Plain {
+    fn add(made: Vec<Made>, out: &mut Vec<i16>) {
+        made.iter().for_each(|m| out.extend(m.data.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b))));
+    }
+}
+
+impl Play for Plain {
+    fn play(&mut self, data: &[u8], out: &mut Vec<i16>) -> Result<()> {
+        let long = BLOCK as i64 * 10_000_000 / RATE as i64;
+        self.0.put(data.len(), self.1 * long, long, &mut |d| d.copy_from_slice(data))?;
+        self.1 += 1;
+        let mut made = Vec::new();
+        self.0.take(&mut made)?;
+        Plain::add(made, out);
+        Ok(())
+    }
+
+    fn rest(&mut self, out: &mut Vec<i16>) -> Result<()> {
+        let mut made = Vec::new();
+        self.0.end(&mut made)?;
+        Plain::add(made, out);
+        Ok(())
+    }
+}
+
+/// The same here: every player knows it.
+pub fn press_known() -> Result<Box<dyn Press>> {
+    press()
 }
 
 impl Press for Aac {
@@ -784,5 +961,25 @@ impl Hands for Looker {
     fn secret(&mut self) -> Option<bool> {
         let a = self.asks.as_ref()?;
         unsafe { a.GetFocusedElement().and_then(|e| e.CurrentIsPassword()).ok().map(|b| b.as_bool()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::platform::film_tests::*;
+
+    #[test]
+    fn pictures_there_and_back() {
+        pictures(false);
+    }
+
+    #[test]
+    fn hevc_there_and_back() {
+        pictures(true);
+    }
+
+    #[test]
+    fn sound_there_and_back() {
+        sound();
     }
 }

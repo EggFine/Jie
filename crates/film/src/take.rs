@@ -45,6 +45,10 @@ pub trait Press {
     /// Moments in a block.
     fn block(&self) -> usize;
     fn put(&mut self, block: &[i16], out: &mut Vec<Vec<u8>>) -> Result<()>;
+    /// What the encoder still has.
+    fn rest(&mut self, _: &mut Vec<Vec<u8>>) -> Result<()> {
+        Ok(())
+    }
     fn track(&self) -> Option<Track>;
     /// Blocks at the beginning that only warm the decoder up.
     fn early(&self) -> usize {
@@ -176,6 +180,9 @@ impl Line {
         let mut parts = Vec::new();
         for b in self.wait[..full].chunks(n) {
             self.press.put(b, &mut parts)?;
+        }
+        if last {
+            self.press.rest(&mut parts)?;
         }
         self.wait.drain(..full);
         self.done += full as u64 / 2;
