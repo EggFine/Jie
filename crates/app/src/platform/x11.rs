@@ -962,6 +962,8 @@ impl X11 {
                     dropped = Some(Instant::now());
                 }
                 XEvent::SelectionRequest(e) if e.selection == a.XdndSelection => self.give(&e, uri)?,
+                // What the picture passed over has to be drawn again.
+                e @ XEvent::Expose(_) => self.translate(e),
                 e => self.pending.push(e),
             }
         }

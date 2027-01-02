@@ -1,7 +1,6 @@
 //! The settings and the history: windows that stay until they are closed.
 
 use super::*;
-use crate::platform;
 use jie_core::gallery::{Deed, Want};
 
 impl App {
@@ -18,8 +17,11 @@ impl App {
         s.folder = store::folder(&self.config).display().to_string();
         s.by_desktop = b.desktop_has_keys();
         s.locked = b.locked();
-        s.formats.extend(platform::can_encode());
-        s.formats.sort_by_key(|f| *f as u8);
+        let (tx, wake) = (self.found.0.clone(), b.waker());
+        self.spawn(move || {
+            let _ = tx.send(Found::Formats(apart::can_encode()));
+            wake();
+        });
         let all = history::list();
         s.stored = (all.len(), all.iter().map(|i| i.bytes).sum());
         for f in failed {
@@ -34,6 +36,14 @@ impl App {
             self.settings_paper(b, false);
             self.paint_settings(b);
         }
+    }
+
+    pub(super) fn formats_known(&mut self, b: &mut dyn Backend, more: Vec<Format>) {
+        let Some(s) = &mut self.settings else { return };
+        s.view.formats.retain(|f| !f.is_borrowed());
+        s.view.formats.extend(more);
+        s.view.formats.sort_by_key(|f| *f as u8);
+        self.paint_settings(b);
     }
 
     fn paint_settings(&mut self, b: &mut dyn Backend) {

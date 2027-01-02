@@ -11,6 +11,7 @@ pub fn find(s: &str) -> Vec<Range<usize>> {
     keys(s, &mut v);
     labelled(s, &mut v);
     numbers(s, &mut v);
+    misread(s, &mut v);
     v.sort_by_key(|r| (r.start, usize::MAX - r.end));
     let mut out: Vec<Range<usize>> = Vec::new();
     for r in v {
@@ -155,9 +156,10 @@ fn numbers(s: &str, out: &mut Vec<Range<usize>>) {
         let head = b[i].is_ascii_digit() || b[i] == b'+' || b[i] == b'(';
         let word = start > 0 && (b[start - 1].is_ascii_alphanumeric() || matches!(b[start - 1], b'.' | b'_' | b'-' | b'/' | b'#' | b'$'));
         if !head || word {
-            i += 1;
             // Leave the rest of a word alone.
-            while word && i < b.len() && b[i].is_ascii_alphanumeric() {
+            let inside = word && b[i].is_ascii_alphanumeric();
+            i += 1;
+            while inside && i < b.len() && b[i].is_ascii_alphanumeric() {
                 i += 1;
             }
             continue;
@@ -197,6 +199,30 @@ fn numbers(s: &str, out: &mut Vec<Range<usize>>) {
             i = end + 1;
         } else if digits.len() == 18 && is_id(&digits, digits[17]) || is_card(&digits, &lens) || is_phone(&b[start..end], &digits, &lens) {
             out.push(start..end);
+        }
+    }
+}
+
+/// Card and identity numbers in which the recogniser got a digit wrong, so that the check
+/// sum does not help. Rather one too many than one left open.
+fn misread(s: &str, out: &mut Vec<Range<usize>>) {
+    let words: Vec<(usize, &str)> = s.split_whitespace().map(|w| (w.as_ptr() as usize - s.as_ptr() as usize, w)).collect();
+    let digits = |w: &str| w.bytes().filter(u8::is_ascii_digit).count();
+    for (at, w) in &words {
+        let (n, d) = (w.chars().count(), digits(w));
+        // A few letters that look like digits are among the digits.
+        let alike = w.chars().all(|c| c.is_ascii_digit() || "OoDlI|ZzSsBXx#".contains(c));
+        if (15..=19).contains(&n) && alike && d < n && d + 3 >= n && matches!(w.as_bytes()[0], b'1'..=b'6') {
+            out.push(*at..at + w.len());
+        }
+    }
+    // Four groups of about four, the last of a longer number too.
+    let group = |w: &str| (4..=5).contains(&w.chars().count()) && digits(w) >= 3 && w.chars().count() - digits(w) <= 1;
+    for run in words.windows(4) {
+        let first = run[0].1.as_bytes();
+        let years = run.iter().all(|w| w.1.starts_with("20") || w.1.starts_with("19"));
+        if run.iter().all(|w| group(w.1)) && matches!(first[0], b'3'..=b'6') && first.len() == 4 && !years {
+            out.push(run[0].0..run[3].0 + run[3].1.len());
         }
     }
 }
@@ -279,6 +305,14 @@ mod tests {
         assert_eq!(hits("密码：hunter2024"), ["hunter2024"]);
         assert_eq!(hits("API_KEY=\"q9Xk\""), ["q9Xk"]);
         assert_eq!(hits("-----BEGIN RSA PRIVATE KEY-----"), ["-----BEGIN RSA PRIVATE KEY-----"]);
+    }
+
+    #[test]
+    fn finds_it_when_it_was_read_wrong() {
+        assert_eq!(hits("Card 4111 #1111 #1111 41111"), ["4111 #1111 #1111 41111"]);
+        assert_eq!(hits("身份证 11010519491231OO2X"), ["11010519491231OO2X"]);
+        assert_eq!(hits("Phone 13812345678"), ["13812345678"]);
+        assert!(hits("2021 2022 2023 2024").is_empty());
     }
 
     #[test]

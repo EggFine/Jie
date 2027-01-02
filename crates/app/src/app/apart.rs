@@ -134,6 +134,18 @@ pub fn encode(img: &Image, f: Format) -> Result<Vec<u8>> {
     if d.is_empty() { Err("it did not work".into()) } else { Ok(d) }
 }
 
+/// Which of the borrowed formats there are.
+pub fn can_encode() -> Vec<Format> {
+    let d = start(&["formats"]).and_then(finish).unwrap_or_default();
+    String::from_utf8_lossy(&d).split_whitespace().filter_map(Format::from_ext).collect()
+}
+
+/// Windows lists what a program can do when its icon on the taskbar is clicked.
+pub fn offer_tasks() {
+    #[cfg(windows)]
+    let _ = start(&["tasks"]).and_then(finish);
+}
+
 fn parse(text: &str) -> Said {
     let mut said = Said::default();
     for l in text.lines() {
@@ -180,6 +192,12 @@ pub fn serve(args: &[String]) {
                 let f = Format::from_ext(f).ok_or("no such format")?;
                 to.write_all(&platform::encode(&take(&mut from)?, f)?)?;
             }
+            ["formats"] => {
+                let all: Vec<&str> = platform::can_encode().iter().map(|f| f.ext()).collect();
+                to.write_all(all.join(" ").as_bytes())?;
+            }
+            #[cfg(windows)]
+            ["tasks"] => platform::win::files::jump_list()?,
             _ => return Err("nothing to do".into()),
         }
         Ok(())

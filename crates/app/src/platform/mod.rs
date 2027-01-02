@@ -234,7 +234,7 @@ pub fn decode(f: &Path) -> Result<Image> {
     #[cfg(target_os = "macos")]
     return mac::decode(f);
     #[cfg(windows)]
-    return win::decode(f);
+    return win::files::decode(f);
 }
 
 /// HEIC and AVIF, where the system writes them.
@@ -244,7 +244,7 @@ pub fn encode(img: &Image, f: Format) -> Result<Vec<u8>> {
     #[cfg(target_os = "macos")]
     return mac::encode(img, f);
     #[cfg(windows)]
-    return win::encode(img, f);
+    return win::files::encode(img, f);
 }
 
 /// Which of those two there are.
@@ -254,7 +254,15 @@ pub fn can_encode() -> Vec<Format> {
     #[cfg(target_os = "macos")]
     return mac::can_encode();
     #[cfg(windows)]
-    return win::can_encode();
+    return win::files::can_encode();
+}
+
+/// What people call the program behind a window, from what a capture tells.
+pub fn app_name(raw: &str) -> String {
+    #[cfg(windows)]
+    return win::app_name(raw);
+    #[cfg(not(windows))]
+    raw.into()
 }
 
 /// What to do about it when someone who reads Chinese has a recogniser that does not.

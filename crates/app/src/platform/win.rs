@@ -1,11 +1,12 @@
 //! Windows: plain Win32 windows drawn from memory, and the system's own text recognition.
 
-use super::{Backend, Capture, Event, Paint, Result, Role, WinId};
+use super::{Backend, Capture, Event, Paint, Result, Role, Skip, WinId};
 use crate::app::{App, Ask};
 use jie_core::canvas::Canvas;
 use jie_core::codec::{Effort, decode_dib, decode_png, encode_dib, encode_png};
 use jie_core::config::Hotkey;
 use jie_core::editor::Shot;
+use jie_core::formats::{FORMATS, Format};
 use jie_core::geom::{Point, Rect, pt, rect};
 use jie_core::image::Image;
 use jie_core::input::{Button, Cursor, Input, Key, Mods, WinInfo};
@@ -25,9 +26,11 @@ use windows::Win32::System::Console::*;
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::*;
-use windows::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT};
+use windows::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT, OleInitialize};
 use windows::Win32::System::Registry::*;
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
 use windows::Win32::UI::Controls::{Dialogs, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::Ime::*;
@@ -35,6 +38,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
+
+#[path = "win_files.rs"]
+pub mod files;
 
 const CLASS: PCWSTR = w!("JieWindow");
 const HELPER: PCWSTR = w!("JieHelper");
@@ -57,9 +63,16 @@ pub fn attach_console() {
     }
 }
 
-pub fn local_time() -> [i32; 6] {
-    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-    [t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond].map(i32::from)
+pub fn time_of(ms: u64) -> [i32; 6] {
+    use windows::Win32::System::Time::*;
+    // Counted from 1601, in tenths of a microsecond.
+    let t = ms * 10_000 + 116_444_736_000_000_000;
+    let (mut world, mut here) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    unsafe {
+        let _ = FileTimeToSystemTime(&FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 }, &mut world);
+        let _ = SystemTimeToTzSpecificLocalTime(None, &world, &mut here);
+    }
+    [here.wYear, here.wMonth, here.wDay, here.wHour, here.wMinute, here.wSecond].map(i32::from)
 }
 
 pub fn language() -> String {
@@ -189,6 +202,8 @@ struct State {
     tray: bool,
     /// The watch for clicks beside a menu is on.
     armed: bool,
+    /// When a window was last taken away.
+    closed: Option<Instant>,
 }
 
 thread_local! {
@@ -334,7 +349,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             unsafe { SetCursor(load_cursor(c)) };
             return LRESULT(1);
         }
-        WM_MOUSEACTIVATE if role == Some(Role::Panel) => return LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEACTIVATE if matches!(role, Some(Role::Panel | Role::Corner)) => return LRESULT(MA_NOACTIVATE as isize),
         WM_MOUSEMOVE => {
             let p = screen(pt(low(lp.0), high(lp.0)));
             try_with(|s| {
@@ -357,7 +372,7 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     w.tracking = false;
                 }
             });
-            if role == Some(Role::Pin) {
+            if matches!(role, Some(Role::Pin | Role::Corner)) {
                 put(Event::Leave(id));
             }
             return LRESULT(0);
@@ -395,15 +410,18 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             input(Input::Up { at: screen(pt(low(lp.0), high(lp.0))), button, mods: mods() });
             return LRESULT(0);
         }
-        WM_MOUSEWHEEL => {
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             let at = pt(low(lp.0), high(lp.0));
+            // Sideways it counts the other way round, and does what Shift does.
+            let side = msg == WM_MOUSEHWHEEL;
             try_with(|s| {
                 // Touchpads send small parts of a notch.
-                s.wheel += high(wp.0 as isize) as f32 / 120.0;
+                s.wheel += high(wp.0 as isize) as f32 / if side { -120.0 } else { 120.0 };
                 let steps = s.wheel.trunc();
                 if steps != 0.0 {
                     s.wheel -= steps;
-                    s.queue.push_back(Event::Input(id, Input::Wheel { at, steps, mods: mods() }));
+                    let mods = Mods { shift: side || mods().shift, ..mods() };
+                    s.queue.push_back(Event::Input(id, Input::Wheel { at, steps, mods }));
                 }
             });
             return LRESULT(0);
@@ -422,6 +440,8 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         WM_KEYUP | WM_SYSKEYUP => {
             if wp.0 as u32 == VK_SNAPSHOT.0 as u32 {
                 input(Input::Key(Key::Print, mods()));
+            } else if wp.0 as u32 == VK_SPACE.0 as u32 && !typing() {
+                input(Input::Lift(Key::Space));
             }
             return LRESULT(0);
         }
@@ -621,7 +641,8 @@ struct Win {
 pub fn run(ask: Ask, resident: bool) -> Result<()> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // More than COM: this also lets files be dragged.
+        let _ = OleInitialize(None);
     }
     let mut w = Win::new(ask.out.is_none())?;
     let mut app = App::new(crate::store::load(), fonts(), resident);
@@ -834,14 +855,12 @@ impl Win {
 
     fn show(&self, id: WinId, role: Role) {
         let h = hwnd(id);
-        let on: BOOL = true.into();
-        let off: BOOL = false.into();
         unsafe {
             // Shown only once its pixels are in place, so nothing flashes.
-            let _ = DwmSetWindowAttribute(h, DWMWA_CLOAK, (&raw const on).cast(), 4);
+            cloak(h, true);
             let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
             self.put(id, &[]);
-            let _ = DwmSetWindowAttribute(h, DWMWA_CLOAK, (&raw const off).cast(), 4);
+            cloak(h, false);
             if matches!(role, Role::Overlay | Role::Menu | Role::Window) {
                 take_keyboard(h);
             }
@@ -873,6 +892,14 @@ impl Win {
             ReleaseDC(Some(h), dc);
             let _ = GdiFlush();
         }
+    }
+}
+
+/// There, but not to be seen.
+fn cloak(h: HWND, on: bool) {
+    let on: BOOL = on.into();
+    unsafe {
+        let _ = DwmSetWindowAttribute(h, DWMWA_CLOAK, (&raw const on).cast(), 4);
     }
 }
 
@@ -923,15 +950,57 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
+fn path_of(i: &IShellItem) -> Option<PathBuf> {
+    unsafe {
+        let p = i.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0.cast()));
+        s.map(PathBuf::from)
+    }
+}
+
 impl Backend for Win {
-    fn capture(&mut self) -> Result<Capture> {
+    fn capture(&mut self, skip: Skip) -> Result<Capture> {
         let pointer = cursor_pos();
         let wins = windows();
-        let mut shots = Vec::new();
-        for (r, _, scale) in monitors() {
-            shots.push(Shot::new(read_screen(r)?, pt(r.x, r.y), scale));
+        let own: Vec<WinId> = if skip.own { with(|s| s.wins.iter().filter(|w| w.1.shown).map(|w| *w.0).collect()) } else { Vec::new() };
+        for w in &own {
+            unsafe {
+                let h = hwnd(*w);
+                // Windows 10 before 2004 cannot leave a window out: there it goes for a moment.
+                if SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE).is_err() {
+                    cloak(h, true);
+                }
+            }
         }
-        Ok(Capture { shots, wins, pointer })
+        let bare = skip.icons.then(files::Bare::desktop);
+        let fresh = with(|s| s.closed.is_some_and(|t| t.elapsed() < Duration::from_millis(60)));
+        if fresh || !own.is_empty() || bare.is_some() {
+            // Until the screen shows it that way.
+            unsafe {
+                let _ = DwmFlush();
+                let _ = DwmFlush();
+            }
+        }
+        let mut shots = Vec::new();
+        let mut wrong = None;
+        for (r, _, scale) in monitors() {
+            match read_screen(r) {
+                Ok(i) => shots.push(Shot::new(i, pt(r.x, r.y), scale)),
+                Err(e) => wrong = Some(e),
+            }
+        }
+        drop(bare);
+        for w in own {
+            unsafe {
+                let _ = SetWindowDisplayAffinity(hwnd(w), WDA_NONE);
+                cloak(hwnd(w), false);
+            }
+        }
+        match wrong {
+            Some(e) => Err(e),
+            None => Ok(Capture { shots, wins, pointer }),
+        }
     }
 
     fn grab(&mut self, r: Rect) -> Result<Image> {
@@ -950,7 +1019,7 @@ impl Backend for Win {
     fn open(&mut self, role: Role, r: Rect) -> Result<WinId> {
         let ex = match role {
             Role::Overlay | Role::Menu | Role::Pin => WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-            Role::Panel => WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            Role::Panel | Role::Corner => WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             Role::Mark => WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
             Role::Window => WS_EX_APPWINDOW,
         };
@@ -959,7 +1028,7 @@ impl Backend for Win {
             let h = CreateWindowExW(ex, CLASS, w!("Jie"), WS_POPUP, r.x, r.y, r.w.max(1), r.h.max(1), None, None, Some(inst), None)?;
             let on: BOOL = true.into();
             let _ = DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, (&raw const on).cast(), 4);
-            if matches!(role, Role::Menu | Role::Panel | Role::Window) {
+            if matches!(role, Role::Menu | Role::Panel | Role::Window | Role::Corner) {
                 // Round corners with a shadow on Windows 11; older ones ignore it.
                 let round = DWMWCP_ROUND;
                 let _ = DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast(), 4);
@@ -986,6 +1055,7 @@ impl Backend for Win {
             unsafe {
                 let _ = DestroyWindow(hwnd(id));
             }
+            with(|s| s.closed = Some(Instant::now()));
         }
     }
 
@@ -1122,20 +1192,21 @@ impl Backend for Win {
                 // A picture file copied in Explorer.
                 let mut b = [0u16; 1024];
                 let n = DragQueryFileW(HDROP(h.0), 0, Some(&mut b)) as usize;
-                return decode_png(&std::fs::read(String::from_utf16_lossy(&b[..n]))?);
+                return crate::app::apart::open(Path::new(&String::from_utf16_lossy(&b[..n])));
             }
             decode_dib(&from_global(GetClipboardData(CF_DIB.0 as u32)?))
         })
         .ok()
     }
 
-    fn scroll(&mut self, at: Point, steps: i32) -> bool {
+    fn scroll(&mut self, at: Point, steps: i32, sideways: bool) -> bool {
         if cursor_pos() != at {
             self.warp(at);
         }
+        let (n, way) = if sideways { (120 * steps, MOUSEEVENTF_HWHEEL) } else { (-120 * steps, MOUSEEVENTF_WHEEL) };
         let i = INPUT {
             r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 { mi: MOUSEINPUT { mouseData: (-120 * steps) as u32, dwFlags: MOUSEEVENTF_WHEEL, ..Default::default() } },
+            Anonymous: INPUT_0 { mi: MOUSEINPUT { mouseData: n as u32, dwFlags: way, ..Default::default() } },
         };
         unsafe { SendInput(&[i], size_of::<INPUT>() as i32) == 1 }
     }
@@ -1149,17 +1220,20 @@ impl Backend for Win {
         let name = wide(&suggested.file_name()?.to_string_lossy());
         file[..name.len()].copy_from_slice(&name);
         let dir = suggested.ancestors().skip(1).find(|d| d.is_dir()).map(|d| wide(&d.to_string_lossy())).unwrap_or_else(|| vec![0]);
-        let jpeg = suggested.extension().is_some_and(|e| e == "jpg");
-        let (kinds, ext) = (wide("PNG\0*.png\0JPEG\0*.jpg;*.jpeg\0"), if jpeg { w!("jpg") } else { w!("png") });
+        let now = suggested.extension().and_then(|e| Format::from_ext(&e.to_string_lossy())).unwrap_or_default();
+        // What only some systems can write is offered when it is the chosen one.
+        let all: Vec<Format> = FORMATS.into_iter().filter(|f| !f.is_borrowed() || *f == now).collect();
+        let kinds: String = all.iter().map(|f| format!("{}\0*.{}\0", f.name(), f.ext())).collect();
+        let (kinds, ext) = (wide(&kinds), wide(now.ext()));
         let mut o = Dialogs::OPENFILENAMEW {
             lStructSize: size_of::<Dialogs::OPENFILENAMEW>() as u32,
             hwndOwner: self.helper,
             lpstrFilter: PCWSTR(kinds.as_ptr()),
-            nFilterIndex: if jpeg { 2 } else { 1 },
+            nFilterIndex: all.iter().position(|f| *f == now).unwrap_or(0) as u32 + 1,
             lpstrFile: PWSTR(file.as_mut_ptr()),
             nMaxFile: file.len() as u32,
             lpstrInitialDir: PCWSTR(dir.as_ptr()),
-            lpstrDefExt: ext,
+            lpstrDefExt: PCWSTR(ext.as_ptr()),
             Flags: Dialogs::OFN_OVERWRITEPROMPT | Dialogs::OFN_EXPLORER | Dialogs::OFN_NOCHANGEDIR,
             ..Default::default()
         };
@@ -1183,15 +1257,51 @@ impl Backend for Win {
             }
             self.centre_helper();
             d.Show(Some(self.helper)).ok()?;
-            let p = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-            let s = p.to_string().ok();
-            CoTaskMemFree(Some(p.0.cast()));
-            s.map(PathBuf::from)
+            path_of(&d.GetResult().ok()?)
+        }
+    }
+
+    fn ask_picture(&mut self) -> Option<PathBuf> {
+        unsafe {
+            let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            let name = wide(tr("图片", "Pictures"));
+            let kinds = w!("*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.heic;*.heif;*.avif;*.ico;*.jxr");
+            let all = Common::COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: kinds };
+            d.SetFileTypes(&[all]).ok()?;
+            self.centre_helper();
+            d.Show(Some(self.helper)).ok()?;
+            path_of(&d.GetResult().ok()?)
         }
     }
 
     fn open_link(&mut self, url: &str) {
         unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL) };
+    }
+
+    fn open_file(&mut self, f: &Path) {
+        unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(f.as_os_str()), None, None, SW_SHOWNORMAL) };
+    }
+
+    fn drag_out(&mut self, id: WinId, f: &Path, _: &Image) -> bool {
+        files::drag(hwnd(id), f).unwrap_or(false)
+    }
+
+    fn share(&mut self, id: WinId, f: &Path) {
+        if files::share(hwnd(id), f).is_err() {
+            self.open_file(f.parent().unwrap_or(f));
+        }
+    }
+
+    fn wallpaper(&mut self) -> Option<PathBuf> {
+        files::wallpaper()
+    }
+
+    fn print_key(&mut self, on: bool) -> Result<()> {
+        files::print_key(on)
+    }
+
+    fn file_menu(&mut self, on: bool) -> Result<()> {
+        files::file_menu(on)
     }
 
     fn hotkeys(&mut self, keys: &[(u32, Hotkey)]) -> Vec<u32> {

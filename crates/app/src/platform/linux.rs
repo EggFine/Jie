@@ -371,7 +371,9 @@ fn parse_tsv(tsv: &str, k: i32) -> Vec<Row> {
             continue;
         }
         let n = |i: usize| c[i].parse::<i32>().unwrap_or(0);
-        if c[10].parse::<f32>().unwrap_or(0.0) < 30.0 {
+        // Dirt is short. A long word it is not sure of is a number or a key.
+        let solid = c[11].chars().filter(|c| c.is_alphanumeric()).count();
+        if c[10].parse::<f32>().unwrap_or(0.0) < 30.0 && solid < 4 {
             continue;
         }
         let key = (n(2), n(3), n(4));

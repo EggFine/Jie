@@ -13,7 +13,6 @@ use crate::store::{self, About};
 use apart::Said;
 use corner::Corner;
 use jie_core::canvas::Canvas;
-use jie_core::codec::{Effort, encode_png};
 use jie_core::config::{Choice, Config, Hotkey, JOBS, Job};
 use jie_core::editor::{Editor, Reading, hex, is_link};
 use jie_core::formats::Format;
@@ -161,6 +160,8 @@ enum Found {
     Small(u64, Option<Image>),
     /// The history has changed.
     Kept,
+    /// What the system writes besides the formats of our own.
+    Formats(Vec<Format>),
 }
 
 /// What a command line asks for.
@@ -217,6 +218,12 @@ pub struct App {
     quitting: bool,
 }
 
+/// Which window a screenshot shows.
+fn about(e: &Editor) -> About {
+    let (app, title) = e.subject().map(|w| (crate::platform::app_name(&w.app), w.title.clone())).unwrap_or_default();
+    About { app, title, scale: e.scale() }
+}
+
 impl App {
     pub fn new(config: Config, fonts: Fonts, resident: bool) -> App {
         App {
@@ -257,6 +264,7 @@ impl App {
             self.spawn(move || {
                 store::sweep();
                 history::prune_now(&c);
+                apart::offer_tasks();
             });
         }
     }
@@ -647,9 +655,7 @@ impl App {
         let s = self.session.as_mut()?;
         let e = &s.editor;
         if e.origin().is_none() {
-            let w = e.subject();
-            let of = |f: fn(&jie_core::input::WinInfo) -> &String| w.map_or(String::new(), |w| f(w).clone());
-            s.about = About { app: of(|w| &w.app), title: of(|w| &w.title), scale: e.scale() };
+            s.about = about(e);
         }
         let about = s.about.clone();
         let pic = e.render();
@@ -734,13 +740,7 @@ impl App {
                 self.pin(b, d.pic, (!board).then_some(at));
             }
             Action::Scroll => {
-                let area = s.editor.selection();
-                let w = s.editor.subject();
-                let about = About {
-                    app: w.map_or(String::new(), |w| w.app.clone()),
-                    title: w.map_or(String::new(), |w| w.title.clone()),
-                    scale: s.editor.scale(),
-                };
+                let (area, about) = (s.editor.selection(), about(&s.editor));
                 self.close_session(b);
                 self.begin_scroll(b, area, about);
             }
@@ -970,6 +970,7 @@ impl App {
                 }
                 Found::Small(id, img) => self.small_ready(b, id, img),
                 Found::Kept => self.refill_gallery(b),
+                Found::Formats(v) => self.formats_known(b, v),
             }
         }
     }

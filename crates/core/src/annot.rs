@@ -654,6 +654,9 @@ impl Annot {
         if let Some((a, b)) = self.span_mut() {
             mv(a);
             mv(b);
+            if let Kind::Glass { at, .. } = &mut self.kind {
+                mv(at);
+            }
         } else {
             match &mut self.kind {
                 Kind::Text { at, .. } => mv(at),
