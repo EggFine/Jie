@@ -22,6 +22,8 @@ echo "== what the Mac plays"
 (sleep 1; for i in 1 2 3; do afplay /System/Library/Sounds/Ping.aiff; done) & (sleep 4; echo stop) | "$J" --apart zh take "60 60 640 360" 30 -ps three.mp4 > out.txt 2> err.txt; grep -o 'system=[0-9]*' out.txt | sort | uniq -c | head; tail -1 out.txt; head -5 err.txt; ls -l three.mp4
 echo "== the microphone"
 (sleep 2; echo stop) | "$J" --apart zh take "0 0 0 0" 30 -m four.m4a > out.txt 2> err.txt; tail -2 out.txt; head -5 err.txt
+echo "== the camera"
+sleep 5 | "$J" --apart zh lens 200 0 1 1 | head -c 200; echo
 echo "== the whole screen, kept for later, then cut off"
 (sleep 6; echo "save 3 five.mp4"; sleep 1; echo drop) | "$J" --apart zh take "0 0 1024 768" 30 -p never.mp4 60 > out.txt 2> err.txt & P=$!; sleep 4; R=$(pgrep -f 'apart zh take 0 0 1024'); ps -o %cpu=,rss= -p $R; footprint $R 2>/dev/null | grep phys_footprint: ; wait $P; grep -v '^at' out.txt; head -5 err.txt; ls -l five.mp4 never.mp4
 echo "== left out"

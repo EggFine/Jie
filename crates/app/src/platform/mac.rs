@@ -36,6 +36,8 @@ use std::time::{Duration, Instant};
 pub mod files;
 #[path = "mac_film.rs"]
 pub mod film;
+#[path = "mac_lens.rs"]
+mod lens;
 
 // ---- what the system prefers ------------------------------------------------------
 

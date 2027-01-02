@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 // ---- parts of the system that only recording needs ----------------------------------------
 
-unsafe fn part(lib: &CStr, name: &CStr) -> Result<*mut c_void> {
+pub(super) unsafe fn part(lib: &CStr, name: &CStr) -> Result<*mut c_void> {
     let l = unsafe { libc::dlopen(lib.as_ptr(), libc::RTLD_NOW) };
     let p = if l.is_null() { null_mut() } else { unsafe { libc::dlsym(l, name.as_ptr()) } };
     if p.is_null() { Err(format!("macOS lacks {}", name.to_string_lossy()).into()) } else { Ok(p) }
@@ -323,10 +323,10 @@ pub fn pack((w, h): (usize, usize), fps: u32, hevc: bool, rate: Rate) -> Result<
 
 // ---- pictures as the system holds them -------------------------------------------------------
 
-const PIXELS: &CStr = c"/System/Library/Frameworks/CoreVideo.framework/CoreVideo";
+pub(super) const PIXELS: &CStr = c"/System/Library/Frameworks/CoreVideo.framework/CoreVideo";
 const MEDIA: &CStr = c"/System/Library/Frameworks/CoreMedia.framework/CoreMedia";
 
-type Lock = unsafe extern "C" fn(*const CFType, u64) -> i32;
+pub(super) type Lock = unsafe extern "C" fn(*const CFType, u64) -> i32;
 type Part<T> = unsafe extern "C" fn(*const CFType, usize) -> T;
 
 /// Brightness and colour of a picture, each with the length of its rows, in memory for a
@@ -703,6 +703,8 @@ unsafe extern "C" fn feed_packet(_: *mut c_void, n: *mut u32, to: *mut Buffers, 
         0
     }
 }
+
+pub use super::lens::lens;
 
 pub fn play() -> Result<Box<dyn Play>> {
     unsafe {

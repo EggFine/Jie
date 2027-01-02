@@ -2,7 +2,7 @@
 //! PipeWire, and encoders of our own, because systems come without.
 
 use super::on_wayland;
-use crate::platform::{Hands, Result, Spec, ffmpeg, wayland, x11};
+use crate::platform::{Hands, Lens, Result, Spec, ffmpeg, v4l, wayland, x11};
 use jie_core::geom::Rect;
 use jie_film::cut::{Pack, Play, Rate, Show, SoftPack, SoftShow, Speaker};
 use jie_film::h264::Encoder;
@@ -91,6 +91,10 @@ pub fn pack((w, h): (usize, usize), fps: u32, hevc: bool, rate: Rate) -> Result<
         return Err(jie_core::ui::tr("要先装 ffmpeg", "Install ffmpeg first").into());
     }
     ffmpeg::pack((w, h), fps, rate)
+}
+
+pub fn lens() -> Result<Box<dyn Lens>> {
+    v4l::lens()
 }
 
 pub fn play() -> Result<Box<dyn Play>> {

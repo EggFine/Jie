@@ -2,9 +2,10 @@
 //! through it.
 
 use crate::annot::{Annot, Kind, Scene, Stroke, fp};
-use crate::canvas::{Canvas, mix, with_alpha};
+use crate::canvas::{Canvas, Mask, Path, mix, with_alpha};
 use crate::config::Hotkey;
 use crate::geom::{Point, Rect, rect};
+use crate::image::Image;
 use crate::input::{Button, Input, Key};
 use crate::text::Fonts;
 use crate::ui::{Icon, icon, theme, tr};
@@ -27,6 +28,90 @@ pub struct Film {
     /// Seconds that are always kept, so that they can be saved after something has
     /// happened; 0 for none.
     pub last: u8,
+    pub bubble: Bubble,
+}
+
+/// The small window with the camera.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Bubble {
+    /// Its side, before the scale of the screen.
+    pub side: u16,
+    pub square: bool,
+    /// Turned round, as people know themselves from mirrors.
+    pub mirror: bool,
+    /// Where it lies in the room that the area leaves it, in thousandths.
+    pub at: (u16, u16),
+}
+
+impl Default for Bubble {
+    fn default() -> Bubble {
+        Bubble { side: 180, square: false, mirror: true, at: (25, 965) }
+    }
+}
+
+impl Bubble {
+    pub fn rect(&self, area: Rect, scale: f32) -> Rect {
+        let side = ((self.side as f32 * scale) as i32).min(area.w).min(area.h);
+        let way = |free: i32, k: u16| (free as i64 * k as i64 / 1000) as i32;
+        rect(area.x + way(area.w - side, self.at.0), area.y + way(area.h - side, self.at.1), side, side)
+    }
+
+    /// Remember that it lies here now.
+    pub fn moved(&mut self, r: Rect, area: Rect) {
+        let part = |x: i32, free: i32| if free < 1 { 0 } else { (x.clamp(0, free) as i64 * 1000 / free as i64) as u16 };
+        self.at = (part(r.x - area.x, area.w - r.w), part(r.y - area.y, area.h - r.h));
+    }
+
+    fn from_word(s: &str) -> Option<Bubble> {
+        let n: Vec<u16> = s.split(',').map_while(|n| n.parse().ok()).collect();
+        let [side, square, mirror, x, y] = n[..] else { return None };
+        Some(Bubble { side: side.clamp(SIDES.0, SIDES.1), square: square == 1, mirror: mirror == 1, at: (x.min(1000), y.min(1000)) })
+    }
+}
+
+/// How small and how large the camera's window can be.
+pub const SIDES: (u16, u16) = (80, 480);
+
+/// The shape of the camera's window: a white edge, and the picture inside it.
+pub struct Glass {
+    edge: Image,
+    hole: Mask,
+}
+
+impl Glass {
+    pub fn new(side: i32, square: bool, scale: f32) -> Glass {
+        let s = side as f32;
+        let (round, w) = (if square { 18.0 * scale } else { s / 2.0 }, 3.0 * scale);
+        let mut edge = Image::new(side, side);
+        Canvas::on(&mut edge, Point::default()).fill_rrect(rect(0, 0, side, side), round, 0xFFFF_FFFF);
+        let mut p = Path::new();
+        p.rrect(w, w, s - w, s - w, round - w, false);
+        Glass { edge, hole: p.to_mask() }
+    }
+
+    /// The middle of a picture of the camera behind it.
+    pub fn show(&self, pic: &Image, mirror: bool) -> Image {
+        let n = pic.w.min(pic.h);
+        let side = self.edge.w;
+        let mut pic = pic.crop(rect((pic.w - n) / 2, (pic.h - n) / 2, n, n)).resized(side, side);
+        if mirror {
+            pic = pic.flip_h();
+        }
+        let mut out = self.edge.clone();
+        let b = self.hole.r;
+        for y in b.y.max(0)..b.bottom().min(side) {
+            let from = pic.row(y);
+            for (x, a) in self.hole.row(y).iter().enumerate() {
+                let x = b.x as usize + x;
+                if *a > 0
+                    && let (Some(d), Some(s)) = (out.row_mut(y).get_mut(x), from.get(x))
+                {
+                    *d = mix(*d, *s | 0xFF00_0000, *a as u32);
+                }
+            }
+        }
+        out
+    }
 }
 
 pub const SPEEDS: [u8; 4] = [15, 30, 60, 24];
@@ -34,7 +119,19 @@ pub const LASTS: [u8; 4] = [0, 15, 30, 60];
 
 impl Default for Film {
     fn default() -> Film {
-        Film { fps: 30, pointer: true, system: true, mic: false, camera: false, clicks: true, keys: false, hevc: false, count: 3, last: 0 }
+        Film {
+            fps: 30,
+            pointer: true,
+            system: true,
+            mic: false,
+            camera: false,
+            clicks: true,
+            keys: false,
+            hevc: false,
+            count: 3,
+            last: 0,
+            bubble: Bubble::default(),
+        }
     }
 }
 
@@ -53,12 +150,13 @@ impl Film {
 
     pub fn to_line(&self) -> String {
         let on: String = self.clone().flags().iter().filter(|f| *f.1).map(|f| f.0).collect();
-        format!("{} {} {} -{on}", self.fps, self.count, self.last)
+        let b = self.bubble;
+        format!("{} {} {} -{on} {},{},{},{},{}", self.fps, self.count, self.last, b.side, b.square as u8, b.mirror as u8, b.at.0, b.at.1)
     }
 
     pub fn from_line(s: &str) -> Option<Film> {
         let v: Vec<&str> = s.split_whitespace().collect();
-        let [fps, count, last, on] = v[..] else { return None };
+        let [fps, count, last, on, ref more @ ..] = v[..] else { return None };
         let mut f = Film::default();
         f.fps = fps.parse().ok().filter(|f| SPEEDS.contains(f))?;
         f.count = count.parse().ok().filter(|c| *c <= 10)?;
@@ -66,6 +164,7 @@ impl Film {
         for (c, b) in f.flags() {
             *b = on.contains(c);
         }
+        f.bubble = more.first().and_then(|b| Bubble::from_word(b)).unwrap_or_default();
         Some(f)
     }
 }
@@ -507,8 +606,27 @@ mod tests {
     #[test]
     fn remembered() {
         let f = Film { fps: 60, mic: true, clicks: false, last: 30, ..Film::default() };
-        assert_eq!(Film::from_line(&f.to_line()), Some(f));
+        assert_eq!(Film::from_line(&f.to_line()), Some(f.clone()));
         assert_eq!(Film::from_line("99 3 0 -p"), None);
+        assert_eq!(Film::from_line("30 3 0 -psc"), Some(Film::default()));
+        let mut b = Bubble { side: 200, square: true, mirror: false, at: (0, 1000) };
+        let (area, r) = (rect(100, 50, 800, 600), rect(300, 90, 400, 400));
+        assert_eq!(b.rect(area, 2.0), rect(100, 250, 400, 400));
+        b.moved(r, area);
+        assert_eq!(b.rect(area, 2.0), r);
+        let f = Film { bubble: b, ..f };
+        assert_eq!(Film::from_line(&f.to_line()), Some(f));
         assert_eq!((clock(3_723_000).as_str(), clock(61_000).as_str()), ("1:02:03", "01:01"));
+    }
+
+    #[test]
+    fn camera_behind_glass() {
+        let mut pic = Image::filled(64, 48, 0xFF00_00FF);
+        (0..48).for_each(|y| pic.row_mut(y)[..32].fill(0xFFFF_0000));
+        let round = Glass::new(100, false, 1.0);
+        let a = round.show(&pic, false);
+        assert_eq!((a.get(0, 0), a.get(1, 50), a.get(30, 50), a.get(70, 50)), (0, 0xFFFF_FFFF, 0xFFFF_0000, 0xFF00_00FF));
+        assert_eq!(round.show(&pic, true).get(30, 50), 0xFF00_00FF);
+        assert_eq!(Glass::new(100, true, 1.0).show(&pic, false).get(8, 8), 0xFFFF_0000);
     }
 }

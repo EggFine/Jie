@@ -2,6 +2,7 @@
 //! pins and files. Knows nothing about any particular desktop.
 
 pub mod apart;
+mod camera;
 mod corner;
 mod cutter;
 mod cutting;
@@ -15,6 +16,7 @@ mod windows;
 use crate::platform::{Backend, Event, Result, Role, Skip, WinId};
 use crate::store::{self, About};
 use apart::Said;
+use camera::{Camera, LensNews};
 use corner::Corner;
 use cutter::{CutNews, Cutting};
 use film::{Filming, Replay};
@@ -34,6 +36,7 @@ use jie_core::stitch::{Step, Stitcher};
 use jie_core::text::Fonts;
 use jie_core::ui::{self, ACCENT, Icon, tr};
 use jie_core::{secrets, words};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -173,6 +176,7 @@ enum Found {
     /// A line from the process that records, or from the one that watches the hands; with
     /// the number of the recording.
     Film(u32, String),
+    Lens(u32, LensNews),
     /// From the processes behind the cutting window.
     Cut(u32, CutNews),
     /// What the system writes besides the formats of our own.
@@ -683,6 +687,9 @@ impl App {
             if f.board_win() == Some(w) {
                 return self.board_input(b, i);
             }
+            if f.camera.as_ref().is_some_and(|c| c.win() == Some(w)) {
+                return self.camera_input(b, i);
+            }
         }
         if let Some(n) = self.pins.iter().position(|p| p.win == w) {
             return self.pin_input(b, n, i);
@@ -1041,6 +1048,7 @@ impl App {
                 Found::Kept => self.refill_gallery(b),
                 Found::Film(n, line) => self.film_news(b, n, &line),
                 Found::Cut(n, news) => self.cut_news(b, n, news),
+                Found::Lens(n, news) => self.lens_news(b, n, news),
                 Found::Formats(v) => self.formats_known(b, v),
             }
         }

@@ -26,6 +26,8 @@ pub mod mac;
 #[cfg(target_os = "linux")]
 mod tray;
 #[cfg(target_os = "linux")]
+mod v4l;
+#[cfg(target_os = "linux")]
 mod wayland;
 #[cfg(windows)]
 pub mod win;
@@ -140,6 +142,12 @@ pub trait Hands {
     fn secret(&mut self) -> Option<bool> {
         None
     }
+}
+
+/// A camera that is on.
+pub trait Lens {
+    /// Wait for its next picture.
+    fn look(&mut self) -> Result<Image>;
 }
 
 /// The screen at one moment.

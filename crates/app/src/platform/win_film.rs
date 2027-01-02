@@ -32,9 +32,9 @@ use windows_core::{GUID, HRESULT, Interface, PCSTR};
 
 // ---- libraries that only recording needs --------------------------------------------------
 
-type Any = unsafe extern "system" fn() -> isize;
+pub(super) type Any = unsafe extern "system" fn() -> isize;
 
-fn part(lib: &str, name: &[u8]) -> Result<Any> {
+pub(super) fn part(lib: &str, name: &[u8]) -> Result<Any> {
     unsafe {
         let m = LoadLibraryW(&windows_core::HSTRING::from(lib))?;
         GetProcAddress(m, PCSTR(name.as_ptr())).ok_or_else(|| format!("{lib} lacks a part").into())
@@ -54,21 +54,21 @@ type List = unsafe extern "system" fn(
 
 /// The few functions of Media Foundation that are not methods.
 #[derive(Clone, Copy)]
-struct Mf {
+pub(super) struct Mf {
     kind: Make<IMFMediaType>,
     sample: Make<IMFSample>,
     buffer: MakeBuffer,
     list: List,
 }
 
-fn made<T>(f: impl FnOnce(*mut Option<T>) -> HRESULT) -> Result<T> {
+pub(super) fn made<T>(f: impl FnOnce(*mut Option<T>) -> HRESULT) -> Result<T> {
     let mut out = None;
     f(&mut out).ok()?;
     Ok(out.ok_or("nothing was made")?)
 }
 
 impl Mf {
-    fn start() -> Result<Mf> {
+    pub(super) fn start() -> Result<Mf> {
         let p = |n: &[u8]| part("mfplat.dll", n);
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -83,7 +83,7 @@ impl Mf {
         }
     }
 
-    fn kind(&self, major: GUID, sub: GUID) -> Result<IMFMediaType> {
+    pub(super) fn kind(&self, major: GUID, sub: GUID) -> Result<IMFMediaType> {
         unsafe {
             let t = made(|o| (self.kind)(o))?;
             t.SetGUID(&MF_MT_MAJOR_TYPE, &major)?;
@@ -772,6 +772,8 @@ pub fn press() -> Result<Box<dyn Press>> {
 struct Plain(Coder, i64);
 
 /// Back from AAC, two channels at 48000.
+pub use super::lens::lens;
+
 pub fn play() -> Result<Box<dyn Play>> {
     let mf = Mf::start()?;
     let flags = MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER;

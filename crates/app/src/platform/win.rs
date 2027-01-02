@@ -43,6 +43,8 @@ use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 pub mod files;
 #[path = "win_film.rs"]
 pub mod film;
+#[path = "win_lens.rs"]
+mod lens;
 
 const CLASS: PCWSTR = w!("JieWindow");
 const HELPER: PCWSTR = w!("JieHelper");

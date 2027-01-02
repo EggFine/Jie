@@ -37,6 +37,8 @@ Take '60 60 640 360' 60 '-p' 'two.mp4' '' @(2000, 'pause', 1000, 'go', 1000, 'st
 Take '60 60 640 360' 30 '-ph' 'three.mp4' '' @(2000, 'stop')
 "== what the computer plays, the microphone"
 Take '60 60 640 360' 30 '-ps' 'four.mp4' '' @(2000, 'stop'); Take '0 0 0 0' 30 '-m' 'five.m4a' '' @(2000, 'stop')
+"== the camera"
+(& $exe --apart zh lens 200 0 1 1 | Out-String).Trim()
 "== the whole screen, kept for later"
 Take '0 0 1024 768' 30 '-p' 'never.mp4' 60 @(5000, 'save 3 six.mp4', 1000, 'drop') { param($p) Wait-Ms 2000; $a = $p.TotalProcessorTime; Wait-Ms 2000; $p.Refresh(); "cpu $([int](($p.TotalProcessorTime - $a).TotalMilliseconds / 20))% memory $([int]($p.PrivateMemorySize64 / 1MB)) MB" }
 Get-ChildItem *.mp4 | ForEach-Object { "$($_.Name) $($_.Length)" }; Stop-Process $c -ErrorAction SilentlyContinue

@@ -715,12 +715,13 @@ mod tests {
                 for y in 20..h + 20 {
                     i.row_mut(y)[20..w as usize + 20].fill(c);
                 }
-                i.px[((20 * (w + 40)) + 20) as usize] = 0xFF00_0000 | (c & 0xFF_FFFF) / 3;
+                i.px[((20 * (w + 40)) + 20) as usize] = 0xFF00_0000 | ((c & 0xFF_FFFF) / 3);
                 i
             };
             Some(Frame::new(&with(0xFFFF_FFFF), with(0xFF00_0000), rect(20, 20, w, h)))
         };
-        let all: Vec<(&str, Cut, Dress, (u32, u32), f32)> = vec![
+        type Try<'a> = (&'static str, Cut, Dress<'a>, (u32, u32), f32);
+        let all: Vec<Try> = vec![
             ("same.mp4", whole.clone(), &plain, (320, 200), 4.0),
             ("short.mp4", Cut { from: 1030, to: 2500, ..whole.clone() }, &plain, (320, 200), 1.47),
             ("part.mp4", Cut { crop: Some(rect(20, 40, 101, 80)), ..whole.clone() }, &plain, (100, 80), 4.0),

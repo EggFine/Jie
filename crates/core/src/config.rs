@@ -184,6 +184,7 @@ pub struct Config {
     pub film: Film,
     pub last_area: Option<Rect>,
     pub seen_help: bool,
+    pub seen_camera: bool,
     pub guided: bool,
 }
 
@@ -222,6 +223,7 @@ impl Default for Config {
             film: Film::default(),
             last_area: None,
             seen_help: false,
+            seen_camera: false,
             guided: false,
         }
     }
@@ -318,6 +320,7 @@ impl Config {
                 }
                 "film" => c.film = Film::from_line(v).unwrap_or_default(),
                 "seen_help" => c.seen_help = v == "yes",
+                "seen_camera" => c.seen_camera = v == "yes",
                 "last_area" => {
                     let n: Vec<i32> = v.split(' ').filter_map(|x| x.parse().ok()).collect();
                     if let [x, y, w, h] = n[..] {
@@ -369,6 +372,7 @@ impl Config {
         s += &format!("tools = {}\n", self.prefs.to_line());
         s += &format!("film = {}\n", self.film.to_line());
         s += &format!("seen_help = {}\n", yes(self.seen_help));
+        s += &format!("seen_camera = {}\n", yes(self.seen_camera));
         if let Some(r) = self.last_area {
             s += &format!("last_area = {} {} {} {}\n", r.x, r.y, r.w, r.h);
         }

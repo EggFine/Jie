@@ -238,7 +238,9 @@ mod tests {
 
     #[test]
     fn faster_but_not_higher() {
-        let tone = |n: usize| -> Vec<i16> { (0..n).flat_map(|i| [((i as f32 * 440.0 * 6.2832 / RATE as f32).sin() * 9000.0) as i16; 2]).collect() };
+        let tone = |n: usize| -> Vec<i16> {
+            (0..n).flat_map(|i| [((i as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin() * 9000.0) as i16; 2]).collect()
+        };
         let crossings = |s: &[i16]| s.chunks(2).map(|c| c[0]).collect::<Vec<_>>().windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count();
         for speed in [50, 150, 200, 400] {
             let (mut s, mut out) = (Stretch::new(speed), Vec::new());

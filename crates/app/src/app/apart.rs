@@ -58,7 +58,7 @@ pub fn start(args: &[&str]) -> Result<Child> {
 }
 
 /// A picture as it goes from one process to the other.
-fn send(img: &Image, to: &mut impl Write) -> std::io::Result<()> {
+pub(super) fn send(img: &Image, to: &mut impl Write) -> std::io::Result<()> {
     to.write_all(&img.w.to_le_bytes())?;
     to.write_all(&img.h.to_le_bytes())?;
     for part in img.px.chunks(16384) {
@@ -68,7 +68,7 @@ fn send(img: &Image, to: &mut impl Write) -> std::io::Result<()> {
     Ok(())
 }
 
-fn take(from: &mut impl Read) -> Result<Image> {
+pub(super) fn take(from: &mut impl Read) -> Result<Image> {
     let mut head = [0u8; 8];
     from.read_exact(&mut head)?;
     let n = |i: usize| i32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
@@ -203,6 +203,7 @@ pub fn serve(args: &[String]) {
             }
             ["take", ref rest @ ..] => super::take::serve(rest)?,
             ["hands"] => super::take::watch_hands()?,
+            ["lens", ref look @ ..] => super::camera::serve(look)?,
             ["cut", f] => super::cutting::serve(f)?,
             ["make", f, new, ref order @ ..] => super::cutting::make(f, new, order)?,
             ["outs"] => {

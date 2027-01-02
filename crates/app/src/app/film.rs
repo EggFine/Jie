@@ -14,13 +14,13 @@ const TICK: u32 = 33;
 pub struct Filming {
     /// Messages of an earlier recorder carry another one.
     number: u32,
-    area: Rect,
+    pub area: Rect,
     about: About,
     /// The window that is recorded, and where the area begins in it.
     window: Option<(u64, Point)>,
     marks: Vec<WinId>,
     bar: Option<(WinId, Rect)>,
-    view: Bar,
+    pub view: Bar,
     recorder: Option<(Child, ChildStdin)>,
     hands: Option<Child>,
     file: PathBuf,
@@ -31,6 +31,7 @@ pub struct Filming {
     ring: Option<Ring>,
     keys: Option<(WinId, Instant)>,
     board: Option<(WinId, Sketch)>,
+    pub camera: Option<Camera>,
 }
 
 struct Ring {
@@ -108,6 +109,7 @@ impl App {
             ring: None,
             keys: None,
             board: None,
+            camera: None,
         };
         for r in strips(area, (3.0 * scale) as i32) {
             if let Ok(id) = b.open(Role::Mark, r) {
@@ -118,11 +120,14 @@ impl App {
         }
         self.filming = Some(f);
         self.show_bar(b);
+        if self.config.film.camera {
+            self.open_camera(b);
+        }
         b.after(TICK, T_FILM);
     }
 
     /// Open the bar where it belongs, or put it there if it is open.
-    fn show_bar(&mut self, b: &mut dyn Backend) {
+    pub(super) fn show_bar(&mut self, b: &mut dyn Backend) {
         let Some(f) = &mut self.filming else { return };
         let (w, h) = f.view.size();
         let (screen, scale) = b.screen_at(f.area.center());
@@ -242,6 +247,9 @@ impl App {
                 store::save(&self.config);
             }
             self.paint_bar(b);
+        }
+        if c == BarCmd::Camera {
+            if self.config.film.camera { self.open_camera(b) } else { self.close_camera(b) }
         }
     }
 
@@ -426,6 +434,7 @@ impl App {
 
     fn close_film(&mut self, b: &mut dyn Backend) {
         self.clear_air(b);
+        self.close_camera(b);
         let Some(f) = self.filming.take() else { return };
         f.marks.into_iter().chain(f.bar.map(|b| b.0)).for_each(|w| b.close(w));
         if let Some((mut child, to)) = f.recorder {
@@ -524,7 +533,11 @@ impl App {
         let room = film::ring_room(scale);
         let r = rect(at.x - room, at.y - room, room * 2, room * 2);
         if let Some(other) = new {
-            if f.view.drawing.is_some() || f.bar.is_some_and(|b| b.1.contains(at)) || !f.area.contains(at) {
+            if f.view.drawing.is_some()
+                || f.bar.is_some_and(|b| b.1.contains(at))
+                || f.camera.as_ref().is_some_and(|c| c.rect().contains(at))
+                || !f.area.contains(at)
+            {
                 return;
             }
             if let Some(old) = f.ring.take() {
@@ -667,6 +680,7 @@ impl App {
         for (w, r) in [f.count.map(|c| (c.0, c.1)), f.board.as_ref().map(|d| (d.0, f.area))].into_iter().flatten() {
             b.place(w, r);
         }
+        self.move_camera(b, d);
         self.order(&format!("to {} {}", to.x, to.y));
         self.show_bar(b);
     }
