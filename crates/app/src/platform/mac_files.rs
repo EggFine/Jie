@@ -88,6 +88,11 @@ pub fn wallpaper(mtm: MainThreadMarker) -> Option<PathBuf> {
 }
 
 /// Files that were copied in Finder.
+pub fn put_file(p: &NSPasteboard, f: &Path) -> bool {
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&f.display().to_string()));
+    url.absoluteString().is_some_and(|s| unsafe { p.setString_forType(&s, NSPasteboardTypeFileURL) })
+}
+
 pub fn copied_file(p: &NSPasteboard) -> Option<PathBuf> {
     let s = unsafe { p.stringForType(NSPasteboardTypeFileURL) }?;
     Some(PathBuf::from(NSURL::URLWithString(&s)?.path()?.to_string()))

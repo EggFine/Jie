@@ -41,6 +41,10 @@ use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
 #[path = "win_files.rs"]
 pub mod files;
+#[path = "win_film.rs"]
+pub mod film;
+#[path = "win_lens.rs"]
+mod lens;
 
 const CLASS: PCWSTR = w!("JieWindow");
 const HELPER: PCWSTR = w!("JieHelper");
@@ -110,7 +114,7 @@ fn map_file(p: &Path) -> Option<&'static [u8]> {
     }
 }
 
-fn fonts() -> Fonts {
+pub fn fonts() -> Fonts {
     let dir = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
     let chinese = language() == "zh";
     let (latin, han) = ([("segoeui.ttf", 0), ("tahoma.ttf", 0)], [("msyh.ttc", 1), ("simhei.ttf", 0), ("simsun.ttc", 0)]);
@@ -212,6 +216,7 @@ struct State {
     wheel: f32,
     taskbar: u32,
     tray: bool,
+    filming: bool,
     /// The watch for clicks beside a menu is on.
     armed: bool,
     /// When a window was last taken away.
@@ -597,7 +602,11 @@ fn load_cursor(c: Cursor) -> Option<HCURSOR> {
 }
 
 fn icon(size: i32) -> Option<HICON> {
-    let img = jie_core::panels::logo_image(size);
+    icon_of(jie_core::panels::logo_image(size))
+}
+
+fn icon_of(img: Image) -> Option<HICON> {
+    let size = img.w;
     // Icons want straight colour, not premultiplied.
     let px: Vec<u32> = jie_core::codec::rgba(&img).as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes([c[2], c[1], c[0], c[3]])).collect();
     unsafe {
@@ -610,24 +619,56 @@ fn icon(size: i32) -> Option<HICON> {
     }
 }
 
-fn show_tray(h: HWND, on: bool) {
+/// The icon and what it says; `how` is whether it is put there or only changed.
+fn dress_tray(h: HWND, how: NOTIFY_ICON_MESSAGE, img: Option<Image>, tip: &str) {
     let mut d = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: h, uID: 1, ..Default::default() };
+    d.uFlags = NIF_TIP;
+    if how == NIM_ADD {
+        d.uFlags |= NIF_MESSAGE;
+        d.uCallbackMessage = WM_TRAY;
+    }
+    if let Some(i) = img.and_then(icon_of) {
+        d.uFlags |= NIF_ICON;
+        d.hIcon = i;
+    }
+    for (d, c) in d.szTip[..127].iter_mut().zip(tip.encode_utf16()) {
+        *d = c;
+    }
+    unsafe {
+        let _ = Shell_NotifyIconW(how, &d);
+        let _ = DestroyIcon(d.hIcon);
+    }
+}
+
+fn tray_size() -> i32 {
+    unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16)
+}
+
+fn show_tray(h: HWND, on: bool) {
+    let d = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: h, uID: 1, ..Default::default() };
     unsafe {
         if !on {
             let _ = Shell_NotifyIconW(NIM_DELETE, &d);
             return;
         }
-        d.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-        d.uCallbackMessage = WM_TRAY;
-        d.hIcon = icon(GetSystemMetrics(SM_CXSMICON).max(16)).unwrap_or_default();
-        let tip: Vec<u16> = tr("截 Jie，单击截图", "Jie, click for a screenshot").encode_utf16().collect();
-        d.szTip[..tip.len()].copy_from_slice(&tip);
-        let _ = Shell_NotifyIconW(NIM_ADD, &d);
-        let _ = DestroyIcon(d.hIcon);
     }
+    dress_tray(h, NIM_ADD, Some(jie_core::panels::logo_image(tray_size())), tr("截 Jie，单击截图", "Jie, click for a screenshot"));
 }
 
 // ---- running ------------------------------------------------------------------------
+
+/// While a program starts, Windows turns the pointer into a busy one until it asks for its
+/// first message. The second copy never would, and the busy pointer would be in the film.
+pub fn settled() {
+    unsafe {
+        let mut m = MSG::default();
+        // There is a place for messages only once somebody has looked.
+        let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE);
+        if PostThreadMessageW(GetCurrentThreadId(), WM_NULL, WPARAM(0), LPARAM(0)).is_ok() {
+            let _ = GetMessageW(&mut m, None, 0, 0);
+        }
+    }
+}
 
 pub fn send_to_running(args: &[String]) -> bool {
     unsafe {
@@ -773,6 +814,17 @@ pub fn app_name(path: &str) -> String {
     if path.is_empty() { String::new() } else { found().unwrap_or(stem) }
 }
 
+/// A window without the invisible edge that the system adds to it.
+fn frame_of(h: HWND) -> Rect {
+    let mut r = RECT::default();
+    unsafe {
+        if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut r).cast(), size_of::<RECT>() as u32).is_err() {
+            let _ = GetWindowRect(h, &mut r);
+        }
+    }
+    rect_of(r)
+}
+
 /// Visible windows, topmost first, without their invisible borders.
 fn windows() -> Vec<WinInfo> {
     unsafe extern "system" fn each(h: HWND, out: LPARAM) -> BOOL {
@@ -796,15 +848,11 @@ fn windows() -> Vec<WinInfo> {
             if matches!(String::from_utf16_lossy(&name[..n]).as_str(), "Progman" | "WorkerW") {
                 return true.into();
             }
-            let mut r = RECT::default();
-            if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut r).cast(), size_of::<RECT>() as u32).is_err() {
-                let _ = GetWindowRect(h, &mut r);
-            }
-            let r = rect_of(r);
+            let r = frame_of(h);
             if r.w >= 24 && r.h >= 16 {
                 let mut t = [0u16; 128];
                 let n = GetWindowTextW(h, &mut t).max(0) as usize;
-                out.push(WinInfo { rect: r, title: String::from_utf16_lossy(&t[..n]), app: program(pid) });
+                out.push(WinInfo { id: h.0 as u64, rect: r, title: String::from_utf16_lossy(&t[..n]), app: program(pid) });
             }
         }
         true.into()
@@ -887,6 +935,26 @@ impl Win {
     fn put(&self, id: WinId, areas: &[Rect]) {
         let h = hwnd(id);
         unsafe {
+            if let Some(ghost) = with(|s| s.wins.get(&id).filter(|w| w.role == Role::Ghost).map(|w| (w.r, w.surf.as_ref().map(|s| s.dc)))) {
+                let (r, Some(dc)) = ghost else { return };
+                let (at, size, from) = (POINT { x: r.x, y: r.y }, SIZE { cx: r.w, cy: r.h }, POINT::default());
+                let how = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+                let a = areas.iter().copied().reduce(|a, b| a.union(&b)).unwrap_or(r).intersect(&r).offset(-r.x, -r.y);
+                let dirty = RECT { left: a.x, top: a.y, right: a.right(), bottom: a.bottom() };
+                let all = UPDATELAYEREDWINDOWINFO {
+                    cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+                    pptDst: &at,
+                    psize: &size,
+                    hdcSrc: dc,
+                    pptSrc: &from,
+                    pblend: &how,
+                    dwFlags: ULW_ALPHA,
+                    prcDirty: &dirty,
+                    ..Default::default()
+                };
+                let _ = UpdateLayeredWindowIndirect(h, &all);
+                return;
+            }
             let dc = GetDC(Some(h));
             with(|s| {
                 let Some(w) = s.wins.get(&id) else { return };
@@ -1032,12 +1100,18 @@ impl Backend for Win {
         let ex = match role {
             Role::Overlay | Role::Menu | Role::Pin => WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             Role::Panel | Role::Corner => WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            Role::Mark => WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+            Role::Mark | Role::Ghost => WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
             Role::Window => WS_EX_APPWINDOW,
         };
         unsafe {
             let inst: HINSTANCE = GetModuleHandleW(None)?.into();
             let h = CreateWindowExW(ex, CLASS, w!("Jie"), WS_POPUP, r.x, r.y, r.w.max(1), r.h.max(1), None, None, Some(inst), None)?;
+            if role == Role::Ghost {
+                // Under the small windows that lead through a recording.
+                for (id, _) in with(|s| s.wins.iter().filter(|w| w.1.role == Role::Panel).map(|w| (*w.0, 0)).collect::<Vec<_>>()) {
+                    let _ = SetWindowPos(hwnd(id), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+            }
             let on: BOOL = true.into();
             let _ = DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, (&raw const on).cast(), 4);
             if matches!(role, Role::Menu | Role::Panel | Role::Window | Role::Corner) {
@@ -1161,6 +1235,19 @@ impl Backend for Win {
         }
     }
 
+    fn window(&mut self, id: u64) -> Option<Rect> {
+        let h = HWND(id as *mut _);
+        unsafe { (IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool()).then(|| frame_of(h)) }
+    }
+
+    fn leave_out(&mut self, id: WinId) -> bool {
+        if cfg!(debug_assertions) && std::env::var_os("JIE_SEEN").is_some() {
+            return true;
+        }
+        // Windows 10 has known this since 2004.
+        unsafe { SetWindowDisplayAffinity(hwnd(id), WDA_EXCLUDEFROMCAPTURE).is_ok() }
+    }
+
     fn warp(&mut self, p: Point) {
         unsafe {
             let _ = SetCursorPos(p.x, p.y);
@@ -1183,6 +1270,17 @@ impl Backend for Win {
         self.with_clipboard(|| unsafe {
             EmptyClipboard()?;
             SetClipboardData(CF_UNICODETEXT.0 as u32, Some(global(&d)?))?;
+            Ok(())
+        })
+    }
+
+    fn copy_file(&mut self, f: &Path) -> Result<()> {
+        // Where the names begin, a place, and that they are wide; then the name and two zeros.
+        let mut d: Vec<u8> = [20u32, 0, 0, 0, 1].iter().flat_map(|n| n.to_le_bytes()).collect();
+        d.extend(std::os::windows::ffi::OsStrExt::encode_wide(f.as_os_str()).chain([0, 0]).flat_map(u16::to_le_bytes));
+        self.with_clipboard(|| unsafe {
+            EmptyClipboard()?;
+            SetClipboardData(CF_HDROP.0 as u32, Some(global(&d)?))?;
             Ok(())
         })
     }
@@ -1341,6 +1439,18 @@ impl Backend for Win {
     fn tray(&mut self, on: bool) {
         with(|s| s.tray = on);
         show_tray(self.helper, on);
+    }
+
+    fn filming(&mut self, clock: Option<&str>, _: bool) {
+        let tip = match clock {
+            Some(c) => format!("{} {c}{}", tr("正在录屏", "Recording"), tr("，单击录完", ", click to finish")),
+            None => tr("截 Jie，单击截图", "Jie, click for a screenshot").into(),
+        };
+        let was = with(|s| std::mem::replace(&mut s.filming, clock.is_some()));
+        let size = tray_size();
+        let img =
+            (was != clock.is_some()).then(|| if clock.is_some() { jie_core::film::stop_image(size) } else { jie_core::panels::logo_image(size) });
+        dress_tray(self.helper, NIM_MODIFY, img, &tip);
     }
 
     fn autostart(&mut self, on: bool) -> Result<()> {

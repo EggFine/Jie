@@ -498,7 +498,7 @@ impl Editor {
             (if mac { "⌥" } else { "Alt" }, tr("拖动时按住，从中间拉开", "Held while dragging, from the centre")),
             ("C", tr("复制光标处的颜色，Shift 换写法", "Copy the colour; Shift changes its format")),
             ("M", tr("量尺，量两条边之间有多远", "Ruler, from edge to edge")),
-            ("O", tr("选完直接识别文字", "Read the text of what I choose")),
+            ("O", tr("选完直接识别文字，V 是录屏", "Read the text of what I choose; V records it")),
             ("R", tr("用上一次的区域", "Use the last area again")),
             ("F", tr("整个屏幕", "Whole screen")),
         ];

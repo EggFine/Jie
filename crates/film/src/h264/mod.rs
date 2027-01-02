@@ -717,7 +717,7 @@ impl Band<'_> {
             hadamard(&mut sums);
             let shift = 16 + qp / 6;
             for v in &mut sums {
-                let q = ((*v / 2).abs() * QUANT[qp % 6][0] + (1 << shift) / 3) >> shift;
+                let q = ((*v / 2).abs() * QUANT[qp % 6][0] + (1 << shift) / 2) >> shift;
                 *v = if *v < 0 { -q } else { q };
             }
             self.bits.ue(more + 1 + m as u32 + 4 * colour + if any { 12 } else { 0 });
@@ -852,7 +852,8 @@ impl Band<'_> {
             dc[c] = [a + b + d + e, a - b + d - e, a + b - d - e, a - b - d + e];
             let shift = 16 + qc / 6;
             for v in &mut dc[c] {
-                let q = (v.abs() * QUANT[qc % 6][0] + (1 << shift) / if intra { 3 } else { 6 }) >> shift;
+                // To the nearest, as white that is off by one is seen on large areas.
+                let q = (v.abs() * QUANT[qc % 6][0] + (1 << shift) / if intra { 2 } else { 3 }) >> shift;
                 *v = if *v < 0 { -q } else { q };
                 if q != 0 {
                     much = much.max(1);

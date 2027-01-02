@@ -4,7 +4,7 @@
 
 # Jie 截
 
-A small, fast screenshot tool for Windows, macOS and Linux
+A small, fast tool for screenshots and screen recordings on Windows, macOS and Linux
 
 [中文](README.md)
 
@@ -12,7 +12,7 @@ A small, fast screenshot tool for Windows, macOS and Linux
 
 </div>
 
-One file: 1.5 MB on Windows, 2.3 MB on Linux, 3 MB on a Mac with both chips inside. Nothing to install, no interface framework, never goes online. Pure Rust, and every pixel of the interface is its own.
+One file: 1.84 MB on Windows, 2.8 MB on Linux, 3.65 MB on a Mac with both chips inside. Nothing to install, no interface framework, never goes online. Pure Rust, and every pixel of the interface is its own.
 
 > It is brand new and few people have used it. It has run for real on all three systems; [what was tried where](#systems) is listed below.
 
@@ -26,6 +26,9 @@ One file: 1.5 MB on Windows, 2.3 MB on Linux, 3 MB on a Mac with both chips insi
 - **A small picture in the corner** for a few seconds: drag it into another program, copy, save, pin or share it, or click to go on drawing.
 - **Ruler**: M measures from one edge to the next.
 - **Long screenshots**: scroll yourself or let it scroll. Fixed headers and footers appear once, and it goes back by itself when the page moved too far.
+- **Recordings** of an area, a window that it follows, or the whole screen. What the computer plays and the microphone each get a track. A small camera window, rings at clicks, the keys you press, drawing on the screen while it records. Pause or begin anew; the bar itself is never in the picture.
+- **Cut right away**: trim, crop, change speed and loudness, add round corners and a backdrop, and save as MP4, MOV, GIF, WebP, APNG or sound only, under 10 or 25 MB if you like.
+- **Missed it?** Jie can keep the last 15 to 60 seconds in memory and write them to a file only when you ask.
 - **Pins**: float a picture above other windows; zoom, turn, mirror, fade, click through, or keep drawing on it.
 - **Reads text and QR codes** with the recogniser of Windows or macOS, or tesseract on Linux. Pictures stay on your computer.
 - **Colour picker**: C copies the colour under the magnifier, Shift changes the format.
@@ -38,15 +41,15 @@ Measured on one Linux machine at 1920 × 1080 on 2 January 2027; times are the m
 
 | | Program | Idle memory | Start to ready | Already running |
 |---|---|---|---|---|
-| **Jie** | **2.26 MB** | **5.4 MB** | **54 ms** | **31 ms** |
+| **Jie** | **2.8 MB** | **5.7 MB** | **54 ms** | **31 ms** |
 | Flameshot 12.1.0 | 3 MB plus 22 MB of Qt | 34 MB | 120 ms | 110 ms |
 | ksnip 1.10.1 | 2.9 MB plus Qt | 108 MB | 111 ms | 55 ms |
 
-The other two come from the system's package source and are not their newest versions. Jie for Windows is 1.5 MB and takes 11 MB while it waits; on a Mac 3 MB and 10 MB. Every change is measured and fails above a limit; see [docs/SIZE.md](docs/SIZE.md).
+The other two come from the system's package source and are not their newest versions. Jie for Windows is 1.84 MB and takes 11.5 MB while it waits; on a Mac 3.65 MB and 9.8 MB. Recording and cutting run in a second copy of the program that ends afterwards, so the waiting one stays small. Every change is measured and fails above a limit; see [docs/SIZE.md](docs/SIZE.md).
 
 ## What others do better
 
-Going by their own web pages on 1 January 2027, PixPin and ShareX record the screen, ShareX uploads by itself, and Snipaste groups pins and brings them back. Jie is brand new, few people have used it, and it does nothing special for HDR screens yet.
+Going by their own web pages on 1 January 2027, PixPin translates what it reads, ShareX uploads by itself, and Snipaste groups pins and brings them back. Jie is brand new, few people have used it, and it does nothing special for HDR screens yet.
 
 ## Use
 
@@ -54,10 +57,10 @@ Run `jie` and it waits in the tray. Ctrl+Shift+1 takes a screenshot, Ctrl+Shift+
 
 ## Systems
 
-- **Windows 10 and 11**: reads text with the system's own recogniser, in the languages installed there. Run for real on Windows Server 2025, the same generation as Windows 11. Not tried: reading Chinese (that machine had no Chinese), scaled high-resolution screens, several screens, input methods.
-- **macOS 12 and later**: asks for the Screen Recording permission once. Run for real on macOS 26. Not tried: older systems, Intel chips, Retina screens, several screens.
-- **Linux, X11**: install tesseract to read text.
-- **Linux, Wayland**: everything works on desktops such as Sway and Hyprland. GNOME and KDE hand out one picture at a time and do not let programs watch the screen, so there are no long screenshots there, and the desktop manages the shortcuts. Run for real on Sway only; the stricter desktops were tried with a stand-in service.
+- **Windows 10 and 11**: reads text with the system's own recogniser, in the languages installed there. Run for real on Windows Server 2025, the same generation as Windows 11. Recordings use the system's encoders; HEVC is offered where there is one. Not tried: reading Chinese (that machine had no Chinese), a real camera and microphone, encoders in graphics cards, scaled high-resolution screens, several screens, input methods.
+- **macOS 12 and later**: asks for the Screen Recording permission once. Recording needs 12.3, and 13 for what the Mac plays; microphone, camera and showing keys are asked for when you turn them on. Run for real on macOS 26. Not tried: older systems, Intel chips, Retina screens, several screens, a real camera.
+- **Linux, X11**: install tesseract to read text. Recording needs nothing else; with ffmpeg installed sound becomes AAC, which plays everywhere, and HEVC is offered. Without it sound is FLAC, which some players do not know.
+- **Linux, Wayland**: everything works on desktops such as Sway and Hyprland. GNOME and KDE hand out one picture at a time, so there are no long screenshots there, and the desktop manages the shortcuts; recording works, and the desktop asks once. Wayland does not tell programs where other windows are or which keys are pressed: a recording cannot follow a window, and showing clicks and keys needs your user in the `input` group. Desktops such as Sway do not say where the pointer is either, so there keys are shown but clicks have no rings. Run for real on Sway and GNOME; KDE was not tried.
 
 ## Build
 

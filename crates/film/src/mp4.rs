@@ -124,10 +124,7 @@ impl<W: Write + Seek> Writer<W> {
     /// Samples of a track come in the order they are decoded, which here is also the order
     /// they are shown.
     pub fn push(&mut self, s: Sample) -> Result<()> {
-        // A piece begins with a picture that needs no other.
-        let long = self.piece.iter().find(|p| p.track == s.track).is_some_and(|p| s.at > p.at + self.tracks[s.track].rate as u64);
-        let first = s.key && !self.tracks[s.track].is_sound() || self.tracks.iter().all(Track::is_sound);
-        if long && (first || self.piece.len() > 600) {
+        if self.piece.iter().find(|p| p.track == s.track).is_some_and(|p| s.at > p.at + self.tracks[s.track].rate as u64) {
             self.flush()?;
         }
         self.piece.push(s);
@@ -441,11 +438,12 @@ impl<W: Write + Seek> Writer<W> {
     }
 }
 
-/// How long the last sample lasts: as long as the one before it.
+/// How long the last sample lasts: as short as any, since pictures come only when something
+/// has changed.
 fn step(s: &[Seen], t: &Track) -> u64 {
     match s {
         [.., l] if t.codec == Codec::Pcm => (l.size / (t.size.0 * 2)) as u64,
-        [.., a, b] => b.at - a.at,
+        [_, _, ..] => s.windows(2).map(|w| w[1].at - w[0].at).min().unwrap_or(0),
         _ => usual(t),
     }
 }

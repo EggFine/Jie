@@ -55,7 +55,7 @@ fn play(seed: u64, fonts: &Rc<Fonts>) {
     } else {
         let a = Shot::new(picture(&mut d, 400, 360), pt(-400, 40), 1.0);
         let b = Shot::new(picture(&mut d, 640, 480), pt(0, 0), scale);
-        let win = WinInfo { rect: rect(50, 60, 300, 200), title: "a".into(), app: "A".into() };
+        let win = WinInfo { id: 1, rect: rect(50, 60, 300, 200), title: "a".into(), app: "A".into() };
         Editor::new(vec![a, b], vec![win], pt(100, 100), fonts.clone(), Default::default())
     };
     let window = |e: &Editor| match e.origin() {

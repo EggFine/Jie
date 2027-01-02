@@ -6,19 +6,33 @@ use jie_core::editor::Shot;
 use jie_core::formats::Format;
 use jie_core::geom::{Point, Rect};
 use jie_core::image::Image;
-use jie_core::input::{Cursor, Input, WinInfo};
+use jie_core::input::{Cursor, Input, Key, Mods, WinInfo};
 use jie_core::ui::tr;
 use jie_core::words::{Row, in_rows};
+use jie_film::cut::{Pack, Play, Rate, Show};
+use jie_film::make;
+use jie_film::mp4::Track;
+use jie_film::take::Press;
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
+mod beside;
+#[cfg(target_os = "linux")]
+mod cast;
+#[cfg(target_os = "linux")]
 mod dbus;
+#[cfg(target_os = "linux")]
+mod evdev;
+#[cfg(target_os = "linux")]
+mod ffmpeg;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod mac;
 #[cfg(target_os = "linux")]
 mod tray;
+#[cfg(target_os = "linux")]
+mod v4l;
 #[cfg(target_os = "linux")]
 mod wayland;
 #[cfg(windows)]
@@ -29,6 +43,45 @@ mod wire;
 mod x11;
 #[cfg(target_os = "linux")]
 mod xkb;
+
+#[cfg(target_os = "linux")]
+pub use linux::film;
+#[cfg(target_os = "macos")]
+pub use mac::film;
+#[cfg(windows)]
+pub use win::film;
+
+#[cfg(test)]
+mod film_tests;
+
+#[cfg(target_os = "linux")]
+pub use linux::fonts;
+#[cfg(target_os = "macos")]
+pub use mac::fonts;
+#[cfg(windows)]
+pub use win::fonts;
+
+/// What the system lends to those who cut films.
+pub struct Lent;
+
+impl make::Kit for Lent {
+    fn show(&self, t: &Track) -> Result<Box<dyn Show>> {
+        film::show(t)
+    }
+    fn pack(&self, size: (usize, usize), fps: u32, hevc: bool, rate: Rate) -> Result<Box<dyn Pack>> {
+        film::pack(size, fps, hevc, rate)
+    }
+    #[cfg(target_os = "macos")]
+    fn clear(&self, size: (usize, usize), fps: u32, rate: Rate) -> Result<Box<dyn Pack>> {
+        film::clear(size, fps, rate)
+    }
+    fn play(&self, _: &Track) -> Result<Box<dyn Play>> {
+        film::play()
+    }
+    fn press(&self) -> Result<Box<dyn Press>> {
+        film::press_known()
+    }
+}
 
 pub type Result<T> = jie_core::codec::Result<T>;
 pub type WinId = u32;
@@ -47,6 +100,9 @@ pub enum Role {
     Window,
     /// Coloured strip that lets clicks through.
     Mark,
+    /// See-through where nothing is painted, below the panels. Lets clicks through until
+    /// told not to.
+    Ghost,
     /// The finished picture in a corner: above others, without taking the keyboard. Where
     /// Jie may not choose the place, an ordinary small window.
     Corner,
@@ -59,6 +115,50 @@ pub struct Skip {
     pub icons: bool,
     /// Jie's own windows, pins above all.
     pub own: bool,
+}
+
+/// What to record.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Spec {
+    /// None for sound alone. Even numbers of pixels.
+    pub area: Option<Rect>,
+    pub fps: u32,
+    pub pointer: bool,
+    /// What the computer plays, and the microphone.
+    pub system: bool,
+    pub mic: bool,
+    /// The newer codec: smaller files, understood by fewer programs.
+    pub hevc: bool,
+    /// Windows that are left out, where the recorder has to do that.
+    pub without: Vec<u32>,
+}
+
+/// Mouse and keyboard as they are right now, in whatever program.
+#[derive(Default, Debug)]
+pub struct Held {
+    /// None where only the desktop knows; whoever records may hear it from there.
+    pub at: Option<Point>,
+    /// The main button, and any other.
+    pub main: bool,
+    pub other: bool,
+    pub mods: Mods,
+    pub meta: bool,
+    /// Keys that are down, without the modifiers.
+    pub keys: Vec<Key>,
+}
+
+pub trait Hands {
+    fn look(&mut self) -> Held;
+    /// Whether what is typed goes into a field for passwords. None where nobody can tell.
+    fn secret(&mut self) -> Option<bool> {
+        None
+    }
+}
+
+/// A camera that is on.
+pub trait Lens {
+    /// Wait for its next picture.
+    fn look(&mut self) -> Result<Image>;
 }
 
 /// The screen at one moment.
@@ -111,9 +211,19 @@ pub trait Backend {
         false
     }
     fn warp(&mut self, p: Point);
+    /// Where a window is by now that a capture listed, while it can be seen.
+    fn window(&mut self, _id: u64) -> Option<Rect> {
+        None
+    }
+    /// Keep a window of ours out of recordings. False where that cannot be.
+    fn leave_out(&mut self, _id: WinId) -> bool {
+        false
+    }
 
     fn copy_image(&mut self, img: &Image) -> Result<()>;
     fn copy_text(&mut self, s: &str) -> Result<()>;
+    /// A file, as file managers copy them.
+    fn copy_file(&mut self, f: &Path) -> Result<()>;
     fn paste_text(&mut self) -> Option<String>;
     fn paste_image(&mut self) -> Option<Image>;
 
@@ -158,6 +268,8 @@ pub trait Backend {
         false
     }
     fn tray(&mut self, on: bool);
+    /// Show in the tray for how long something is recorded; and whether the last while is kept.
+    fn filming(&mut self, clock: Option<&str>, keeps: bool);
     fn autostart(&mut self, on: bool) -> Result<()>;
     /// Take the Print Screen key from the system's own tool, where that needs a setting.
     fn print_key(&mut self, _on: bool) -> Result<()> {
@@ -179,6 +291,27 @@ pub trait Backend {
     /// Nothing is open any more: give unused memory back.
     fn rest(&mut self) {}
     fn quit(&mut self);
+}
+
+/// Free bytes on the disk that has this folder.
+pub fn room(folder: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    unsafe {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
+        let mut s: libc::statvfs = std::mem::zeroed();
+        // Their width differs from system to system.
+        #[allow(clippy::unnecessary_cast)]
+        (libc::statvfs(name.as_ptr(), &mut s) == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
+    }
+    #[cfg(windows)]
+    unsafe {
+        let name: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(folder.as_os_str()).chain([0]).collect();
+        let mut free = 0;
+        let name = windows::core::PCWSTR(name.as_ptr());
+        windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(name, Some(&mut free), None, None).ok()?;
+        Some(free)
+    }
 }
 
 /// Cut a tall picture where nothing is written, for recognisers with a size limit.

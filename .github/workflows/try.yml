@@ -1,9 +1,9 @@
 name: try on real machines
 on:
   push:
-    branches: [real-machines, batch-1]
+    branches: [real-machines, batch-1, batch-2]
 concurrency:
-  group: try
+  group: try-${{ github.ref_name }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -20,6 +20,14 @@ jobs:
           restore-keys: win-${{ hashFiles('Cargo.lock') }}
       - run: cargo build --release --config profile.release.debug-assertions=true
       - run: powershell -ExecutionPolicy Bypass -File ci/keep-windows.ps1
+        if: github.ref_name != 'batch-2'
+      - run: cargo test -p jie there_and_back -- --nocapture --test-threads=1
+        if: always() && github.ref_name == 'batch-2'
+        env: { JIE_OUT: "${{ github.workspace }}" }
+      - run: powershell -ExecutionPolicy Bypass -File ci/film-windows.ps1
+        if: always() && github.ref_name == 'batch-2'
+      - run: powershell -ExecutionPolicy Bypass -File ci/record-windows.ps1
+        if: always() && github.ref_name == 'batch-2'
       - run: powershell -ExecutionPolicy Bypass -File ci/try-windows.ps1
         if: always() && github.ref_name == 'real-machines'
   mac:
@@ -37,5 +45,27 @@ jobs:
       - run: cargo build --release --config profile.release.debug-assertions=true && packaging/mac-app.sh . target/release/jie
       - run: brew install cliclick
       - run: ci/keep-mac.sh
+        if: github.ref_name != 'batch-2'
+      - run: cargo test -p jie there_and_back -- --nocapture --test-threads=1
+        if: always() && github.ref_name == 'batch-2'
+        env: { JIE_OUT: "${{ github.workspace }}" }
+      - run: ci/film-mac.sh
+        if: always() && github.ref_name == 'batch-2'
+      - run: ci/record-mac.sh
+        if: always() && github.ref_name == 'batch-2'
       - run: ci/try-mac.sh
         if: always() && github.ref_name == 'real-machines'
+  # A camera that the kernel makes up, and one of our small windows in front of it.
+  linux-camera:
+    runs-on: ubuntu-24.04
+    if: github.ref_name == 'batch-2'
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: target
+          key: lin-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: lin-${{ hashFiles('Cargo.lock') }}
+      - run: cargo build --release
+      - run: ci/camera-linux.sh

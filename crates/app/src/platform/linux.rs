@@ -62,10 +62,10 @@ pub fn fonts() -> Fonts {
     Fonts::new(found.iter().filter_map(|(f, i)| Some((map_file(f)?, *i))))
 }
 
-pub fn pictures() -> Option<PathBuf> {
+pub fn user_folder(what: &str) -> Option<PathBuf> {
     let cfg = std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home().join(".config"), PathBuf::from);
     let text = std::fs::read_to_string(cfg.join("user-dirs.dirs")).ok()?;
-    let line = text.lines().find_map(|l| l.strip_prefix("XDG_PICTURES_DIR="))?.trim_matches('"');
+    let line = text.lines().find_map(|l| l.strip_prefix(&format!("XDG_{what}_DIR=")))?.trim_matches('"');
     Some(match line.strip_prefix("$HOME/") {
         Some(rest) => home().join(rest),
         None => PathBuf::from(line),
@@ -282,7 +282,7 @@ pub fn encode(img: &Image, f: Format) -> Result<Vec<u8>> {
 
 pub fn ask_picture() -> Option<PathBuf> {
     let title = tr("打开图片", "Open a picture");
-    let at = pictures().unwrap_or_else(home).display().to_string();
+    let at = user_folder("PICTURES").unwrap_or_else(home).display().to_string();
     let filter = "*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff *.heic *.avif";
     let z = vec!["--file-selection".into(), format!("--filename={at}/"), format!("--title={title}"), format!("--file-filter={title} | {filter}")];
     let k = vec!["--getopenfilename".into(), at, filter.into(), "--title".into(), title.into()];
@@ -460,14 +460,20 @@ extern "C" fn bye(_: libc::c_int) {
 }
 
 impl Hub {
-    pub fn new(listen: bool) -> Hub {
+    /// Without commands and signals: another one has those.
+    pub fn quiet() -> Hub {
         let mut p = [0; 2];
         unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) };
-        BYE.store(p[1], std::sync::atomic::Ordering::Relaxed);
+        let wake = unsafe { (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1])) };
+        Hub { wake, listener: None, timers: Vec::new(), queue: VecDeque::new(), quit: false, ended: false }
+    }
+
+    pub fn new(listen: bool) -> Hub {
+        let mut hub = Hub::quiet();
+        BYE.store(hub.wake.1.as_raw_fd(), std::sync::atomic::Ordering::Relaxed);
         for s in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
             unsafe { libc::signal(s, bye as *const () as libc::sighandler_t) };
         }
-        let wake = unsafe { (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1])) };
         let listener = listen.then(|| {
             let path = socket_path();
             // Nobody answered on it, or we would not be here.
@@ -476,7 +482,8 @@ impl Hub {
                 let _ = l.set_nonblocking(true);
             })
         });
-        Hub { wake, listener: listener.flatten(), timers: Vec::new(), queue: VecDeque::new(), quit: false, ended: false }
+        hub.listener = listener.flatten();
+        hub
     }
 
     /// No more commands from here on, and a signal ends the program at once.
@@ -599,7 +606,10 @@ pub fn run(ask: Ask, resident: bool) -> Result<()> {
     if on_wayland() { super::wayland::run(app, ask, listen) } else { super::x11::run(app, ask, listen) }
 }
 
-fn on_wayland() -> bool {
+#[path = "linux_film.rs"]
+pub mod film;
+
+pub fn on_wayland() -> bool {
     let set = |v: &str| std::env::var_os(v).is_some_and(|v| !v.is_empty());
     set("WAYLAND_DISPLAY") && !set("JIE_X11")
 }
@@ -611,6 +621,18 @@ fn on_wayland() -> bool {
 pub enum Clip {
     Png(Vec<u8>),
     Text(String),
+    /// A file's address, as `file://`.
+    File(String),
+}
+
+pub fn file_clip(f: &Path) -> Clip {
+    Clip::File(format!("file://{}", escape(&f.display().to_string())))
+}
+
+/// What a program gets that asks for a file by one of these names: one address to a line, or
+/// the same with the word that says it is to be copied, not moved.
+pub fn file_words(uri: &str, gnome: bool) -> Vec<u8> {
+    if gnome { format!("copy\n{uri}") } else { format!("{uri}\r\n") }.into_bytes()
 }
 
 /// Start a copy of Jie whose only job is to keep answering for the clipboard.
@@ -629,6 +651,7 @@ pub fn leave_clipboard(c: &Clip) {
     let (kind, data) = match c {
         Clip::Png(d) => (b'p', d.as_slice()),
         Clip::Text(t) => (b't', t.as_bytes()),
+        Clip::File(t) => (b'f', t.as_bytes()),
     };
     if let Some(mut i) = p.stdin.take() {
         let _ = i.write_all(&[kind]);
@@ -647,7 +670,12 @@ pub fn serve_clipboard() {
         return;
     }
     let body = d.split_off(1);
-    let clip = if d[0] == b'p' { Clip::Png(body) } else { Clip::Text(String::from_utf8_lossy(&body).into_owned()) };
+    let text = || String::from_utf8_lossy(&body).into_owned();
+    let clip = match d[0] {
+        b'p' => Clip::Png(body),
+        b'f' => Clip::File(text()),
+        _ => Clip::Text(text()),
+    };
     let ready = || {
         let _ = std::io::stdout().write_all(b"!");
         let _ = std::io::stdout().flush();

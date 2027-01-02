@@ -4,6 +4,7 @@
 use crate::platform::{self, Result, lacks_chinese, read_text};
 use jie_core::bars::read_bars;
 use jie_core::codec::{decode_png, read_qr};
+use jie_core::cutter::Out;
 use jie_core::formats::Format;
 use jie_core::geom::{Rect, rect};
 use jie_core::image::Image;
@@ -51,13 +52,13 @@ fn here(img: &Image) -> Said {
     said
 }
 
-fn start(args: &[&str]) -> Result<Child> {
+pub fn start(args: &[&str]) -> Result<Child> {
     let language = if jie_core::ui::tr("zh", "") == "zh" { "zh" } else { "en" };
     Ok(Command::new(std::env::current_exe()?).arg("--apart").arg(language).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?)
 }
 
 /// A picture as it goes from one process to the other.
-fn send(img: &Image, to: &mut impl Write) -> std::io::Result<()> {
+pub(super) fn send(img: &Image, to: &mut impl Write) -> std::io::Result<()> {
     to.write_all(&img.w.to_le_bytes())?;
     to.write_all(&img.h.to_le_bytes())?;
     for part in img.px.chunks(16384) {
@@ -67,7 +68,7 @@ fn send(img: &Image, to: &mut impl Write) -> std::io::Result<()> {
     Ok(())
 }
 
-fn take(from: &mut impl Read) -> Result<Image> {
+pub(super) fn take(from: &mut impl Read) -> Result<Image> {
     let mut head = [0u8; 8];
     from.read_exact(&mut head)?;
     let n = |i: usize| i32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
@@ -142,6 +143,12 @@ pub fn can_encode() -> Vec<Format> {
     String::from_utf8_lossy(&d).split_whitespace().filter_map(Format::from_ext).collect()
 }
 
+/// What a film can be made into.
+pub fn outs() -> Vec<Out> {
+    let d = start(&["outs"]).and_then(finish).unwrap_or_default();
+    String::from_utf8_lossy(&d).split_whitespace().filter_map(Out::from_code).collect()
+}
+
 /// Windows lists what a program can do when its icon on the taskbar is clicked.
 pub fn offer_tasks() {
     #[cfg(windows)]
@@ -185,6 +192,8 @@ fn write(said: &Said) -> String {
 pub fn serve(args: &[String]) {
     jie_core::ui::set_english(args.first().is_none_or(|l| l != "zh"));
     let words: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
+    #[cfg(windows)]
+    platform::win::settled();
     let (mut from, mut to) = (std::io::stdin(), std::io::stdout());
     let mut go = |to: &mut std::io::Stdout| -> Result<()> {
         match words[..] {
@@ -193,6 +202,16 @@ pub fn serve(args: &[String]) {
             ["encode", f] => {
                 let f = Format::from_ext(f).ok_or("no such format")?;
                 to.write_all(&platform::encode(&take(&mut from)?, f)?)?;
+            }
+            ["take", ref rest @ ..] => super::take::serve(rest)?,
+            ["hands"] => super::take::watch_hands()?,
+            ["listen"] => super::take::listen()?,
+            ["lens", ref look @ ..] => super::camera::serve(look)?,
+            ["cut", f] => super::cutting::serve(f)?,
+            ["make", f, new, ref order @ ..] => super::cutting::make(f, new, order)?,
+            ["outs"] => {
+                let all: Vec<&str> = super::cutting::outs().iter().map(|o| o.code()).collect();
+                to.write_all(all.join(" ").as_bytes())?;
             }
             ["formats"] => {
                 let all: Vec<&str> = platform::can_encode().iter().map(|f| f.ext()).collect();

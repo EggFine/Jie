@@ -34,6 +34,10 @@ use std::time::{Duration, Instant};
 
 #[path = "mac_files.rs"]
 pub mod files;
+#[path = "mac_film.rs"]
+pub mod film;
+#[path = "mac_lens.rs"]
+mod lens;
 
 // ---- what the system prefers ------------------------------------------------------
 
@@ -54,7 +58,7 @@ fn map_file(p: &str) -> Option<&'static [u8]> {
     (at != libc::MAP_FAILED).then(|| unsafe { std::slice::from_raw_parts(at.cast::<u8>(), len) })
 }
 
-fn fonts() -> Fonts {
+pub fn fonts() -> Fonts {
     let list = [
         ("SFNS.ttf", 0),
         ("Helvetica.ttc", 0),
@@ -1065,9 +1069,12 @@ fn pixels(img: &CGImage, w: i32, h: i32) -> Result<Image> {
 }
 
 /// Visible windows, topmost first.
-fn windows(ds: &[Display]) -> Vec<WinInfo> {
-    let what = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
-    let Some(list) = CGWindowListCopyWindowInfo(what, kCGNullWindowID) else { return Vec::new() };
+fn windows(ds: &[Display], one: Option<u32>) -> Vec<WinInfo> {
+    let what = match one {
+        Some(_) => CGWindowListOption::OptionIncludingWindow,
+        None => CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+    };
+    let Some(list) = CGWindowListCopyWindowInfo(what, one.unwrap_or(kCGNullWindowID)) else { return Vec::new() };
     // SAFETY: documented to be an array of dictionaries with string keys.
     let list: &CFArray<CFDictionary<CFString, CFType>> = unsafe { list.cast_unchecked() };
     let me = std::process::id() as i64;
@@ -1097,10 +1104,27 @@ fn windows(ds: &[Display]) -> Vec<WinInfo> {
         if r.w >= 24 && r.h >= 16 && !sheet {
             let title = d.get(unsafe { kCGWindowName }).and_then(|v| v.downcast::<CFString>().ok()).map_or_else(String::new, |s| s.to_string());
             let app = d.get(unsafe { kCGWindowOwnerName }).and_then(|v| v.downcast::<CFString>().ok()).map_or_else(String::new, |s| s.to_string());
-            out.push(WinInfo { rect: r, title, app });
+            let id = unsafe { num(&d, kCGWindowNumber) }.unwrap_or(0.0) as u64;
+            out.push(WinInfo { id, rect: r, title, app });
         }
     }
     out
+}
+
+fn tray_art() -> Image {
+    let art = jie_core::ui::icon_mask(jie_core::ui::Icon::Spotlight, 36);
+    let mut img = Image::new(36, 36);
+    Canvas::on(&mut img, pt(0, 0)).mask(&art, 0, 0, 0xFF000000);
+    img
+}
+
+/// A template is coloured by the menu bar to fit.
+fn set_tray(b: &NSStatusBarButton, img: &Image, template: bool) {
+    if let Some(i) = encode_png(img, Effort::Small).ok().and_then(|d| NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&d))) {
+        i.setSize(NSSize::new(18.0, 18.0));
+        i.setTemplate(template);
+        b.setImage(Some(&i));
+    }
 }
 
 impl Backend for Mac {
@@ -1112,7 +1136,7 @@ impl Backend for Mac {
             with(|s| s.displays = ds.clone());
         }
         let pointer = self.pointer();
-        let wins = windows(&ds);
+        let wins = windows(&ds, None);
         let without = Self::left_out(skip).unwrap_or_default();
         let mut shots = Vec::new();
         for d in &ds {
@@ -1177,7 +1201,7 @@ impl Backend for Mac {
             Role::Overlay => NSScreenSaverWindowLevel,
             Role::Menu => NSPopUpMenuWindowLevel + 1,
             Role::Panel | Role::Mark => NSPopUpMenuWindowLevel,
-            Role::Pin | Role::Corner => NSStatusWindowLevel,
+            Role::Pin | Role::Corner | Role::Ghost => NSStatusWindowLevel,
             Role::Window => NSFloatingWindowLevel,
         });
         win.setHidesOnDeactivate(false);
@@ -1188,11 +1212,11 @@ impl Backend for Mac {
                 | NSWindowCollectionBehavior::IgnoresCycle,
         );
         win.setAnimationBehavior(NSWindowAnimationBehavior::None);
-        win.setHasShadow(!matches!(role, Role::Overlay | Role::Mark));
+        win.setHasShadow(!matches!(role, Role::Overlay | Role::Mark | Role::Ghost));
         win.setAcceptsMouseMovedEvents(true);
-        win.setIgnoresMouseEvents(role == Role::Mark);
+        win.setIgnoresMouseEvents(matches!(role, Role::Mark | Role::Ghost));
         // The tool window of a long screenshot must not take the keyboard from the page.
-        win.setBecomesKeyOnlyIfNeeded(matches!(role, Role::Panel | Role::Corner));
+        win.setBecomesKeyOnlyIfNeeded(matches!(role, Role::Panel | Role::Corner | Role::Ghost));
         // Nothing to see until the first picture is in place.
         win.setOpaque(false);
         win.setBackgroundColor(Some(&NSColor::clearColor()));
@@ -1317,6 +1341,15 @@ impl Backend for Mac {
         }
     }
 
+    fn window(&mut self, id: u64) -> Option<Rect> {
+        with(|s| windows(&s.displays, Some(id as u32))).first().map(|w| w.rect)
+    }
+
+    fn leave_out(&mut self, _id: WinId) -> bool {
+        // The recorder does it, told their numbers.
+        true
+    }
+
     fn warp(&mut self, p: Point) {
         let r = with(|s| to_points(&s.displays, rect(p.x, p.y, 1, 1)));
         CGWarpMouseCursorPosition(r.origin);
@@ -1347,6 +1380,12 @@ impl Backend for Mac {
         p.clearContents();
         unsafe { p.setString_forType(&NSString::from_str(s), NSPasteboardTypeString) };
         Ok(())
+    }
+
+    fn copy_file(&mut self, f: &Path) -> Result<()> {
+        let p = NSPasteboard::generalPasteboard();
+        p.clearContents();
+        if files::put_file(&p, f) { Ok(()) } else { Err(tr("剪贴板不让写", "the clipboard refused it").into()) }
     }
 
     fn paste_text(&mut self) -> Option<String> {
@@ -1511,15 +1550,7 @@ impl Backend for Mac {
         let item = bar.statusItemWithLength(NSSquareStatusItemLength);
         let target: Retained<TrayTarget> = unsafe { msg_send![super(TrayTarget::alloc(self.mtm).set_ivars(())), init] };
         if let Some(b) = item.button(self.mtm) {
-            // A template: the menu bar colours it to fit.
-            let art = jie_core::ui::icon_mask(jie_core::ui::Icon::Spotlight, 36);
-            let mut img = Image::new(36, 36);
-            Canvas::on(&mut img, pt(0, 0)).mask(&art, 0, 0, 0xFF000000);
-            if let Some(i) = encode_png(&img, Effort::Small).ok().and_then(|d| NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&d))) {
-                i.setSize(NSSize::new(18.0, 18.0));
-                i.setTemplate(true);
-                b.setImage(Some(&i));
-            }
+            set_tray(&b, &tray_art(), true);
             b.setToolTip(Some(&NSString::from_str(tr("截 Jie，单击截图", "Jie, click for a screenshot"))));
             unsafe {
                 b.setTarget(Some(&target));
@@ -1528,6 +1559,25 @@ impl Backend for Mac {
             b.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
         }
         self.tray = Some((item, target));
+    }
+
+    fn filming(&mut self, clock: Option<&str>, _: bool) {
+        let Some((item, _)) = &self.tray else { return };
+        let Some(b) = item.button(self.mtm) else { return };
+        // The time stands beside the icon, and the item is as wide as that needs.
+        item.setLength(if clock.is_some() { NSVariableStatusItemLength } else { NSSquareStatusItemLength });
+        b.setImagePosition(if clock.is_some() { NSCellImagePosition::ImageLeft } else { NSCellImagePosition::ImageOnly });
+        b.setTitle(&NSString::from_str(&clock.map_or(String::new(), |c| format!(" {c}"))));
+        if b.image().is_some_and(|i| i.isTemplate()) == clock.is_some() {
+            let img = if clock.is_some() { jie_core::film::stop_image(36) } else { tray_art() };
+            set_tray(&b, &img, clock.is_none());
+        }
+        let tip = if clock.is_some() {
+            tr("正在录屏，单击录完", "Recording, click to finish")
+        } else {
+            tr("截 Jie，单击截图", "Jie, click for a screenshot")
+        };
+        b.setToolTip(Some(&NSString::from_str(tip)));
     }
 
     fn autostart(&mut self, on: bool) -> Result<()> {

@@ -2,16 +2,24 @@
 //! pins and files. Knows nothing about any particular desktop.
 
 pub mod apart;
+mod camera;
 mod corner;
+mod cutter;
+mod cutting;
+mod film;
 mod history;
 mod pins;
 mod scroll;
+mod take;
 mod windows;
 
 use crate::platform::{Backend, Event, Result, Role, Skip, WinId};
 use crate::store::{self, About};
 use apart::Said;
+use camera::{Camera, LensNews};
 use corner::Corner;
+use cutter::{CutNews, Cutting};
+use film::{Filming, Replay};
 use jie_core::canvas::Canvas;
 use jie_core::config::{Choice, Config, Hotkey, JOBS, Job};
 use jie_core::editor::{Editor, Reading, hex, is_link};
@@ -19,7 +27,7 @@ use jie_core::formats::Format;
 use jie_core::gallery::Gallery;
 use jie_core::geom::{Point, Rect, pt, rect};
 use jie_core::image::Image;
-use jie_core::input::{Action, Button, Cursor, Input, Key, Mods};
+use jie_core::input::{Action, Button, Cursor, Input, Key, Mods, WinInfo};
 use jie_core::look::{Dress, Ground, Look, Paper};
 use jie_core::panels::{Menu, ScrollCmd, ScrollPanel, Toast};
 use jie_core::settings::{Page, Settings, Wish};
@@ -28,6 +36,7 @@ use jie_core::stitch::{Step, Stitcher};
 use jie_core::text::Fonts;
 use jie_core::ui::{self, ACCENT, Icon, tr};
 use jie_core::{secrets, words};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -51,6 +60,7 @@ const T_SCROLL: u32 = 2;
 const T_DELAY: u32 = 3;
 const T_START_SCROLL: u32 = 4;
 const T_QUIT: u32 = 5;
+const T_FILM: u32 = 6;
 /// With the number of the corner picture it is for.
 const T_CORNER: u32 = 1 << 16;
 
@@ -130,6 +140,7 @@ enum Do {
     Open,
     Settings,
     Quit,
+    EndReplay,
     SolidPins,
     ClosePins,
     PinCopy,
@@ -162,6 +173,12 @@ enum Found {
     Paper(Option<Image>),
     /// The history has changed.
     Kept,
+    /// A line from the process that records, or from the one that watches the hands; with
+    /// the number of the recording.
+    Film(u32, String),
+    Lens(u32, LensNews),
+    /// From the processes behind the cutting window.
+    Cut(u32, CutNews),
     /// What the system writes besides the formats of our own.
     Formats(Vec<Format>),
 }
@@ -184,6 +201,8 @@ pub struct Ask {
     pub choose: bool,
     pub solid: bool,
     pub unpin: bool,
+    /// Keep the last while no longer.
+    pub forget: bool,
 }
 
 impl Ask {
@@ -198,9 +217,16 @@ pub struct App {
     session: Option<Session>,
     pins: Vec<Pin>,
     scrolling: Option<Scrolling>,
+    filming: Option<Filming>,
+    replay: Option<Replay>,
+    /// What the tray says: for how long something is recorded, and whether the last while is kept.
+    clock: (Option<String>, bool),
+    /// How many recordings there have been.
+    films: u32,
     popup: Option<Popup>,
     settings: Option<Win<Settings>>,
     gallery: Option<Win<Gallery>>,
+    cutting: Option<Cutting>,
     corner: Option<Corner>,
     corners: u32,
     toast: Option<WinId>,
@@ -234,9 +260,14 @@ impl App {
             session: None,
             pins: Vec::new(),
             scrolling: None,
+            filming: None,
+            replay: None,
+            clock: (None, false),
+            films: 0,
             popup: None,
             settings: None,
             gallery: None,
+            cutting: None,
             corner: None,
             corners: 0,
             toast: None,
@@ -356,6 +387,8 @@ impl App {
             Event::Tray(menu, at) => {
                 if menu {
                     self.tray_menu(b, at);
+                } else if self.is_filming() {
+                    self.next_film(b);
                 } else {
                     self.ask(b, Ask::job(Job::Shot));
                 }
@@ -373,9 +406,12 @@ impl App {
         let busy = self.session.is_some()
             || !self.pins.is_empty()
             || self.scrolling.is_some()
+            || self.filming.is_some()
+            || self.replay.is_some()
             || self.popup.is_some()
             || self.settings.is_some()
             || self.gallery.is_some()
+            || self.cutting.is_some()
             || self.corner.is_some()
             || self.toast.is_some()
             || self.pending.is_some();
@@ -433,12 +469,19 @@ impl App {
         if a.solid {
             return self.solid_pins(b);
         }
+        if a.forget {
+            self.end_replay(b);
+        }
         if a.unpin {
             return self.close_pins(b);
         }
         self.out = a.out.clone();
         if !a.files.is_empty() {
             for f in &a.files {
+                if Self::is_film(f) {
+                    self.open_cutter(b, f.clone(), About::default(), None, false);
+                    continue;
+                }
                 match apart::open(f) {
                     Ok(img) if a.edit => self.open_board(b, img, None, false),
                     Ok(img) if a.job == Some(Job::Ocr) => self.read_file(b, img),
@@ -453,10 +496,13 @@ impl App {
             Some(Job::PinClipboard) => self.pin_clipboard(b),
             Some(Job::Screen) => self.whole_screen(b),
             Some(Job::History) => self.open_gallery(b),
+            Some(Job::Record) if self.filming.is_some() => self.next_film(b),
+            Some(Job::Replay) => self.replay(b),
             Some(j) => {
                 self.quick = match j {
                     Job::Scroll => Some(Action::Scroll),
                     Job::Ocr => Some(Action::Ocr),
+                    Job::Record => Some(Action::Record),
                     _ => None,
                 };
                 if let Some(s) = &mut self.session {
@@ -630,6 +676,9 @@ impl App {
         if self.settings.as_ref().is_some_and(|s| s.id == w) {
             return self.settings_input(b, i);
         }
+        if self.cutting.as_ref().is_some_and(|s| s.win.id == w) {
+            return self.cutter_input(b, i);
+        }
         if self.gallery.as_ref().is_some_and(|s| s.id == w) {
             return self.gallery_input(b, i);
         }
@@ -638,6 +687,20 @@ impl App {
         }
         if self.scrolling.as_ref().is_some_and(|s| s.panel == w) {
             return self.scroll_input(b, i);
+        }
+        if let Some(f) = &self.filming {
+            if f.bar_win() == Some(w) {
+                return self.bar_input(b, i);
+            }
+            if f.count_win() == Some(w) {
+                return self.count_input(b, i);
+            }
+            if f.board_win() == Some(w) {
+                return self.board_input(b, i);
+            }
+            if f.camera.as_ref().is_some_and(|c| c.win() == Some(w)) {
+                return self.camera_input(b, i);
+            }
         }
         if let Some(n) = self.pins.iter().position(|p| p.win == w) {
             return self.pin_input(b, n, i);
@@ -695,7 +758,7 @@ impl App {
         self.spawn(move || {
             let t = std::time::Instant::now();
             for k in books.iter() {
-                let words = if c.find_text { apart::read(&k.pic).text() } else { String::new() };
+                let words = if c.find_text && k.info.film.is_empty() { apart::read(&k.pic).text() } else { String::new() };
                 let stored = if words.is_empty() {
                     history::add(k, &c)
                 } else {
@@ -756,6 +819,11 @@ impl App {
                 let (area, about) = (s.editor.selection(), about(&s.editor));
                 self.close_session(b);
                 self.begin_scroll(b, area, about);
+            }
+            Action::Record => {
+                let (area, about, window) = (s.editor.selection(), about(&s.editor), s.editor.followed().cloned());
+                self.close_session(b);
+                self.begin_film(b, area, about, window);
             }
             Action::Ocr | Action::Cover => {
                 let (img, at) = (s.editor.plain(), s.editor.selection());
@@ -989,6 +1057,9 @@ impl App {
                 }
                 Found::Small(id, img) => self.small_ready(b, id, img),
                 Found::Kept => self.refill_gallery(b),
+                Found::Film(n, line) => self.film_news(b, n, &line),
+                Found::Cut(n, news) => self.cut_news(b, n, news),
+                Found::Lens(n, news) => self.lens_news(b, n, news),
                 Found::Formats(v) => self.formats_known(b, v),
             }
         }
@@ -1028,8 +1099,12 @@ impl App {
             self.close_settings(b);
         } else if self.gallery.as_ref().is_some_and(|s| s.id == w) {
             self.close_gallery(b);
+        } else if self.cutting.as_ref().is_some_and(|s| s.win.id == w) {
+            self.close_cutter(b);
         } else if self.corner.as_ref().is_some_and(|s| s.win == w) {
             self.corner_left(b);
+        } else if self.filming.as_ref().is_some_and(|f| f.bar_win() == Some(w)) {
+            self.bar_left(b);
         } else if let Some(n) = self.pins.iter().position(|p| p.win == w)
             && self.pins[n].hover
         {
@@ -1042,6 +1117,7 @@ impl App {
         match t {
             T_TOAST => self.close_toast(b),
             T_START_SCROLL | T_SCROLL => self.scroll_tick(b),
+            T_FILM => self.film_tick(b),
             T_DELAY => {
                 if let Some(a) = self.pending.take() {
                     self.ask(b, a);

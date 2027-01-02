@@ -19,6 +19,9 @@ pub struct Info {
     pub title: String,
     /// Words in the picture, if they were read.
     pub words: String,
+    /// For a recording: where it lies, and how long it is in milliseconds.
+    pub film: String,
+    pub long: u64,
 }
 
 fn clean(s: &str) -> String {
@@ -28,12 +31,14 @@ fn clean(s: &str) -> String {
 impl Info {
     pub fn to_line(&self) -> String {
         let (a, t, w) = (clean(&self.app), clean(&self.title), clean(&self.words));
-        format!("{}\t{}\t{}\t{}\t{}\t{a}\t{t}\t{w}", self.id, self.w, self.h, self.bytes, self.scale)
+        let film = if self.film.is_empty() { String::new() } else { format!("\t{} {}", self.long, clean(&self.film)) };
+        format!("{}\t{}\t{}\t{}\t{}\t{a}\t{t}\t{w}{film}", self.id, self.w, self.h, self.bytes, self.scale)
     }
 
     pub fn from_line(s: &str) -> Option<Info> {
         let v: Vec<&str> = s.split('\t').collect();
-        let [id, w, h, bytes, scale, app, title, words] = v[..] else { return None };
+        let [id, w, h, bytes, scale, app, title, words, ref film @ ..] = v[..] else { return None };
+        let (long, film) = film.first().and_then(|f| f.split_once(' ')).unwrap_or(("0", ""));
         Some(Info {
             id: id.parse().ok()?,
             w: w.parse().ok()?,
@@ -43,6 +48,8 @@ impl Info {
             app: app.into(),
             title: title.into(),
             words: words.into(),
+            film: film.into(),
+            long: long.parse().ok()?,
         })
     }
 

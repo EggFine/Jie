@@ -152,6 +152,8 @@ pub struct Editor {
     pub last_area: Option<Rect>,
     choosing: bool,
     sel: Rect,
+    /// What was chosen by pointing at it, not drawn by hand.
+    picked: Rect,
     /// Areas chosen before this one, all part of the result.
     areas: Vec<Rect>,
     level: usize,
@@ -203,6 +205,7 @@ impl Editor {
             last_area: None,
             choosing: true,
             sel: Rect::EMPTY,
+            picked: Rect::EMPTY,
             areas: Vec::new(),
             level: 0,
             tool: None,
@@ -295,6 +298,11 @@ impl Editor {
     pub fn subject(&self) -> Option<&WinInfo> {
         let c = self.sel.center();
         self.wins.iter().find(|w| w.rect.contains(c))
+    }
+
+    /// The window to follow when it moves: the one that was pointed at, or a part of it.
+    pub fn followed(&self) -> Option<&WinInfo> {
+        self.subject().filter(|w| self.sel == self.picked || self.sel == w.rect)
     }
 
     /// Pixels on the board or the desktop.
@@ -743,9 +751,15 @@ impl Editor {
     fn on_release(&mut self, p: Point, m: Mods) -> Option<Action> {
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         match drag {
-            Drag::Press(at) => return self.choose(self.target(at)),
+            Drag::Press(at) => {
+                self.picked = self.target(at);
+                return self.choose(self.picked);
+            }
             Drag::Region { r, more: false, .. } if r.w > 1 && r.h > 1 => return self.choose(r),
-            Drag::Region { more: false, .. } => self.sel = self.target(p),
+            Drag::Region { more: false, .. } => {
+                self.sel = self.target(p);
+                self.picked = self.sel;
+            }
             Drag::Region { r, .. } if r.w < 4 || r.h < 4 => self.sel = self.areas.pop().unwrap_or(self.sel),
             Drag::Measure(from) => {
                 let click = (p.x - from.x).abs().max((p.y - from.y).abs()) < 3;
@@ -940,11 +954,11 @@ impl Editor {
                 }
                 None
             }
-            Key::Char(c @ ('o' | 'l')) if self.choosing => {
-                let (act, text) = if c == 'o' {
-                    (Action::Ocr, tr("框住要识别的文字", "Choose the text to read"))
-                } else {
-                    (Action::Scroll, tr("框住要滚动的区域", "Choose the part that scrolls"))
+            Key::Char(c @ ('o' | 'l' | 'v')) if self.choosing => {
+                let (act, text) = match c {
+                    'o' => (Action::Ocr, tr("框住要识别的文字", "Choose the text to read")),
+                    'l' => (Action::Scroll, tr("框住要滚动的区域", "Choose the part that scrolls")),
+                    _ => (Action::Record, tr("框住要录的区域", "Choose the part to record")),
                 };
                 self.quick = (self.quick.as_ref() != Some(&act)).then_some(act);
                 self.toast = self.quick.is_some().then(|| text.into());
@@ -1010,6 +1024,7 @@ impl Editor {
                 'p' => Some(Action::Pin),
                 'o' => Some(Action::Ocr),
                 'l' if self.view.is_none() => Some(Action::Scroll),
+                'v' if self.view.is_none() => Some(Action::Record),
                 'f' => self.exec(Cmd::NextLook),
                 'a' => self.exec(Cmd::Cover),
                 'd' => {
@@ -1074,6 +1089,7 @@ impl Editor {
                 self.active = None;
             }
             Cmd::Scroll => return Some(Action::Scroll),
+            Cmd::Record => return Some(Action::Record),
             Cmd::Ocr => return Some(Action::Ocr),
             Cmd::Pin => return Some(Action::Pin),
             Cmd::Save => return Some(Action::Save),

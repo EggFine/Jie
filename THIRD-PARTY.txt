@@ -31,6 +31,8 @@ objc2 0.6.5  (MIT)
 objc2-app-kit 0.3.2  (Zlib OR Apache-2.0 OR MIT)
 objc2-av-foundation 0.3.2  (Zlib OR Apache-2.0 OR MIT)
 objc2-cloud-kit 0.3.2  (Zlib OR Apache-2.0 OR MIT)
+objc2-core-audio 0.3.2  (Zlib OR Apache-2.0 OR MIT)
+objc2-core-audio-types 0.3.2  (Zlib OR Apache-2.0 OR MIT)
 objc2-core-data 0.3.2  (Zlib OR Apache-2.0 OR MIT)
 objc2-core-foundation 0.3.2  (Zlib OR Apache-2.0 OR MIT)
 objc2-core-graphics 0.3.2  (Zlib OR Apache-2.0 OR MIT)
@@ -99,6 +101,8 @@ objc2 0.6.5: MIT, by Mads Marquart, https://github.com/madsmtm/objc2
 objc2-app-kit 0.3.2: Zlib OR Apache-2.0 OR MIT, by its authors, https://github.com/madsmtm/objc2
 objc2-av-foundation 0.3.2: Zlib OR Apache-2.0 OR MIT, by its authors, https://github.com/madsmtm/objc2
 objc2-cloud-kit 0.3.2: Zlib OR Apache-2.0 OR MIT, by its authors, https://github.com/madsmtm/objc2
+objc2-core-audio 0.3.2: Zlib OR Apache-2.0 OR MIT, by its authors, https://github.com/madsmtm/objc2
+objc2-core-audio-types 0.3.2: Zlib OR Apache-2.0 OR MIT, by its authors, https://github.com/madsmtm/objc2
 objc2-core-data 0.3.2: Zlib OR Apache-2.0 OR MIT, by its authors, https://github.com/madsmtm/objc2
 objc2-core-foundation 0.3.2: Zlib OR Apache-2.0 OR MIT, by its authors, https://github.com/madsmtm/objc2
 objc2-core-graphics 0.3.2: Zlib OR Apache-2.0 OR MIT, by its authors, https://github.com/madsmtm/objc2

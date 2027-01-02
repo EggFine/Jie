@@ -36,6 +36,18 @@ pub fn is_key(d: &[u8], hevc: bool) -> bool {
     units(d).iter().any(|u| if hevc { matches!(u[0] >> 1 & 63, 16..=21) } else { u[0] & 31 == 5 })
 }
 
+/// The same for pictures with lengths in place of the starts.
+pub fn is_key_packed(d: &[u8], hevc: bool) -> bool {
+    let mut at = 0;
+    while let Some(n) = d.get(at..at + 5) {
+        if if hevc { matches!(n[4] >> 1 & 63, 16..=21) } else { n[4] & 31 == 5 } {
+            return true;
+        }
+        at += 4 + u32::from_be_bytes([n[0], n[1], n[2], n[3]]) as usize;
+    }
+    false
+}
+
 /// What a player of H.264 has to know first, for the file's head.
 pub fn avc_setup(d: &[u8]) -> Option<Vec<u8>> {
     let all = units(d);
@@ -70,6 +82,43 @@ pub fn hevc_setup(d: &[u8]) -> Option<Vec<u8>> {
         o.extend(u);
     }
     Some(o)
+}
+
+/// Back to units that begin with 00 00 00 01.
+pub fn unpacked(d: &[u8], out: &mut Vec<u8>) {
+    let mut at = 0;
+    while let Some(n) = d.get(at..at + 4) {
+        let n = u32::from_be_bytes([n[0], n[1], n[2], n[3]]) as usize;
+        let Some(u) = d.get(at + 4..at + 4 + n) else { return };
+        out.extend([0, 0, 0, 1]);
+        out.extend(u);
+        at += 4 + n;
+    }
+}
+
+/// What the head of a file says about the codec, as units in front of the first picture.
+pub fn head(setup: &[u8], hevc: bool) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut at = if hevc { 23 } else { 6 };
+    let mut unit = |at: &mut usize| -> Option<()> {
+        let n = u16::from_be_bytes([*setup.get(*at)?, *setup.get(*at + 1)?]) as usize;
+        out.extend([0, 0, 0, 1]);
+        out.extend(setup.get(*at + 2..*at + 2 + n)?);
+        *at += 2 + n;
+        Some(())
+    };
+    if hevc {
+        for _ in 0..*setup.get(22)? {
+            let n = u16::from_be_bytes([*setup.get(at + 1)?, *setup.get(at + 2)?]);
+            at += 3;
+            (0..n).try_for_each(|_| unit(&mut at))?;
+        }
+    } else {
+        (0..setup.get(5)? & 31).try_for_each(|_| unit(&mut at))?;
+        at += 1;
+        (0..*setup.get(at - 1)?).try_for_each(|_| unit(&mut at))?;
+    }
+    Some(out)
 }
 
 /// Inside a unit a 3 guards zeros that would look like a start.

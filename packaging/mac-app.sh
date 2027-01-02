@@ -24,6 +24,8 @@ cat > "$app/Contents/Info.plist" <<X
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>NSMicrophoneUsageDescription</key><string>Your voice goes into the recording, and nowhere else.</string>
+<key>NSCameraUsageDescription</key><string>The camera is shown in a small window while you record.</string>
 <key>CFBundleURLTypes</key><array><dict>
 <key>CFBundleURLName</key><string>io.github.eggfine.jie</string>
 <key>CFBundleURLSchemes</key><array><string>jie</string></array>
@@ -46,4 +48,8 @@ X
 mkdir -p "$app/Contents/Resources/en.lproj" "$app/Contents/Resources/zh-Hans.lproj"
 echo '"Copy text with Jie" = "Copy text with Jie";' > "$app/Contents/Resources/en.lproj/ServicesMenu.strings"
 echo '"Copy text with Jie" = "用 Jie 取字";' > "$app/Contents/Resources/zh-Hans.lproj/ServicesMenu.strings"
+cat > "$app/Contents/Resources/zh-Hans.lproj/InfoPlist.strings" <<X
+"NSMicrophoneUsageDescription" = "把你说的话录进视频，不会用在别处。";
+"NSCameraUsageDescription" = "录屏时把摄像头放进一个小窗。";
+X
 codesign --force --sign - "$app"
