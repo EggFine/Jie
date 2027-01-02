@@ -35,6 +35,14 @@ pub trait Play {
     }
 }
 
+/// Lets sound be heard, two channels at 48000.
+pub trait Speaker {
+    /// Waits while there is enough to play already.
+    fn say(&mut self, s: &[i16]) -> Result<()>;
+    /// Milliseconds until the next of it is heard.
+    fn late(&mut self) -> u64;
+}
+
 /// How good a new film is to be.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Rate {

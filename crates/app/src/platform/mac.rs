@@ -56,7 +56,7 @@ fn map_file(p: &str) -> Option<&'static [u8]> {
     (at != libc::MAP_FAILED).then(|| unsafe { std::slice::from_raw_parts(at.cast::<u8>(), len) })
 }
 
-fn fonts() -> Fonts {
+pub fn fonts() -> Fonts {
     let list = [
         ("SFNS.ttf", 0),
         ("Helvetica.ttc", 0),
@@ -1360,6 +1360,12 @@ impl Backend for Mac {
         p.clearContents();
         unsafe { p.setString_forType(&NSString::from_str(s), NSPasteboardTypeString) };
         Ok(())
+    }
+
+    fn copy_file(&mut self, f: &Path) -> Result<()> {
+        let p = NSPasteboard::generalPasteboard();
+        p.clearContents();
+        if files::put_file(&p, f) { Ok(()) } else { Err(tr("剪贴板不让写", "the clipboard refused it").into()) }
     }
 
     fn paste_text(&mut self) -> Option<String> {

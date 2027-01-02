@@ -112,7 +112,7 @@ fn map_file(p: &Path) -> Option<&'static [u8]> {
     }
 }
 
-fn fonts() -> Fonts {
+pub fn fonts() -> Fonts {
     let dir = PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
     let chinese = language() == "zh";
     let (latin, han) = ([("segoeui.ttf", 0), ("tahoma.ttf", 0)], [("msyh.ttc", 1), ("simhei.ttf", 0), ("simsun.ttc", 0)]);
@@ -1228,6 +1228,17 @@ impl Backend for Win {
         self.with_clipboard(|| unsafe {
             EmptyClipboard()?;
             SetClipboardData(CF_UNICODETEXT.0 as u32, Some(global(&d)?))?;
+            Ok(())
+        })
+    }
+
+    fn copy_file(&mut self, f: &Path) -> Result<()> {
+        // Where the names begin, a place, and that they are wide; then the name and two zeros.
+        let mut d: Vec<u8> = [20u32, 0, 0, 0, 1].iter().flat_map(|n| n.to_le_bytes()).collect();
+        d.extend(std::os::windows::ffi::OsStrExt::encode_wide(f.as_os_str()).chain([0, 0]).flat_map(u16::to_le_bytes));
+        self.with_clipboard(|| unsafe {
+            EmptyClipboard()?;
+            SetClipboardData(CF_HDROP.0 as u32, Some(global(&d)?))?;
             Ok(())
         })
     }

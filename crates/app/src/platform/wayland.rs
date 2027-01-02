@@ -611,6 +611,7 @@ impl Wl {
             (Kind::Source, op) => {
                 let (send, gone) = if self.g.data_free { (0, 1) } else { (1, 2) };
                 if op == send {
+                    let gnome = e.s().is_some_and(|k| k.contains("gnome"));
                     let Some(fd) = self.w.take_fd() else { return Ok(()) };
                     if let Some((id, clip)) = &self.clip
                         && *id == e.id
@@ -618,11 +619,11 @@ impl Wl {
                         let clip = clip.clone();
                         // The reader may be slow: never wait for it here.
                         std::thread::spawn(move || {
-                            let d: &[u8] = match &*clip {
-                                Clip::Png(d) => d,
-                                Clip::Text(t) => t.as_bytes(),
-                            };
-                            let _ = std::fs::File::from(fd).write_all(d);
+                            let _ = std::fs::File::from(fd).write_all(&match &*clip {
+                                Clip::Png(d) => std::borrow::Cow::Borrowed(d.as_slice()),
+                                Clip::Text(t) => t.as_bytes().into(),
+                                Clip::File(u) => linux::file_words(u, gnome).into(),
+                            });
                         });
                     }
                 } else if op == gone {
@@ -1313,6 +1314,7 @@ impl Wl {
         self.w.send(self.g.data, 0, [U(id)]);
         let kinds: &[&str] = match &clip {
             Clip::Png(_) => &["image/png"],
+            Clip::File(_) => &["text/uri-list", "x-special/gnome-copied-files"],
             Clip::Text(_) => &["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"],
         };
         for k in kinds {
@@ -1600,6 +1602,10 @@ impl Backend for Wl {
 
     fn copy_text(&mut self, s: &str) -> Result<()> {
         self.own(Clip::Text(s.into()))
+    }
+
+    fn copy_file(&mut self, f: &Path) -> Result<()> {
+        self.own(linux::file_clip(f))
     }
 
     fn paste_text(&mut self) -> Option<String> {

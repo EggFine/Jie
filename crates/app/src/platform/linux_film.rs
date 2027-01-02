@@ -4,7 +4,7 @@
 use super::on_wayland;
 use crate::platform::{Hands, Result, Spec, ffmpeg, wayland, x11};
 use jie_core::geom::Rect;
-use jie_film::cut::{Pack, Play, Rate, Show, SoftPack, SoftShow};
+use jie_film::cut::{Pack, Play, Rate, Show, SoftPack, SoftShow, Speaker};
 use jie_film::h264::Encoder;
 use jie_film::mp4::{Codec, Track};
 use jie_film::nal;
@@ -84,7 +84,13 @@ pub fn show(t: &Track) -> Result<Box<dyn Show>> {
 }
 
 pub fn pack((w, h): (usize, usize), fps: u32, hevc: bool, rate: Rate) -> Result<Box<dyn Pack>> {
-    if hevc { ffmpeg::pack((w, h), fps, rate) } else { Ok(Box::new(SoftPack::new(w, h, rate))) }
+    if !hevc {
+        return Ok(Box::new(SoftPack::new(w, h, rate)));
+    }
+    if !ffmpeg::has_hevc() {
+        return Err(jie_core::ui::tr("要先装 ffmpeg", "Install ffmpeg first").into());
+    }
+    ffmpeg::pack((w, h), fps, rate)
 }
 
 pub fn play() -> Result<Box<dyn Play>> {
@@ -127,36 +133,84 @@ type Open = unsafe extern "C" fn(
     *mut c_int,
 ) -> *mut c_void;
 type Read = unsafe extern "C" fn(*mut c_void, *mut c_void, usize, *mut c_int) -> c_int;
+type Write = unsafe extern "C" fn(*mut c_void, *const c_void, usize, *mut c_int) -> c_int;
 type Late = unsafe extern "C" fn(*mut c_void, *mut c_int) -> u64;
+
+/// A connection to PulseAudio, or to PipeWire, which speaks the same.
+struct Pulse {
+    s: *mut c_void,
+    lib: *mut c_void,
+}
+
+impl Pulse {
+    /// The way is 1 for playing and 2 for recording.
+    fn open(way: c_int, where_: &CStr, what: &CStr, sizes: Sizes) -> Result<Option<Pulse>> {
+        unsafe {
+            let lib = libc::dlopen(c"libpulse-simple.so.0".as_ptr(), libc::RTLD_NOW);
+            if lib.is_null() {
+                return Err(jie_core::ui::tr("声音要先装 libpulse", "Install libpulse for sound").into());
+            }
+            let mut p = Pulse { s: std::ptr::null_mut(), lib };
+            let open: Open = std::mem::transmute(p.part(c"pa_simple_new")?);
+            let kind = Kind { format: 3, rate: RATE, channels: 2 };
+            let place = if way == 1 { std::ptr::null() } else { where_.as_ptr() };
+            p.s = open(std::ptr::null(), c"Jie".as_ptr(), way, place, what.as_ptr(), &kind, std::ptr::null(), &sizes, &mut 0);
+            Ok((!p.s.is_null()).then_some(p))
+        }
+    }
+
+    unsafe fn part(&self, name: &CStr) -> Result<*mut c_void> {
+        let p = unsafe { libc::dlsym(self.lib, name.as_ptr()) };
+        (!p.is_null()).then_some(p).ok_or_else(|| "libpulse lacks a part".into())
+    }
+
+    /// Milliseconds between here and the ear, or the mouth.
+    fn late(&self, late: Late) -> u64 {
+        unsafe { late(self.s, &mut 0).min(2_000_000) / 1000 }
+    }
+}
+
+struct Loud(Pulse, Write, Late);
+
+pub fn speaker() -> Result<Box<dyn Speaker>> {
+    // A tenth of a second waits at most.
+    let sizes = Sizes { most: u32::MAX, target: RATE * 4 / 10, before: u32::MAX, least: u32::MAX, part: u32::MAX };
+    let p = Pulse::open(1, c"", c"Playing", sizes)?.ok_or("no loudspeaker")?;
+    unsafe {
+        let write = std::mem::transmute::<*mut c_void, Write>(p.part(c"pa_simple_write")?);
+        let late = std::mem::transmute::<*mut c_void, Late>(p.part(c"pa_simple_get_latency")?);
+        Ok(Box::new(Loud(p, write, late)))
+    }
+}
+
+impl Speaker for Loud {
+    fn say(&mut self, s: &[i16]) -> Result<()> {
+        let r = unsafe { (self.1)(self.0.s, s.as_ptr().cast(), s.len() * 2, &mut 0) };
+        if r < 0 { Err("the loudspeaker went away".into()) } else { Ok(()) }
+    }
+
+    fn late(&mut self) -> u64 {
+        self.0.late(self.2)
+    }
+}
 
 /// What the computer plays, or the microphone.
 pub fn ear(mic: bool) -> Result<Receiver<Heard>> {
+    const PART: usize = RATE as usize / 100;
+    let sizes = Sizes { most: u32::MAX, target: u32::MAX, before: u32::MAX, least: u32::MAX, part: PART as u32 * 4 };
+    let from = if mic { c"@DEFAULT_SOURCE@" } else { c"@DEFAULT_MONITOR@" };
+    let missing = || {
+        if mic {
+            jie_core::ui::tr("找不到麦克风", "No microphone found")
+        } else {
+            jie_core::ui::tr("听不到电脑的声音", "The sound of the computer cannot be heard")
+        }
+    };
+    let p = Pulse::open(2, from, c"Recording", sizes)?.ok_or_else(missing)?;
     unsafe {
-        let lib = libc::dlopen(c"libpulse-simple.so.0".as_ptr(), libc::RTLD_NOW);
-        if lib.is_null() {
-            return Err(jie_core::ui::tr("录声音要先装 libpulse", "Install libpulse to record sound").into());
-        }
-        let find = |name: &CStr| {
-            let p = libc::dlsym(lib, name.as_ptr());
-            (!p.is_null()).then_some(p).ok_or("libpulse lacks a part")
-        };
-        let open: Open = std::mem::transmute(find(c"pa_simple_new")?);
-        let read: Read = std::mem::transmute(find(c"pa_simple_read")?);
-        let late: Late = std::mem::transmute(find(c"pa_simple_get_latency")?);
-        const PART: usize = RATE as usize / 100;
-        let kind = Kind { format: 3, rate: RATE, channels: 2 };
-        let sizes = Sizes { most: u32::MAX, target: u32::MAX, before: u32::MAX, least: u32::MAX, part: PART as u32 * 4 };
-        let from = if mic { c"@DEFAULT_SOURCE@" } else { c"@DEFAULT_MONITOR@" };
-        let mut err = 0;
-        let s = open(std::ptr::null(), c"Jie".as_ptr(), 2, from.as_ptr(), c"Recording".as_ptr(), &kind, std::ptr::null(), &sizes, &mut err);
-        if s.is_null() {
-            return Err(if mic {
-                jie_core::ui::tr("找不到麦克风", "No microphone found").into()
-            } else {
-                jie_core::ui::tr("听不到电脑的声音", "The sound of the computer cannot be heard").into()
-            });
-        }
-        let s = s as usize;
+        let read: Read = std::mem::transmute(p.part(c"pa_simple_read")?);
+        let late: Late = std::mem::transmute(p.part(c"pa_simple_get_latency")?);
+        let s = p.s as usize;
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             loop {

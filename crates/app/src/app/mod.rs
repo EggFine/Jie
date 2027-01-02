@@ -3,6 +3,8 @@
 
 pub mod apart;
 mod corner;
+mod cutter;
+mod cutting;
 mod film;
 mod history;
 mod pins;
@@ -14,6 +16,7 @@ use crate::platform::{Backend, Event, Result, Role, Skip, WinId};
 use crate::store::{self, About};
 use apart::Said;
 use corner::Corner;
+use cutter::{CutNews, Cutting};
 use film::{Filming, Replay};
 use jie_core::canvas::Canvas;
 use jie_core::config::{Choice, Config, Hotkey, JOBS, Job};
@@ -170,6 +173,8 @@ enum Found {
     /// A line from the process that records, or from the one that watches the hands; with
     /// the number of the recording.
     Film(u32, String),
+    /// From the processes behind the cutting window.
+    Cut(u32, CutNews),
     /// What the system writes besides the formats of our own.
     Formats(Vec<Format>),
 }
@@ -213,6 +218,7 @@ pub struct App {
     popup: Option<Popup>,
     settings: Option<Win<Settings>>,
     gallery: Option<Win<Gallery>>,
+    cutting: Option<Cutting>,
     corner: Option<Corner>,
     corners: u32,
     toast: Option<WinId>,
@@ -252,6 +258,7 @@ impl App {
             popup: None,
             settings: None,
             gallery: None,
+            cutting: None,
             corner: None,
             corners: 0,
             toast: None,
@@ -395,6 +402,7 @@ impl App {
             || self.popup.is_some()
             || self.settings.is_some()
             || self.gallery.is_some()
+            || self.cutting.is_some()
             || self.corner.is_some()
             || self.toast.is_some()
             || self.pending.is_some();
@@ -458,6 +466,10 @@ impl App {
         self.out = a.out.clone();
         if !a.files.is_empty() {
             for f in &a.files {
+                if Self::is_film(f) {
+                    self.open_cutter(b, f.clone(), About::default(), None);
+                    continue;
+                }
                 match apart::open(f) {
                     Ok(img) if a.edit => self.open_board(b, img, None, false),
                     Ok(img) if a.job == Some(Job::Ocr) => self.read_file(b, img),
@@ -651,6 +663,9 @@ impl App {
         }
         if self.settings.as_ref().is_some_and(|s| s.id == w) {
             return self.settings_input(b, i);
+        }
+        if self.cutting.as_ref().is_some_and(|s| s.win.id == w) {
+            return self.cutter_input(b, i);
         }
         if self.gallery.as_ref().is_some_and(|s| s.id == w) {
             return self.gallery_input(b, i);
@@ -1025,6 +1040,7 @@ impl App {
                 Found::Small(id, img) => self.small_ready(b, id, img),
                 Found::Kept => self.refill_gallery(b),
                 Found::Film(n, line) => self.film_news(b, n, &line),
+                Found::Cut(n, news) => self.cut_news(b, n, news),
                 Found::Formats(v) => self.formats_known(b, v),
             }
         }
@@ -1064,6 +1080,8 @@ impl App {
             self.close_settings(b);
         } else if self.gallery.as_ref().is_some_and(|s| s.id == w) {
             self.close_gallery(b);
+        } else if self.cutting.as_ref().is_some_and(|s| s.win.id == w) {
+            self.close_cutter(b);
         } else if self.corner.as_ref().is_some_and(|s| s.win == w) {
             self.corner_left(b);
         } else if self.filming.as_ref().is_some_and(|f| f.bar_win() == Some(w)) {

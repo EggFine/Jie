@@ -3,6 +3,7 @@ pub mod bars;
 pub mod canvas;
 pub mod codec;
 pub mod config;
+pub mod cutter;
 pub mod detect;
 pub mod editor;
 pub mod field;

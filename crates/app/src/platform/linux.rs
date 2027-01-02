@@ -614,6 +614,18 @@ pub fn on_wayland() -> bool {
 pub enum Clip {
     Png(Vec<u8>),
     Text(String),
+    /// A file's address, as `file://`.
+    File(String),
+}
+
+pub fn file_clip(f: &Path) -> Clip {
+    Clip::File(format!("file://{}", escape(&f.display().to_string())))
+}
+
+/// What a program gets that asks for a file by one of these names: one address to a line, or
+/// the same with the word that says it is to be copied, not moved.
+pub fn file_words(uri: &str, gnome: bool) -> Vec<u8> {
+    if gnome { format!("copy\n{uri}") } else { format!("{uri}\r\n") }.into_bytes()
 }
 
 /// Start a copy of Jie whose only job is to keep answering for the clipboard.
@@ -632,6 +644,7 @@ pub fn leave_clipboard(c: &Clip) {
     let (kind, data) = match c {
         Clip::Png(d) => (b'p', d.as_slice()),
         Clip::Text(t) => (b't', t.as_bytes()),
+        Clip::File(t) => (b'f', t.as_bytes()),
     };
     if let Some(mut i) = p.stdin.take() {
         let _ = i.write_all(&[kind]);
@@ -650,7 +663,12 @@ pub fn serve_clipboard() {
         return;
     }
     let body = d.split_off(1);
-    let clip = if d[0] == b'p' { Clip::Png(body) } else { Clip::Text(String::from_utf8_lossy(&body).into_owned()) };
+    let text = || String::from_utf8_lossy(&body).into_owned();
+    let clip = match d[0] {
+        b'p' => Clip::Png(body),
+        b'f' => Clip::File(text()),
+        _ => Clip::Text(text()),
+    };
     let ready = || {
         let _ = std::io::stdout().write_all(b"!");
         let _ = std::io::stdout().flush();

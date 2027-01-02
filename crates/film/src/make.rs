@@ -151,7 +151,7 @@ impl Voice {
 }
 
 /// Everything that is heard, as it will be.
-struct Sound {
+pub struct Sound {
     voices: Vec<Voice>,
     stretch: Stretch,
     /// Moments of the old film.
@@ -161,7 +161,7 @@ struct Sound {
 
 impl Sound {
     /// None if the new film is silent.
-    fn new(film: &Film, c: &Cut, kit: &dyn Kit) -> Result<Option<Sound>> {
+    pub fn new(film: &Film, c: &Cut, kit: &dyn Kit) -> Result<Option<Sound>> {
         let find = |n: &str| film.tracks.iter().position(|t| t.name == n && t.size.1 == 0);
         let first = film.tracks.iter().position(|t| t.size.1 == 0);
         let picked = match (find("mix"), find("system"), find("mic")) {
@@ -176,7 +176,7 @@ impl Sound {
     }
 
     /// The next half second or so; none at the end.
-    fn next(&mut self, film: &mut Film) -> Result<Option<Vec<i16>>> {
+    pub fn next(&mut self, film: &mut Film) -> Result<Option<Vec<i16>>> {
         if self.now >= self.end {
             return Ok(None);
         }

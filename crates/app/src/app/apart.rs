@@ -4,6 +4,7 @@
 use crate::platform::{self, Result, lacks_chinese, read_text};
 use jie_core::bars::read_bars;
 use jie_core::codec::{decode_png, read_qr};
+use jie_core::cutter::Out;
 use jie_core::formats::Format;
 use jie_core::geom::{Rect, rect};
 use jie_core::image::Image;
@@ -142,6 +143,12 @@ pub fn can_encode() -> Vec<Format> {
     String::from_utf8_lossy(&d).split_whitespace().filter_map(Format::from_ext).collect()
 }
 
+/// What a film can be made into.
+pub fn outs() -> Vec<Out> {
+    let d = start(&["outs"]).and_then(finish).unwrap_or_default();
+    String::from_utf8_lossy(&d).split_whitespace().filter_map(Out::from_code).collect()
+}
+
 /// Windows lists what a program can do when its icon on the taskbar is clicked.
 pub fn offer_tasks() {
     #[cfg(windows)]
@@ -196,6 +203,12 @@ pub fn serve(args: &[String]) {
             }
             ["take", ref rest @ ..] => super::take::serve(rest)?,
             ["hands"] => super::take::watch_hands()?,
+            ["cut", f] => super::cutting::serve(f)?,
+            ["make", f, new, ref order @ ..] => super::cutting::make(f, new, order)?,
+            ["outs"] => {
+                let all: Vec<&str> = super::cutting::outs().iter().map(|o| o.code()).collect();
+                to.write_all(all.join(" ").as_bytes())?;
+            }
             ["formats"] => {
                 let all: Vec<&str> = platform::can_encode().iter().map(|f| f.ext()).collect();
                 to.write_all(all.join(" ").as_bytes())?;

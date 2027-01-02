@@ -459,9 +459,9 @@ impl App {
                 self.paint_bar(b);
             }
             "done" => {
-                let (file, about, size) = (PathBuf::from(rest), f.about.clone(), f.view.area);
+                let (file, about, area) = (PathBuf::from(rest), f.about.clone(), f.area);
                 self.close_film(b);
-                self.film_done(b, file, about, size);
+                self.film_done(b, file, about, Some(area));
             }
             "gone" => {
                 let again = std::mem::take(&mut f.again);
@@ -511,9 +511,8 @@ impl App {
         }
     }
 
-    fn film_done(&mut self, b: &mut dyn Backend, file: PathBuf, _about: About, _size: (i32, i32)) {
-        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.tell(b, Icon::Check, &format!("{} {name}", tr("已保存", "Saved")));
+    fn film_done(&mut self, b: &mut dyn Backend, file: PathBuf, about: About, area: Option<Rect>) {
+        self.open_cutter(b, file, about, area);
     }
 
     // ---- over the picture --------------------------------------------------------------------------
@@ -725,8 +724,8 @@ impl App {
         let Some(r) = &self.replay else { return };
         match what {
             "saved" => {
-                let (about, size) = (r.about.clone(), r.size);
-                self.film_done(b, PathBuf::from(rest), about, size);
+                let about = r.about.clone();
+                self.film_done(b, PathBuf::from(rest), about, None);
             }
             "no" => self.tell(b, Icon::Close, rest),
             "end" => self.replay = None,

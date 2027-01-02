@@ -7,9 +7,10 @@ use block2::RcBlock;
 use jie_core::geom::Rect;
 use jie_core::input::{Key, Mods};
 use jie_core::ui::tr;
-use jie_film::cut::{Pack, Play, Rate, Show, Shown};
+use jie_film::cut::{Pack, Play, Rate, Show, Shown, Speaker};
 use jie_film::mp4::{Codec, Track};
 use jie_film::take::{Eye, Heard, Kept, Press, RATE, TICKS};
+use jie_film::yuv::{Planes, pixels};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, define_class, msg_send};
@@ -326,33 +327,52 @@ const PIXELS: &CStr = c"/System/Library/Frameworks/CoreVideo.framework/CoreVideo
 const MEDIA: &CStr = c"/System/Library/Frameworks/CoreMedia.framework/CoreMedia";
 
 type Lock = unsafe extern "C" fn(*const CFType, u64) -> i32;
-type Measure = unsafe extern "C" fn(*const CFType) -> usize;
+type Part<T> = unsafe extern "C" fn(*const CFType, usize) -> T;
 
-/// The rows of a picture, in memory for a moment.
-fn rows<T>(pic: &CFType, reading: bool, f: impl FnOnce(*mut u8, usize) -> T) -> Result<T> {
+/// Brightness and colour of a picture, each with the length of its rows, in memory for a
+/// moment.
+fn planes<T>(pic: &CFType, reading: bool, f: impl FnOnce([(*mut u8, usize); 2]) -> T) -> Result<T> {
     unsafe {
         let (lock, unlock) = (get!(PIXELS, c"CVPixelBufferLockBaseAddress", Lock), get!(PIXELS, c"CVPixelBufferUnlockBaseAddress", Lock));
-        let base = get!(PIXELS, c"CVPixelBufferGetBaseAddress", unsafe extern "C" fn(*const CFType) -> *mut u8);
-        let wide = get!(PIXELS, c"CVPixelBufferGetBytesPerRow", Measure);
+        let base = get!(PIXELS, c"CVPixelBufferGetBaseAddressOfPlane", Part<*mut u8>);
+        let wide = get!(PIXELS, c"CVPixelBufferGetBytesPerRowOfPlane", Part<usize>);
         if lock(pic, reading as u64) != 0 {
             return Err("a picture out of reach".into());
         }
-        let out = f(base(pic), wide(pic));
+        let out = f([0, 1].map(|i| (base(pic, i), wide(pic, i))));
         unlock(pic, reading as u64);
         Ok(out)
     }
 }
 
+const NV12: [u8; 4] = *b"420v";
+
+/// Turned into the colours of film here: the system would choose by the size which way.
 fn picture(px: &[u32], w: usize, h: usize) -> Result<CFRetained<CFType>> {
     type New = unsafe extern "C" fn(*const c_void, usize, usize, u32, *const c_void, *mut *mut CFType) -> i32;
+    type Attach = unsafe extern "C" fn(*const CFType, *const CFString, *const CFString, u32);
+    let mut from = Planes::new(w, h);
+    from.fill(px, w, h);
     let mut p = null_mut();
     unsafe {
         let new = get!(PIXELS, c"CVPixelBufferCreate", New);
-        new(null(), w, h, u32::from_be_bytes(*b"BGRA"), null(), &mut p);
+        let attach = get!(PIXELS, c"CVBufferSetAttachment", Attach);
+        new(null(), w, h, u32::from_be_bytes(NV12), null(), &mut p);
         let pic = CFRetained::from_raw(NonNull::new(p).ok_or("no room for a picture")?);
-        rows(&pic, false, |to, wide| {
-            for (y, row) in px.chunks_exact(w).enumerate() {
-                std::ptr::copy_nonoverlapping(row.as_ptr(), to.add(y * wide).cast(), w);
+        for (key, what) in [
+            (c"kCVImageBufferColorPrimariesKey", c"kCVImageBufferColorPrimaries_ITU_R_709_2"),
+            (c"kCVImageBufferTransferFunctionKey", c"kCVImageBufferTransferFunction_ITU_R_709_2"),
+            (c"kCVImageBufferYCbCrMatrixKey", c"kCVImageBufferYCbCrMatrix_ITU_R_709_2"),
+        ] {
+            attach(&*pic, word(PIXELS, key)?, word(PIXELS, what)?, 1);
+        }
+        planes(&pic, false, |[(y, wide), (c, half)]| {
+            for (r, row) in from.p[0].chunks_exact(w).enumerate() {
+                std::ptr::copy_nonoverlapping(row.as_ptr(), y.add(r * wide), w);
+            }
+            for (r, (u, v)) in from.p[1].chunks_exact(w / 2).zip(from.p[2].chunks_exact(w / 2)).enumerate() {
+                let to = std::slice::from_raw_parts_mut(c.add(r * half), w);
+                to.as_chunks_mut::<2>().0.iter_mut().zip(u.iter().zip(v)).for_each(|(d, (u, v))| *d = [*u, *v]);
             }
         })?;
         Ok(pic)
@@ -402,9 +422,9 @@ pub fn show(t: &Track) -> Result<Box<dyn Show>> {
         let name = u32::from_be_bytes(if hevc { *b"hvc1" } else { *b"avc1" });
         describe(null(), name, t.size.0 as i32, t.size.1 as i32, (&raw const *more).cast(), &mut kind);
         let kind = CFRetained::from_raw(NonNull::new(kind).ok_or_else(missing)?);
-        let bgra = CFNumber::new_i32(i32::from_be_bytes(*b"BGRA"));
-        let bgra: &CFType = bgra.as_ref();
-        let to = CFDictionary::from_slices(&[word(PIXELS, c"kCVPixelBufferPixelFormatTypeKey")?], &[bgra]);
+        let kind_of = CFNumber::new_i32(i32::from_be_bytes(NV12));
+        let kind_of: &CFType = kind_of.as_ref();
+        let to = CFDictionary::from_slices(&[word(PIXELS, c"kCVPixelBufferPixelFormatTypeKey")?], &[kind_of]);
         let ready: Box<Opened> = Box::default();
         let me: *const Opened = &*ready;
         let r = open(null(), &*kind, null(), (&raw const *to).cast(), &Answer(opened, me.cast_mut().cast()), &mut s);
@@ -462,13 +482,12 @@ impl Show for Back {
         }
         let (w, h) = self.size;
         for (at, p) in std::mem::take(&mut *self.ready.lock().unwrap()) {
-            let mut px = vec![0u32; w * h];
-            rows(&p.0, true, |from, wide| {
-                for (y, row) in px.chunks_exact_mut(w).enumerate() {
-                    unsafe { std::ptr::copy_nonoverlapping(from.add(y * wide).cast(), row.as_mut_ptr(), w) };
-                }
+            let mut px = Vec::new();
+            planes(&p.0, true, |[(y, wide), (c, half)]| {
+                let y = unsafe { std::slice::from_raw_parts(y, wide * h) };
+                let c = unsafe { std::slice::from_raw_parts(c, half * h.div_ceil(2)) };
+                pixels(y, wide, &|x, y| (c[y * half + x * 2], c[y * half + x * 2 + 1]), w, h, &mut px);
             })?;
-            px.iter_mut().for_each(|p| *p |= 0xFF00_0000);
             out.push(((at.value as i128 * TICKS as i128 / at.timescale.max(1) as i128) as u64, px));
         }
         Ok(())
@@ -810,6 +829,88 @@ unsafe extern "C" fn spoken(me: *mut c_void, q: *mut c_void, b: *mut Portion, _:
         let when = Instant::now().checked_sub(ago).unwrap_or_else(Instant::now);
         let _ = me.to.send(Heard { when, sound: s.iter().flat_map(|v| [*v, *v]).collect() });
         (me.again)(q, b, 0, null());
+    }
+}
+
+struct Loud {
+    q: *mut c_void,
+    again: Again,
+    /// Empty ones come back here.
+    free: Receiver<Handed<*mut Portion>>,
+    start: unsafe extern "C" fn(*mut c_void, *const c_void) -> i32,
+    runs: bool,
+}
+
+const PIECE: usize = 1024;
+const PIECES: usize = 5;
+
+unsafe extern "C" fn played(to: *mut c_void, _: *mut c_void, b: *mut Portion) {
+    let to = unsafe { &*to.cast::<Sender<Handed<*mut Portion>>>() };
+    let _ = to.send(Handed(b));
+}
+
+pub fn speaker() -> Result<Box<dyn Speaker>> {
+    type New = unsafe extern "C" fn(
+        *const Kind,
+        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut Portion),
+        *mut c_void,
+        *const c_void,
+        *const c_void,
+        u32,
+        *mut *mut c_void,
+    ) -> i32;
+    unsafe {
+        let new = get!(AUDIO, c"AudioQueueNewOutput", New);
+        let room = get!(AUDIO, c"AudioQueueAllocateBuffer", Room);
+        let again = get!(AUDIO, c"AudioQueueEnqueueBuffer", Again);
+        let start = get!(AUDIO, c"AudioQueueStart", unsafe extern "C" fn(*mut c_void, *const c_void) -> i32);
+        let (tx, free) = channel();
+        // Lives as long as the process, as the queue does.
+        let me = Box::into_raw(Box::new(tx));
+        let mut q = null_mut();
+        if new(&whole_numbers(2), played, me.cast(), null(), null(), 0, &mut q) != 0 {
+            return Err("no loudspeaker".into());
+        }
+        for _ in 0..PIECES {
+            let mut b = null_mut();
+            if room(q, PIECE as u32 * 4, &mut b) == 0 {
+                let _ = (*me).send(Handed(b));
+            }
+        }
+        Ok(Box::new(Loud { q, again, free, start, runs: false }))
+    }
+}
+
+impl Speaker for Loud {
+    fn say(&mut self, s: &[i16]) -> Result<()> {
+        for part in s.chunks(PIECE * 2) {
+            let b = self.free.recv_timeout(Duration::from_secs(2)).map_err(|_| "the loudspeaker does not answer")?.0;
+            unsafe {
+                std::ptr::copy_nonoverlapping(part.as_ptr(), (*b).data.cast(), part.len());
+                (*b).bytes = part.len() as u32 * 2;
+                (self.again)(self.q, b, 0, null());
+                if !std::mem::replace(&mut self.runs, true) {
+                    (self.start)(self.q, null());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn late(&mut self) -> u64 {
+        // All pieces that wait, and the way to the ear.
+        if self.runs { (PIECE * PIECES * 1000 / RATE as usize) as u64 } else { 60 }
+    }
+}
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        unsafe {
+            if let Ok(stop) = part(AUDIO, c"AudioQueueStop") {
+                let stop: unsafe extern "C" fn(*mut c_void, u8) -> i32 = std::mem::transmute(stop);
+                stop(self.q, 1);
+            }
+        }
     }
 }
 

@@ -17,7 +17,7 @@ pub const HELP: &str = "\
   jie replay          keep the last seconds from now on; once more to save them
   jie ocr [FILE...]   read text, QR and bar codes from an area, or from pictures
   jie pin [FILE...]   float pictures, or the clipboard, above other windows
-  jie edit FILE       draw on a picture
+  jie edit FILE       draw on a picture, or cut a recording
   jie history         what you captured before
   jie settings        open the settings
   jie solid           make click-through pins clickable again

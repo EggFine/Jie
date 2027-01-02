@@ -392,14 +392,14 @@ impl App {
 
 impl<T> Win<T> {
     /// Take hold of the window at `at`, counted from its corner.
-    fn hold(&mut self, b: &mut dyn Backend, at: Point) {
+    pub(super) fn hold(&mut self, b: &mut dyn Backend, at: Point) {
         if !b.drag(self.id) {
             self.grab = Some((at + pt(self.r.x, self.r.y), self.r));
         }
     }
 
     /// Follow the pointer while held; true if the input was for that.
-    fn drag(&mut self, b: &mut dyn Backend, i: &Input) -> bool {
+    pub(super) fn drag(&mut self, b: &mut dyn Backend, i: &Input) -> bool {
         match (i, self.grab) {
             (Input::Move(p, _), Some((from, start))) => {
                 self.r = start.offset(p.x - from.x, p.y - from.y);

@@ -46,6 +46,13 @@ pub use win::film;
 #[cfg(test)]
 mod film_tests;
 
+#[cfg(target_os = "linux")]
+pub use linux::fonts;
+#[cfg(target_os = "macos")]
+pub use mac::fonts;
+#[cfg(windows)]
+pub use win::fonts;
+
 /// What the system lends to those who cut films.
 pub struct Lent;
 
@@ -196,6 +203,8 @@ pub trait Backend {
 
     fn copy_image(&mut self, img: &Image) -> Result<()>;
     fn copy_text(&mut self, s: &str) -> Result<()>;
+    /// A file, as file managers copy them.
+    fn copy_file(&mut self, f: &Path) -> Result<()>;
     fn paste_text(&mut self) -> Option<String>;
     fn paste_image(&mut self) -> Option<Image>;
 

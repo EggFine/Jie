@@ -5,7 +5,7 @@ use super::Surface;
 use crate::platform::{Hands, Held, Result, Spec};
 use jie_core::geom::{Point, Rect, pt, rect};
 use jie_core::input::{Key, Mods};
-use jie_film::cut::{Pack, Play, Rate, Show, Shown};
+use jie_film::cut::{Pack, Play, Rate, Show, Shown, Speaker};
 use jie_film::mp4::{Codec, Track};
 use jie_film::nal;
 use jie_film::take::{Eye, Heard, Kept, Press, RATE, TICKS};
@@ -837,12 +837,76 @@ impl Press for Aac {
         Ok(())
     }
 
+    fn rest(&mut self, out: &mut Vec<Vec<u8>>) -> Result<()> {
+        let mut made = Vec::new();
+        self.c.end(&mut made)?;
+        out.extend(made.into_iter().map(|m| m.data));
+        Ok(())
+    }
+
     fn track(&self) -> Option<Track> {
         Some(Track { codec: Codec::Aac, setup: self.setup.clone(), rate: RATE, size: (2, 0), name: "" })
     }
 
     fn early(&self) -> usize {
         1
+    }
+}
+
+fn plain_sound() -> WAVEFORMATEX {
+    WAVEFORMATEX {
+        wFormatTag: WAVE_FORMAT_PCM as u16,
+        nChannels: 2,
+        nSamplesPerSec: RATE,
+        nAvgBytesPerSec: RATE * 4,
+        nBlockAlign: 4,
+        wBitsPerSample: 16,
+        cbSize: 0,
+    }
+}
+
+struct Loud(IAudioClient, IAudioRenderClient, u32);
+
+pub fn speaker() -> Result<Box<dyn Speaker>> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let c: IAudioClient = all.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)?;
+        let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        // A tenth of a second waits at most.
+        c.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1_000_000, 0, &plain_sound(), None)?;
+        let (s, room) = (c.GetService()?, c.GetBufferSize()?);
+        c.Start()?;
+        Ok(Box::new(Loud(c, s, room)))
+    }
+}
+
+impl Speaker for Loud {
+    fn say(&mut self, mut s: &[i16]) -> Result<()> {
+        let end = Instant::now() + Duration::from_secs(2);
+        while !s.is_empty() {
+            unsafe {
+                let n = (self.2 - self.0.GetCurrentPadding()?).min(s.len() as u32 / 2);
+                if n == 0 {
+                    if Instant::now() > end {
+                        return Err("the loudspeaker does not answer".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                let to = self.1.GetBuffer(n)?;
+                std::ptr::copy_nonoverlapping(s.as_ptr(), to.cast(), n as usize * 2);
+                self.1.ReleaseBuffer(n, 0)?;
+                s = &s[n as usize * 2..];
+            }
+        }
+        Ok(())
+    }
+
+    fn late(&mut self) -> u64 {
+        let wait = unsafe { self.0.GetCurrentPadding() }.unwrap_or(0);
+        let way = unsafe { self.0.GetStreamLatency() }.unwrap_or(0).max(0) as u64 / 10_000;
+        wait as u64 * 1000 / RATE as u64 + way
     }
 }
 
@@ -856,15 +920,7 @@ pub fn ear(mic: bool) -> Result<Receiver<Heard>> {
             let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
             let d = all.GetDefaultAudioEndpoint(if mic { eCapture } else { eRender }, eConsole)?;
             let c: IAudioClient = d.Activate(CLSCTX_ALL, None)?;
-            let kind = WAVEFORMATEX {
-                wFormatTag: WAVE_FORMAT_PCM as u16,
-                nChannels: 2,
-                nSamplesPerSec: RATE,
-                nAvgBytesPerSec: RATE * 4,
-                nBlockAlign: 4,
-                wBitsPerSample: 16,
-                cbSize: 0,
-            };
+            let kind = plain_sound();
             let mut flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
             if !mic {
                 flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;

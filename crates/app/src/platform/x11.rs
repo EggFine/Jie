@@ -41,6 +41,7 @@ x11rb::atom_manager! {
         XdndAware, XdndSelection, XdndEnter, XdndPosition, XdndStatus, XdndLeave, XdndDrop, XdndFinished,
         XdndActionCopy,
         URIS: b"text/uri-list",
+        GNOME: b"x-special/gnome-copied-files",
     }
 }
 
@@ -155,6 +156,8 @@ impl Clipper {
         let (kind, data) = match (&self.clip, e.target) {
             (Some(Clip::Png(_)), t) if t == a.TARGETS => (a.ATOM, None),
             (Some(Clip::Text(_)), t) if t == a.TARGETS => (a.ATOM, None),
+            (Some(Clip::File(_)), t) if t == a.TARGETS => (a.ATOM, None),
+            (Some(Clip::File(u)), t) if t == a.URIS || t == a.GNOME => (t, Some(linux::file_words(u, t == a.GNOME))),
             (Some(Clip::Png(d)), t) if t == a.PNG => (t, Some(d.clone())),
             (Some(Clip::Text(s)), t) if t == a.UTF8_STRING || t == a.TEXT8 || t == u32::from(AtomEnum::STRING) => (t, Some(s.clone().into_bytes())),
             _ => (0, None),
@@ -163,6 +166,7 @@ impl Clipper {
         if kind == a.ATOM {
             let list = match &self.clip {
                 Some(Clip::Png(_)) => vec![a.TARGETS, a.PNG],
+                Some(Clip::File(_)) => vec![a.TARGETS, a.URIS, a.GNOME],
                 _ => vec![a.TARGETS, a.UTF8_STRING, a.TEXT8, AtomEnum::STRING.into()],
             };
             conn.change_property32(PropMode::REPLACE, e.requestor, prop, AtomEnum::ATOM, &list)?;
@@ -1400,6 +1404,10 @@ impl Backend for X11 {
 
     fn copy_text(&mut self, s: &str) -> Result<()> {
         self.clip.own(&self.conn, &self.a, Clip::Text(s.into()))
+    }
+
+    fn copy_file(&mut self, f: &Path) -> Result<()> {
+        self.clip.own(&self.conn, &self.a, linux::file_clip(f))
     }
 
     fn paste_text(&mut self) -> Option<String> {
