@@ -92,7 +92,8 @@ pub fn of(t: &str) -> Option<&'static str> {
 }
 
 fn latin(t: &str) -> Option<&'static str> {
-    if t.contains(['ạ', 'ả', 'ấ', 'ầ', 'ậ', 'ắ', 'ế', 'ề', 'ệ', 'ọ', 'ố', 'ồ', 'ộ', 'ớ', 'ờ', 'ợ', 'ứ', 'ừ', 'ự', 'đ', 'ư', 'ơ']) {
+    if t.contains(['ạ', 'ả', 'ấ', 'ầ', 'ậ', 'ắ', 'ế', 'ề', 'ệ', 'ọ', 'ố', 'ồ', 'ộ', 'ớ', 'ờ', 'ợ', 'ứ', 'ừ', 'ự', 'đ', 'ư', 'ơ'])
+    {
         return Some("vi");
     }
     let low = t.to_lowercase();
@@ -124,7 +125,9 @@ fn is_address(w: &str) -> bool {
     let host = low.split(['/', ':', '?']).next().unwrap_or("");
     let mut parts = host.split('.');
     let end = parts.next_back().unwrap_or("");
-    host.is_ascii() && ENDS.contains(&end) && parts.next_back().is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+    host.is_ascii()
+        && ENDS.contains(&end)
+        && parts.next_back().is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
 }
 
 /// Names out of programs: with underscores, dots, or capitals in the middle.
@@ -139,7 +142,13 @@ fn is_name(w: &str) -> bool {
             || ends.trim_matches('_').contains('_')
             || ends.starts_with("--") && ends.len() > 3
             || ends.contains("::")
-            || ends.rsplit_once('.').is_some_and(|(a, b)| !a.is_empty() && (1..=5).contains(&b.len()) && b.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) && b.contains(|c: char| c.is_ascii_lowercase()) && !a.ends_with('.')))
+            || ends.rsplit_once('.').is_some_and(|(a, b)| {
+                !a.is_empty()
+                    && (1..=5).contains(&b.len())
+                    && b.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                    && b.contains(|c: char| c.is_ascii_lowercase())
+                    && !a.ends_with('.')
+            }))
 }
 
 /// Ctrl+Shift+P, ⌘K, F5.
