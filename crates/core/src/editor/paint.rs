@@ -491,7 +491,7 @@ impl Editor {
         let t = theme();
         let u = |v: f32| (v * s).round() as i32;
         let mac = cfg!(target_os = "macos");
-        let left: [(&str, &str); 12] = [
+        let left: [(&str, &str); 13] = [
             (tr("拖动", "Drag"), tr("框选任意区域", "Choose any area")),
             (tr("单击", "Click"), tr("选中高亮的窗口或区块", "Take the highlighted window or block")),
             (tr("滚轮", "Wheel"), tr("换成更大或更小的区块", "Larger or smaller block")),
@@ -501,11 +501,12 @@ impl Editor {
             (if mac { "⌥" } else { "Alt" }, tr("拖动时按住，从中间拉开", "Held while dragging, from the centre")),
             ("C", tr("复制光标处的颜色，Shift 换写法", "Copy the colour; Shift changes its format")),
             ("M", tr("量尺，量两条边之间有多远", "Ruler, from edge to edge")),
-            ("O", tr("选完直接识别文字，V 是录屏", "Read the text of what I choose; V records it")),
+            ("O", tr("选完直接识别文字，T 是翻译", "Read the next area; T translates it")),
+            ("L", tr("选完直接长截图，V 是录屏", "Scroll the next area; V records it")),
             ("R", tr("用上一次的区域", "Use the last area again")),
             ("F", tr("整个屏幕", "Whole screen")),
         ];
-        let right: [(&str, &str); 12] = [
+        let right: [(&str, &str); 13] = [
             ("1 - 0", tr("选标注工具", "Pick a tool")),
             if self.view.is_some() {
                 (tr("滚轮", "Wheel"), tr("移动画面，加 Ctrl 调粗细", "Move the picture, with Ctrl line size"))
@@ -523,11 +524,12 @@ impl Editor {
             ("F", tr("换圆角、阴影和背景", "Corners, shadow and backdrop")),
             ("D", tr("输入尺寸", "Type the size")),
             ("O", tr("识别文字，在图上拖选", "Read the text, choose it in the picture")),
+            ("T", tr("翻译，再按一次或按住 Alt 看原文", "Translate; Alt shows the original")),
             (tr("Enter 或双击", "Enter, double click"), tr("复制并完成", "Copy and finish")),
             ("S", tr("保存，P 或中键贴在屏幕上", "Save; P or middle click pins it")),
             ("Esc", tr("退一步，没东西可退就退出", "One step back, then leave")),
         ];
-        let (w, h) = (u(760.0).min(mon.w - 20), u(502.0));
+        let (w, h) = (u(760.0).min(mon.w - 20), u(536.0));
         let r = rect(mon.center().x - w / 2, mon.center().y - h / 2, w, h);
         panel(c, r, 16.0 * s, s);
         self.fonts.put(c, tr("怎么用", "How it works"), (r.x + u(28.0)) as f32, r.y + u(22.0), 19.0 * s, t.text);
