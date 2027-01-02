@@ -8,7 +8,7 @@ use windows::Foundation::TypedEventHandler;
 use windows::Storage::StorageFolder;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::StructuredStorage::*;
-use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropSource, IDropSource_Impl};
+use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, DoDragDrop, IDropSource, IDropSource_Impl};
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::System::Variant::*;
 use windows::Win32::UI::Shell::Common::{IObjectArray, IObjectCollection};
@@ -113,13 +113,31 @@ impl IDropSource_Impl for Hand_Impl {
     }
 }
 
-/// Carry a file with the pointer; the shell draws it and knows what every program takes.
-pub fn drag(h: HWND, f: &Path) -> Result<bool> {
+/// Carry a file with the pointer. The shell could make the picture that goes with it, but
+/// takes its time to, and by then the button may be up again.
+pub fn drag(f: &Path, small: &Image) -> Result<bool> {
     unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(f.as_os_str()), None)?;
         let data: IDataObject = item.BindToHandler(None, &BHID_DataObject)?;
+        let helper: Result<IDragSourceHelper> = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).map_err(Into::into);
+        if let (Ok(h), Ok(s)) = (helper, Surface::new(small.w, small.h)) {
+            s.px().copy_from_slice(&small.px);
+            let pic = SHDRAGIMAGE {
+                sizeDragImage: SIZE { cx: small.w, cy: small.h },
+                ptOffset: POINT { x: small.w / 2, y: small.h / 2 },
+                hbmpDragImage: s.into_bitmap(),
+                // None: it has an alpha channel.
+                crColorKey: COLORREF(u32::MAX),
+            };
+            // It keeps the picture when it takes it.
+            if h.InitializeFromBitmap(&pic, &data).is_err() {
+                let _ = DeleteObject(pic.hbmpDragImage.into());
+            }
+        }
         let _ = ReleaseCapture();
-        Ok(SHDoDragDrop(Some(h), &data, &IDropSource::from(Hand), DROPEFFECT_COPY)? != DROPEFFECT_NONE)
+        let mut done = DROPEFFECT_NONE;
+        DoDragDrop(&data, &IDropSource::from(Hand), DROPEFFECT_COPY, &mut done).ok()?;
+        Ok(done != DROPEFFECT_NONE)
     }
 }
 
@@ -136,6 +154,10 @@ impl<T> Here<T> {
 
 /// The system's own window for sharing.
 pub fn share(h: HWND, f: &Path) -> Result<()> {
+    // Windows Server has no such window.
+    if !DataTransferManager::IsSupported()? {
+        return Err("no sharing here".into());
+    }
     // The list it wants is the contents of a folder that holds nothing else.
     let dir = f.parent().unwrap_or(f).join("share");
     let _ = std::fs::remove_dir_all(&dir);

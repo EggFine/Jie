@@ -314,8 +314,8 @@ pub fn tone_of(r: Rect, at: &dyn Fn(Point) -> u32) -> Color {
             }
         }
     }
-    // A mark or an icon says nothing about the whole.
-    if wheel.iter().map(|w| w[0]).sum::<u64>() * 150 < all {
+    // A mark or an icon says nothing about the whole, nor do the coloured edges of letters.
+    if wheel.iter().map(|w| w[0]).sum::<u64>() * 40 < all {
         return 0xFF808080;
     }
     let near = |i: usize| [wheel[(i + 11) % 12], wheel[i], wheel[(i + 1) % 12]];

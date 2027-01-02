@@ -19,6 +19,7 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y xvfb
           xvfb-run -s "-screen 0 1280x800x24" sh -c 'target/release/jie shot & sleep 2; target/release/jie screen -o overlay.png'
+          xvfb-run -s "-screen 0 1280x800x24" python3 ci/small.py target/release/jie linux
           ls -l target/release/jie overlay.png
       - uses: actions/upload-artifact@v4
         with:
@@ -47,6 +48,7 @@ jobs:
             Stop-Process $p
           }
           Get-Item target\release\jie.exe, *.png
+      - run: python ci/small.py target/release/jie.exe windows
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64
@@ -77,6 +79,7 @@ jobs:
           done
           ls -l Jie.app/Contents/MacOS/jie *.png
           ditto -c -k --keepParent Jie.app Jie.zip
+          python3 ci/small.py Jie.app/Contents/MacOS/jie mac
       - uses: actions/upload-artifact@v4
         with:
           name: mac

@@ -116,7 +116,10 @@ impl App {
         };
         match file {
             Ok(f) => {
-                if b.drag_out(win, &f, &small) {
+                let t = std::time::Instant::now();
+                let taken = b.drag_out(win, &f, &small);
+                trace(if taken { "dropped" } else { "dropped nowhere" }, t);
+                if taken {
                     self.close_corner(b);
                 } else {
                     self.corner_left(b);

@@ -474,6 +474,8 @@ define_class!(
         #[unsafe(method(draggingSession:endedAtPoint:operation:))]
         fn let_go(&self, _: &NSDraggingSession, _: NSPoint, done: NSDragOperation) {
             with(|s| s.dropped = Some(done != NSDragOperation::None));
+            // Whoever waits for events waits for this as well.
+            nudge();
         }
     }
 

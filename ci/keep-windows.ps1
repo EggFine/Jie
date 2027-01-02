@@ -11,7 +11,7 @@ $p = Jie; Wait-Ms 1800; Look 'hello'; Tap 0x1B; Wait-Ms 1500; Size $p 'after the
 "rows for the taskbar: $((Get-ChildItem "$env:APPDATA\Microsoft\Windows\Recent\CustomDestinations" -ErrorAction SilentlyContinue).Count)"
 Tell quit; Wait-Ms 600; "quit: $($p.HasExited)"
 
-$text = 'Release notes', '', 'Ask sam.lee@example.com or call (212) 555-0142', 'Card 4111 1111 1111 1111, due Friday', 'key sk-proj-Ab3dEf6hIj9kLm2nOp5qRs8tUv1w', '', 'Export is three times faster', 'New users see a short guide'
+$text = 'Release notes', '', 'Ask sam.lee@example.com or call (212) 555-0142', 'Card 4000 0566 5566 5556, due Friday', 'key sk-proj-Ab3dEf6hIj9kLm2nOp5qRs8tUv1w', '', 'Export is three times faster', 'New users see a short guide'
 Set-Content note.txt $text
 $n = Start-Process notepad "$PWD\note.txt" -PassThru; Wait-Ms 2500; $n.Refresh(); [U]::MoveWindow($n.MainWindowHandle, 60, 40, 700, 460, $true) | Out-Null
 New-Item -Force -ItemType Directory drop | Out-Null; Remove-Item drop\* -ErrorAction SilentlyContinue
@@ -32,10 +32,10 @@ Move-To 900 640; [U]::mouse_event(2,0,0,0,0); Wait-Ms 100
 foreach ($i in 1..12) { Move-To (900 - 42*$i) (640 - 25*$i); Wait-Ms 60 }; Look 'carrying'; [U]::mouse_event(4,0,0,0,0); Wait-Ms 1500
 "dropped: $((Get-ChildItem drop | ForEach-Object { "$($_.Name) $($_.Length)" }) -join '; ')"; Look 'dropped'
 if ($e) { $e.Quit() }
-Get-Content err.txt | Select-String 'jie:'
+Get-Content err.txt | Select-String 'jie:|dropped|Down|Up|Leave' | Select-Object -Last 12
 
 "== sharing"
-Tell shot; Wait-Ms 900; Drag 80 100 500 300; Tap 0x0D; Wait-Ms 1000; Move-To 900 660; Wait-Ms 400; Look 'corner-two'; Click 880 682; Wait-Ms 2500; Look 'sharing'; Tap 0x1B; Wait-Ms 400
+Tell shot; Wait-Ms 900; Drag 80 100 500 300; Tap 0x0D; Wait-Ms 1000; Move-To 900 660; Wait-Ms 400; Look 'corner-two'; Click 880 682; Wait-Ms 2500; Look 'sharing'; Get-Content err.txt | Select-String 'jie:'; Tap 0x1B; Wait-Ms 400
 "== what it reads there"
 Tell ocr; Wait-Ms 900; Drag 80 100 740 430; Wait-Ms 3500; Tap 0x11, 0x43; Wait-Ms 500; [Windows.Forms.Clipboard]::GetText(); Tap 0x1B; Tap 0x1B; Tap 0x1B
 

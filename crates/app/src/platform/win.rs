@@ -170,6 +170,18 @@ impl Surface {
     }
 }
 
+impl Surface {
+    /// Only the picture, for whoever wants to keep it.
+    fn into_bitmap(self) -> HBITMAP {
+        let s = std::mem::ManuallyDrop::new(self);
+        unsafe {
+            SelectObject(s.dc, s.old);
+            let _ = DeleteDC(s.dc);
+        }
+        s.bmp
+    }
+}
+
 impl Drop for Surface {
     fn drop(&mut self) {
         unsafe {
@@ -1279,8 +1291,8 @@ impl Backend for Win {
         unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(f.as_os_str()), None, None, SW_SHOWNORMAL) };
     }
 
-    fn drag_out(&mut self, id: WinId, f: &Path, _: &Image) -> bool {
-        files::drag(hwnd(id), f).unwrap_or_else(|e| {
+    fn drag_out(&mut self, _: WinId, f: &Path, small: &Image) -> bool {
+        files::drag(f, small).unwrap_or_else(|e| {
             eprintln!("jie: {e}");
             false
         })

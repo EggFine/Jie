@@ -175,7 +175,7 @@ pub fn file_menu(on: bool) -> Result<()> {
     let svg = data.join("icons/hicolor/256x256/apps/jie.png");
     let png = encode_png(&jie_core::panels::logo_image(256), Effort::Small)?;
     let mut all: Vec<(PathBuf, Vec<u8>, bool)> = vec![
-        (data.join("applications/jie.desktop"), entry.into_bytes(), false),
+        (data.join("applications/io.github.eggfine.jie.desktop"), entry.into_bytes(), false),
         (data.join("applications/jie-links.desktop"), links.into_bytes(), false),
         (data.join("kio/servicemenus/jie.desktop"), kde.into_bytes(), true),
         (svg, png, false),

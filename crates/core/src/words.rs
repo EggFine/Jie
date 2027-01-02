@@ -437,7 +437,9 @@ fn is_code(rows: &[&Row]) -> bool {
 /// Rows that begin alike are a list, however full they are.
 fn is_series(rows: &[&Row]) -> bool {
     let same = |w: &&[&Row]| w[0].text.chars().zip(w[1].text.chars()).take_while(|c| c.0 == c.1).map(|c| 1 + wide(c.0) as usize).sum::<usize>() >= 4;
-    rows.len() > 2 && rows.windows(2).filter(same).count() * 2 >= rows.len()
+    // So are rows that all begin with a capital.
+    let fresh = |r: &&Row| r.text.chars().next().is_some_and(char::is_uppercase);
+    rows.len() > 2 && rows.windows(2).filter(same).count() * 2 >= rows.len() || rows.iter().all(fresh)
 }
 
 fn is_item(t: &str) -> bool {
